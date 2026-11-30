@@ -118,7 +118,7 @@ describe("backfill-lp-vault main() killers", { timeout: 60_000 }, () => {
       if (r.registry === "REG_A") throw new Error("rpc boom");
       return OK;
     });
-    const { exit, err } = await runScript([], exited);
+    const { exit, err } = await runScript([], synced(2));
     expect(h.syncRegistry.mock.calls.map((c) => c[0].registry)).toEqual(["REG_A", "REG_B"]);
     expect(err.mock.calls.some((c) => String(c[0]).includes("REG_A FAILED: rpc boom"))).toBe(true);
     expect(exit).toHaveBeenCalledWith(1);
@@ -126,7 +126,7 @@ describe("backfill-lp-vault main() killers", { timeout: 60_000 }, () => {
 
   it("M06: a single failed vault (only one selected) exits 1", async () => {
     h.syncRegistry.mockRejectedValue(new Error("rpc boom"));
-    const { exit } = await runScript(["--registry", "REG_B"], exited);
+    const { exit } = await runScript(["--registry", "REG_B"], synced(1));
     expect(h.syncRegistry).toHaveBeenCalledTimes(1);
     expect(exit).toHaveBeenCalledWith(1);
   });
@@ -144,7 +144,8 @@ describe("backfill-lp-vault main() killers", { timeout: 60_000 }, () => {
 
   it("M08: --write uses the Supabase store", async () => {
     h.syncRegistry.mockResolvedValue(OK);
-    await runScript(["--write"], synced(2));
+    const { exit } = await runScript(["--write"], synced(2));
+    expect(exit).not.toHaveBeenCalled();
     expect(h.supabaseStoreCtor).toHaveBeenCalledTimes(1);
     expect(h.getSupabase).toHaveBeenCalledTimes(1);
     expect(h.indexerOpts.mock.calls[0][0].store.kind).toBe("supabase");
