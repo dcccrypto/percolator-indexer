@@ -13,7 +13,7 @@
  * Same mocks as tests/backfill-lp-vault-unmatched-registry.test.ts (RPC, DB and config all
  * mocked, no network), plus the LpVaultIndexer constructor options captured.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   listRegistries: vi.fn(),
@@ -38,6 +38,7 @@ vi.mock("../../src/lpVault/chain.js", () => ({
 }));
 vi.mock("../../src/lpVault/store.js", () => ({
   MemoryLpVaultStore: class {
+    kind = "memory";
     events = new Map();
     positions = new Map();
     loadPosition = h.loadPosition;
@@ -46,6 +47,7 @@ vi.mock("../../src/lpVault/store.js", () => ({
     constructor() {
       h.supabaseStoreCtor();
     }
+    kind = "supabase";
     loadPosition = h.loadPosition;
   },
 }));
@@ -63,8 +65,16 @@ vi.mock("../../src/services/LpVaultIndexer.js", () => ({
 
 const OK = { signatures: 0, backlog: 0, events: 0, users: [], reconciled: 0, reconcileSkipped: 0 };
 
-/** Run main() to completion: it ends with exit(1), the dry-run summary log, or (write, success) the last sync. */
-async function runScript(argv: string[], syncs: number) {
+type Spies = { exit: { mock: { calls: unknown[][] } }; log: { mock: { calls: unknown[][] } } };
+const exited = (s: Spies) => s.exit.mock.calls.length > 0;
+const dryRunDone = (s: Spies) => exited(s) || s.log.mock.calls.some((c) => String(c[0]).includes("NOT written"));
+const synced = (n: number) => (s: Spies) => exited(s) || h.syncRegistry.mock.calls.length >= n;
+
+/**
+ * Run main() until `done` sees its end signal (an exit call, the dry-run summary log, or for a
+ * successful --write the last sync). The 30 s wait (60 s test timeout) covers a cold import on a loaded host.
+ */
+async function runScript(argv: string[], done: (s: Spies) => boolean) {
   const origArgv = process.argv;
   process.argv = ["node", "backfill-lp-vault.ts", ...argv];
   const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
@@ -73,10 +83,13 @@ async function runScript(argv: string[], syncs: number) {
   try {
     vi.resetModules();
     await import("../../src/scripts/backfill-lp-vault.js");
-    await vi.waitFor(() => {
-      if (h.syncRegistry.mock.calls.length < syncs && exit.mock.calls.length === 0) throw new Error("not settled");
-    });
-    // let main() finish its tail (position logs, dry-run summary, exit check) after the last sync
+    await vi.waitFor(
+      () => {
+        if (!done({ exit, log })) throw new Error("main() not settled");
+      },
+      { timeout: 30_000, interval: 10 },
+    );
+    // let main() finish its synchronous tail (position logs, exit check) after the end signal
     await new Promise((r) => setTimeout(r, 20));
     return { exit, err, log };
   } finally {
@@ -84,7 +97,13 @@ async function runScript(argv: string[], syncs: number) {
   }
 }
 
-describe("backfill-lp-vault main() killers", () => {
+describe("backfill-lp-vault main() killers", { timeout: 60_000 }, () => {
+  // Load the real @solana/web3.js once here: vi.resetModules() does not re-evaluate it, so the
+  // first test is no longer charged a multi-second cold import on a loaded host.
+  beforeAll(async () => {
+    await import("@solana/web3.js");
+  }, 60_000);
+
   beforeEach(() => {
     Object.values(h).forEach((f) => f.mockReset());
     h.listRegistries.mockResolvedValue([
@@ -99,7 +118,7 @@ describe("backfill-lp-vault main() killers", () => {
       if (r.registry === "REG_A") throw new Error("rpc boom");
       return OK;
     });
-    const { exit, err } = await runScript([], 2);
+    const { exit, err } = await runScript([], exited);
     expect(h.syncRegistry.mock.calls.map((c) => c[0].registry)).toEqual(["REG_A", "REG_B"]);
     expect(err.mock.calls.some((c) => String(c[0]).includes("REG_A FAILED: rpc boom"))).toBe(true);
     expect(exit).toHaveBeenCalledWith(1);
@@ -107,7 +126,7 @@ describe("backfill-lp-vault main() killers", () => {
 
   it("M06: a single failed vault (only one selected) exits 1", async () => {
     h.syncRegistry.mockRejectedValue(new Error("rpc boom"));
-    const { exit } = await runScript(["--registry", "REG_B"], 1);
+    const { exit } = await runScript(["--registry", "REG_B"], exited);
     expect(h.syncRegistry).toHaveBeenCalledTimes(1);
     expect(exit).toHaveBeenCalledWith(1);
   });
@@ -118,29 +137,31 @@ describe("backfill-lp-vault main() killers", () => {
       { registry: "REG_AB", market: "MKT_AB" },
     ]);
     h.syncRegistry.mockResolvedValue(OK);
-    const { exit } = await runScript(["--registry", "REG_A"], 1);
+    const { exit } = await runScript(["--registry", "REG_A"], dryRunDone);
     expect(h.syncRegistry.mock.calls.map((c) => c[0].registry)).toEqual(["REG_A"]);
     expect(exit).not.toHaveBeenCalled();
   });
 
   it("M08: --write uses the Supabase store", async () => {
     h.syncRegistry.mockResolvedValue(OK);
-    await runScript(["--write"], 2);
+    await runScript(["--write"], synced(2));
     expect(h.supabaseStoreCtor).toHaveBeenCalledTimes(1);
     expect(h.getSupabase).toHaveBeenCalledTimes(1);
+    expect(h.indexerOpts.mock.calls[0][0].store.kind).toBe("supabase");
   });
 
   it("M09: a dry run never constructs the Supabase store", async () => {
     h.syncRegistry.mockResolvedValue(OK);
-    const { log } = await runScript([], 2);
+    const { log } = await runScript([], dryRunDone);
     expect(h.getSupabase).not.toHaveBeenCalled();
     expect(h.supabaseStoreCtor).not.toHaveBeenCalled();
+    expect(h.indexerOpts.mock.calls[0][0].store.kind).toBe("memory");
     expect(log.mock.calls.some((c) => String(c[0]).includes("NOT written"))).toBe(true);
   });
 
   it("M10: the indexer is built with ephemeralCursor (full history, live cursor untouched)", async () => {
     h.syncRegistry.mockResolvedValue(OK);
-    await runScript([], 2);
+    await runScript([], dryRunDone);
     expect(h.indexerOpts).toHaveBeenCalledTimes(1);
     expect(h.indexerOpts.mock.calls[0][0].ephemeralCursor).toBe(true);
   });
