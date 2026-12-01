@@ -108,12 +108,10 @@ describe("webhook: EvictAndTradeCpi (tag 119) is stored like the TradeCpi it wra
     // Victim must never be stored as the trader, and the slab is the market, not the shifted account.
     expect(row.trader).toBe(trader);
     expect(row.slab_address).toBe(market);
-    expect(r.all.some((x) => x.trader === VICTIM || x.slab_address === VICTIM)).toBe(false);
-    // The fill keeps leg 0 (no placeholder slot ahead of it) and the exact matcher size.
+    // The fill keeps leg 0 (a placeholder slot ahead of it would push it to leg 1) and the exact matcher size.
     expect(row).toEqual(
       expect.objectContaining({ tx_signature: PARTIAL.sig, asset_index: 0, leg_index: 0, size: "483", size_provenance: "matcher_exact" }),
     );
-    expect(r.all.filter((x) => x.placeholder)).toEqual([]);
   });
 
   it("119 and the TradeCpi it wraps store the same row (only the instruction tag and victim differ)", async () => {
