@@ -1,9 +1,11 @@
 /**
  * Shared txCache on the poll path: what it must NOT keep, and the misses-only merge.
  *
- * - The reads of a FAILED fetch are never cached. If they were, a version read during a failed pass (here a fork
- *   version: slot 5, meta.err set) would be served to the next pass instead of the canonical transaction, and the
- *   cursor would then commit past a trade that was never indexed (up to the 10-minute TTL).
+ * - The reads of a FAILED fetch are never cached: the retry pass reads every signature fresh, exactly as without the
+ *   cache. If they were cached, a version read during a failed pass (here a fork version: slot 5, meta.err set) would
+ *   be served to the retry pass (for up to the 10-minute TTL) instead of the canonical transaction, processTransaction
+ *   would skip it as errored, and the cursor would commit past that trade for good. (A fork read in a CLEAN pass is
+ *   cached too; that exposure is not what these tests pin.)
  * - A prefetch that skipped a poison signature is not "clean": the window batch is fetched in full.
  * - After a clean prefetch that read nulls, the misses-only fetch is merged back in order and keeps its skips.
  * - Entries expire after the TTL.
@@ -30,6 +32,7 @@ const take = (s: string): Step | undefined => script.get(s)?.shift();
 const toTx = (s: string, st: Step | undefined) => (st === "null" ? null : typeof st === "object" ? tx(s, st.slot, st.err) : tx(s));
 
 const connection = {
+  // Ignores before/until/limit and returns the whole list on every page: these tests do not cover window paging.
   getSignaturesForAddress: vi.fn(async (pk: { toBase58(): string }) => sigLists.get(pk.toBase58()) ?? []),
   getParsedTransactions: vi.fn(async (sigs: string[]) => {
     fetchedBatches.push([...sigs]);
@@ -102,8 +105,9 @@ beforeEach(() => {
   recordSkipped.mockClear();
 });
 afterEach(() => {
-  expect(vi.getTimerCount()).toBe(0); // nothing parked on a timer
+  const pendingTimers = vi.getTimerCount();
   vi.useRealTimers();
+  expect(pendingTimers).toBe(0); // nothing parked on a timer
 });
 
 describe("txCache: reads of a failed fetch are not cached", () => {
