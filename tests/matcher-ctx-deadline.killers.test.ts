@@ -88,7 +88,7 @@ describe("matcher ctx reader deadline and timeout bounds", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("makes no read and reports 'unknown' for a negative retries count", async () => {
+  it("keeps the initial error text 'unknown' (only reachable with retries < 0, which no caller passes)", async () => {
     const fn = vi.fn();
     const r = await makeMatcherContextReader(conn(fn), null, { retries: -1 })(ADDR);
     expect(r).toEqual({ kind: "error", detail: "unknown" });
@@ -96,12 +96,14 @@ describe("matcher ctx reader deadline and timeout bounds", () => {
   });
 
   // CLK-1 (open bug, not fixed here): deadlineAt is wall-clock time (webhook.ts sets
-  // ctxDeadlineAt = Date.now() + 8000) and the reader compares it with Date.now(). A backward clock
-  // step during a delivery moves "now" away from the deadline, so the delivery keeps reading until
-  // min(step + budget, reads * 2000 ms): 10 hung reads with a -600 s step take 20 s, not 8 s.
-  // A monotonic clock (performance.now) would fix it. Drop .fails when CLK-1 is fixed.
+  // ctxDeadlineAt = Date.now() + TRADECPI_DELIVERY_BUDGET_MS, default 8000) and the reader compares it
+  // with Date.now(). A backward clock step during a delivery moves "now" away from the deadline, so
+  // the delivery keeps reading until min(step + budget, reads * 2000 ms): 10 hung reads with a -600 s
+  // step take 20 s, not 8 s. extractPriceWithinDeadline and readSlabBytesWithin in webhook.ts share
+  // the same wall-clock deadline. A monotonic clock (performance.now, faked below) fixes it; that fix
+  // changes what deadlineAt means, so rewrite this test's deadlineAt with it and drop .fails.
   it.fails("CLK-1: a backward clock step does not stretch a delivery past its 8 s budget", async () => {
-    vi.useFakeTimers({ now: T, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ now: T, toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const budgetMs = 8000;
     const read = makeMatcherContextReader(conn(hung), null, { deadlineAt: T + budgetMs });
     let done = false;
