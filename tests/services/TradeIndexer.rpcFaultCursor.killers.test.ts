@@ -138,7 +138,7 @@ describe("TradeIndexerPolling RPC-fault cursor killers", () => {
     // tolerantTxFetch still reads the bare 429 as transient.
     ["429 carrying -32015", () => v32015("upstream 429: Transaction version (2) is not supported")],
     ["503 carrying -32015", () => v32015("503 Service Unavailable: Transaction version (2) is not supported")],
-    ["ECONNRESET carrying -32015", () => Object.assign(new TypeError("fetch failed: Transaction version (2) is not supported"), { code: -32015 })],
+    ["fetch failed (ECONNRESET cause) carrying -32015", () => Object.assign(new TypeError("fetch failed: Transaction version (2) is not supported"), { code: -32015 })],
   ];
   it.each(transient)("K06 fan-out, sig2's own read fails transiently (%s): poll fails, cursor held, nothing skipped for 7 polls", async (_n, make) => {
     chain = makeChain(5, 0);
@@ -161,6 +161,7 @@ describe("TradeIndexerPolling RPC-fault cursor killers", () => {
     gptBatchErr = () => v32015("503 Service Unavailable: Transaction version (2) is not supported");
     expect(await indexer.indexTradesForSlab(SLAB)).toBe(false);
     expect(gpt1Calls).toBe(0); // transient guard dropped: 5 per-signature calls during the outage
+    expect(indexer.lastSignature.get(SLAB)).toBe("sig0");
   });
 
   it("K08 a null-tx hold returns true (the read worked, /health stays green)", async () => {
