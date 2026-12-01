@@ -12,6 +12,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Keypair } from "@solana/web3.js";
 
+// The poll interval is read once at import; pin it so a shell-exported value cannot shift the timings below.
+vi.hoisted(() => { process.env.TRADE_POLL_INTERVAL_MS = "300000"; });
 const captureSpy = vi.hoisted(() => vi.fn());
 const markets = vi.hoisted(() => ({ rows: [] as any[], fail: null as Error | null }));
 const blocked = vi.hoisted(() => new Set<string>());
@@ -77,10 +79,14 @@ beforeEach(() => {
   markets.rows = []; markets.fail = null;
   blocked.clear(); sigLists.clear(); failSigsFor.clear();
 });
-afterEach(() => { vi.useRealTimers(); });
 
 const INTERVAL = 5 * 60_000;
-afterEach(() => { loopLiveness.unregister("tradePoll"); vi.unstubAllEnvs(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  loopLiveness.unregister("tradePoll");
+  vi.unstubAllEnvs();
+});
 
 describe("K-start: scheduling", () => {
   it("K01 startup backfill fires at 5 s, not before (S04)", async () => {
@@ -138,6 +144,7 @@ describe("K-start: scheduling", () => {
 
 describe("K-liveness: register / unregister / beats", () => {
   it("K05 start registers tradePoll with staleBudgetMs(interval); stop unregisters it (S10/S11/T04)", () => {
+    vi.useFakeTimers(); // start() arms a 5 s backfill timer that stop() cannot clear
     const idx: any = new TradeIndexerPolling();
     vi.spyOn(idx, "backfill").mockResolvedValue(undefined);
     idx.start();
