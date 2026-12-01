@@ -138,7 +138,8 @@ const expectedDeposit = {
 // writable lookups, table A then table B (10..12): market | lp_mint, vault_authority
 // readonly lookups, table A then table B (13..15): registry | sibling_ledger, oracle
 // The counts are equal (3 vs 3), so feeding the writable list twice passes web3's
-// count check and only the stored registry shows it.
+// count check and only the stored registry shows it. Which lookup accounts are
+// writable is illustrative: the decoder ignores writability and reads positions only.
 const R = {
   cranker: k(30), dest: k(31), redeemer: k(32), escrow: k(33), vaultToken: k(34), ledger: k(35),
   redemption: k(36), router: k(37),
@@ -251,8 +252,8 @@ describe("LP vault decoder: v0 account keys from address lookup tables", () => {
   });
 
   it("an account index past the last lookup key throws instead of shifting or blanking an account", () => {
-    // 12 keys (0..11). Top level: index 12 would otherwise be dropped, shifting
-    // market into the user slot.
+    // 12 keys (0..11). Top level: index 12 would otherwise be dropped, leaving
+    // 10 accounts, so the deposit would be skipped silently.
     const badTop = depositMessage([0, 6, 7, 8, 2, 1, 9, 10, 4, 5, 12]);
     expect(() => normalizeRpcTransaction("requestedSig", response(badTop, depositMeta()))).toThrow(/out of range/);
 
