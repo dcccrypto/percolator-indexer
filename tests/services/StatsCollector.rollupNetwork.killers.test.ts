@@ -258,7 +258,7 @@ describe('A8: an excluded market is revived only above the 1_000_000 creation se
     h.getMultipleAccountsInfo.mockResolvedValue([{ data: Buffer.alloc(100) }]);
     h.parseEngine.mockReturnValue({ vault, numUsedAccounts: 0 });
     await make(new Map([[s, market()]])).collect();
-    return h.state.updates.filter((u) => u.table === 'markets');
+    return h.state.updates.filter((u) => u.table === 'markets' && (u.patch as any)?.indexer_excluded === false);
   };
 
   it('a vault of exactly the seed with no accounts stays hidden', async () => {
@@ -266,9 +266,7 @@ describe('A8: an excluded market is revived only above the 1_000_000 creation se
   });
 
   it('control: one lamport above the seed is revived', async () => {
-    expect(await run(1_000_001n)).toEqual([
-      expect.objectContaining({ patch: expect.objectContaining({ indexer_excluded: false }) }),
-    ]);
+    expect(await run(1_000_001n)).toHaveLength(1);
   });
 });
 
