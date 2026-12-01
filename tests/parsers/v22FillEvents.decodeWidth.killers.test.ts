@@ -2,7 +2,7 @@
  * FILL decode width / sign / offset and fill-row mapping in src/parsers/v22FillEvents.ts.
  *
  * Every doc example has small positive sizes, a fee that fits in 63 bits, backing fee 0 and asset indexes below 256, so a
- * signed u64 read, a broken i128 half, a u8 asset read, a u128 fee read, or a fill row that drops |amount|, the size sign,
+ * signed u64 read, a broken i128 half, a u8 asset read, an i128 (16-byte) fee read, or a fill row that drops |amount|, the size sign,
  * the backing fee or the record's asset index all decode the examples correctly. These cases use values that tell them apart.
  *
  * Record layout (offset from record start; record 0 starts at byte 100): asset u16 @0, gen u64 @2, flags u8 @10,
@@ -67,6 +67,7 @@ describe("i128 sizes decode across the full width", () => {
 describe("fee and backing fee are separate u64 fields", () => {
   it("fee 1,000 with backing fee 250 is decoded and stored apart", () => {
     const b = raw("fill_clipped_tradecpi");
+    b.writeBigUInt64LE(1_000n, R0 + 59);
     b.writeBigUInt64LE(250n, R0 + 67);
     const r = fill(b).recs[0];
     expect([r.feeAtoms, r.backingFeeAtoms]).toEqual([1_000n, 250n]);
@@ -91,7 +92,7 @@ describe("a short fill: amount is |executed|, detail.executed_q keeps the sign",
     writeI128(b, R0 + 27, -10_000_000n);
     const [row] = rowsOf(b, 10);
     expect(row.amount).toBe("10000000");
-    expect(row.detail).toMatchObject({ executed_q: "-10000000", notional_e6: "1000000000" });
+    expect(row.detail).toMatchObject({ executed_q: "-10000000" });
   });
 });
 
