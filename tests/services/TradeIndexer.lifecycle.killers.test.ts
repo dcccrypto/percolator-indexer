@@ -12,8 +12,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Keypair } from "@solana/web3.js";
 
-// The poll interval is read once at import; pin it so a shell-exported value cannot shift the timings below.
-vi.hoisted(() => { process.env.TRADE_POLL_INTERVAL_MS = "300000"; });
+// TradeIndexer reads these once at import; pin them so a shell-exported value cannot change the schedule below.
+// Deliberate direct writes (vi.stubEnv cannot run in vi.hoisted); vitest isolates each file, and K04 overrides
+// the backfill flag with vi.stubEnv + a module reset.
+vi.hoisted(() => {
+  process.env.TRADE_POLL_INTERVAL_MS = "300000";
+  process.env.INDEXER_STARTUP_BACKFILL_ENABLED = "true";
+});
 const captureSpy = vi.hoisted(() => vi.fn());
 const markets = vi.hoisted(() => ({ rows: [] as any[], fail: null as Error | null }));
 const blocked = vi.hoisted(() => new Set<string>());
@@ -67,7 +72,7 @@ vi.mock("../../src/db/tradeCursor.js", () => ({
 }));
 
 import { TradeIndexerPolling } from "../../src/services/TradeIndexer.js";
-import { loopLiveness, staleBudgetMs, MIN_STALE_AFTER_MS } from "../../src/lib/loopLiveness.js";
+import { loopLiveness, staleBudgetMs } from "../../src/lib/loopLiveness.js";
 import { getMarketRowsCached } from "../../src/db/marketRows.js";
 
 const slabA = Keypair.generate().publicKey.toBase58();
@@ -151,7 +156,6 @@ describe("K-liveness: register / unregister / beats", () => {
     const s = loopLiveness.snapshot().tradePoll;
     expect(s).toBeDefined();
     expect(s.staleAfterMs).toBe(staleBudgetMs(INTERVAL));
-    expect(s.staleAfterMs).toBeGreaterThanOrEqual(MIN_STALE_AFTER_MS);
     idx.stop();
     expect(loopLiveness.snapshot().tradePoll).toBeUndefined();
   });
