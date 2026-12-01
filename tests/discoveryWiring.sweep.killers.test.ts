@@ -33,7 +33,6 @@ import { startDiscovery } from "../src/services/discoveryWiring.js";
 
 type Mkt = { slabAddress: PublicKey; programId: PublicKey };
 const mkt = (): Mkt => ({ slabAddress: PublicKey.unique(), programId: new PublicKey(PROG) });
-const STATS_SWEEP_MS = 60_000; // StatsCollector's default registration sweep: the slow path R02 falls back to
 
 /** A real MarketDiscovery whose full pass returns `full` and records it in the map, as _doDiscover does. */
 function realDiscovery(full: Mkt[]): MarketDiscovery {
@@ -72,14 +71,12 @@ describe("startDiscovery against the real MarketDiscovery, fake timers", () => {
     // A market is created on chain; the light pass (60 s) picks it up and must register it in the same tick.
     const b = mkt();
     h.lightFound = [a, b];
-    const t0 = Date.now();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(registrar.registerNewMarkets).toHaveBeenCalledTimes(2);
-    expect(Date.now() - t0).toBeLessThanOrEqual(60_000);
     expect(d.getMarkets().has(b.slabAddress.toBase58())).toBe(true);
 
     // Nothing new on the next light pass: no extra registration (the registration pass reads the whole table).
-    await vi.advanceTimersByTimeAsync(STATS_SWEEP_MS);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(registrar.registerNewMarkets).toHaveBeenCalledTimes(2);
   });
 
