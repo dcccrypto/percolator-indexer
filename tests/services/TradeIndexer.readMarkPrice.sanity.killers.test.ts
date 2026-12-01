@@ -68,7 +68,8 @@ describe('readMarkPriceFromSlab sanity killers', () => {
     mocks.lotExp.mockImplementation((_d, a) => (a === 3 ? 2 : 0));
   });
 
-  it('K-T1: an account with no data returns 0 without reaching the parsers or the error log', async () => {
+  it('K-T1: a missing account or one with no data returns 0 without reaching the parsers or the error log', async () => {
+    expect(await read(conn(null))).toBe(0);
     expect(await read(conn({}))).toBe(0);
     expect(mocks.effective).not.toHaveBeenCalled();
     expect(mocks.warn).not.toHaveBeenCalled();
@@ -92,7 +93,7 @@ describe('readMarkPriceFromSlab sanity killers', () => {
     expect(mocks.note).toHaveBeenCalledWith(SLAB, expect.any(Uint8Array));
   });
 
-  it('K-T9 (#455): the largest in-range asset mark_ewma (1e12 - 1) passes, so the cap is exactly 1e12', async () => {
+  it('K-T9 (#455): the largest in-range asset mark_ewma (1e12 - 1) passes (the 1e12 refusal itself is pinned in TradeIndexer.readMarkPrice.test.ts)', async () => {
     mocks.magic.mockReturnValue(true);
     mocks.ewma.mockImplementation((_d, a) => (a === 1 ? 999_999_999_999n : null));
     expect(await read(conn({ data: buf(64) }), 1)).toBe(999_999.999999);
@@ -115,7 +116,7 @@ describe('readMarkPriceFromSlab sanity killers', () => {
 
   it('K-T11: a v17 market with an out-of-range mark_ewma never falls through to the v12 byte read', async () => {
     mocks.magic.mockReturnValue(true);
-    mocks.ewma.mockReturnValue(0n);
+    mocks.ewma.mockReturnValue(1_000_000_000_000n);
     mocks.layout.mockReturnValue({ engineOff: 8, engineMarkPriceOff: 8 });
     const data = buf(32);
     data.writeBigUInt64LE(2_000_000n, 16);
@@ -134,6 +135,13 @@ describe('readMarkPriceFromSlab sanity killers', () => {
     mocks.layout.mockReturnValue({ engineOff: 10, engineMarkPriceOff: 20 });
     expect(await read(conn({ data: buf(37) }))).toBe(0);
     expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('K-T14b: a slab of exactly off + 8 bytes is long enough to read the v12 mark', async () => {
+    mocks.layout.mockReturnValue({ engineOff: 10, engineMarkPriceOff: 20 });
+    const data = buf(38);
+    data.writeBigUInt64LE(3_000_000n, 30);
+    expect(await read(conn({ data }))).toBe(3);
   });
 
   it('K-T25: an effective price of 0 is still the effective path (mark_ewma not consulted)', async () => {
