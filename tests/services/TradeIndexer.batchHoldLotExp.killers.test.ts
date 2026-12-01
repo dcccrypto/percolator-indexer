@@ -4,7 +4,7 @@
  *  - batch legs on asset N are priced with asset N's lot_exp, not asset 0's
  *  - the batch fee is computed on the per-lot price of the leg's own asset (same USD fee at lot 6 as at lot 0)
  *  - an exhausted batch hold writes no leg (never a lot-0 price) and records the signature for re-index
- *  - a successful pass resets the hold count, so a later outage gets a fresh set of holds
+ *  - a successful pass resets the hold count (shared with the single TradeCpi path), so a later outage gets fresh holds
  *  - a batch re-pass skips legs that are already stored instead of writing them again
  * Setup follows tests/lotScale-batch-hold.test.ts (same partial TradeCpi fixture, hand-built batch tx).
  */
@@ -117,18 +117,21 @@ describe("TradeIndexer batch lot_exp hold killers", () => {
     for (const r of rows) expect(r.price).toBeCloseTo(100e-6, 12);
   });
 
-  it("batch fee uses the leg's own per-lot price: the same USD fee at lot 6 as at lot 0", async () => {
+  it("batch fee uses the leg's own asset per-lot price: asset 1 at lot 6 (asset 0 at lot 0) pays the same USD fee as at lot 0", async () => {
+    // Same asset (1) both passes: this hand-built batch decodes as an upper-bound fill on asset 1, so its
+    // written size differs from asset 0's exact fill; only the lot may change between the two passes.
     rpc(slabBytes([0, 0]));
-    await batch(new TradeIndexerPolling() as any, 0, 10n);
+    await batch(new TradeIndexerPolling() as any, 1, 10n);
     const fee0 = written()[0].fee;
     expect(fee0).toBeGreaterThan(0);
 
     resetLotExpCache();
     vi.mocked(insertTradeRow).mockClear();
-    rpc(slabBytes([6, 6]));
-    await batch(new TradeIndexerPolling() as any, 0, 10n);
+    // Asset 0 stays at lot 0, so a fee read keyed by asset 0 (or a fee at lot 0) is 10^6 too small.
+    rpc(slabBytes([0, 6]));
+    await batch(new TradeIndexerPolling() as any, 1, 10n);
     const rows = written();
-    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.asset_index)).toEqual([1, 1]);
     for (const r of rows) expect(r.fee).toBeCloseTo(fee0, 12);
   });
 
@@ -138,10 +141,11 @@ describe("TradeIndexer batch lot_exp hold killers", () => {
     for (let i = 0; i < 5; i++) await expect(batch(ix)).rejects.toThrow(/will be retried/);
     await batch(ix);
     expect(written()).toEqual([]);
+    expect(recordSkipped).toHaveBeenCalledTimes(1);
     expect(recordSkipped).toHaveBeenCalledWith([expect.objectContaining({ signature: f.sig, error: expect.stringContaining("lot_exp") })]);
   });
 
-  it("a successful pass resets the hold count: a later outage gets 5 fresh holds", async () => {
+  it("a successful pass resets the hold count (single TradeCpi path, shared counter): a later outage gets 5 fresh holds", async () => {
     const ix: any = new TradeIndexerPolling();
     rpc("throw");
     for (let i = 0; i < 3; i++) await expect(single(ix)).rejects.toThrow(/will be retried/);
