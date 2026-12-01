@@ -60,7 +60,8 @@ function enc58(bytes: Uint8Array): string {
 }
 /**
  * Two-leg BatchTradeCpi (tag 67) on one asset, as in lotScale-batch-hold's batchTx, with the asset index and
- * fee bps parameterised. The matcher returns an exact fill at priceE6 = 100_000_000 for each leg.
+ * fee bps parameterised (the matcher return records carry the same asset). The matcher returns an exact fill
+ * (4_000_000 of the 5_000_000 requested) at priceE6 = 100_000_000 for each leg.
  */
 function batchTx(asset = 0, feeBps = 0n) {
   const wire = Buffer.alloc(2 + 2 * 42);
@@ -73,7 +74,7 @@ function batchTx(asset = 0, feeBps = 0n) {
   for (let i = 0; i < 2; i++) {
     const o = i * 64;
     ret.writeUInt32LE(3, o); ret.writeUInt32LE(1, o + 4); ret.writeBigUInt64LE(100_000_000n, o + 8); ret.writeBigUInt64LE(4_000_000n, o + 16);
-    ret.writeBigUInt64LE(77n, o + 32); ret.writeBigUInt64LE(9n, o + 40); ret.writeBigUInt64LE(100_000_000n, o + 48); ret.writeBigUInt64LE(0n, o + 56);
+    ret.writeBigUInt64LE(77n, o + 32); ret.writeBigUInt64LE(9n, o + 40); ret.writeBigUInt64LE(100_000_000n, o + 48); ret.writeBigUInt64LE(BigInt(asset), o + 56);
   }
   return {
     slot: 1, blockTime: 1,
@@ -114,12 +115,13 @@ describe("TradeIndexer batch lot_exp hold killers", () => {
     const rows = written();
     expect(rows.map((r) => r.asset_index)).toEqual([1, 1]);
     // priceE6 100_000_000 per lot at lot_exp 6 -> 100 / 10^6 per token. At lot 0 it would be 100 (10^6 off).
-    for (const r of rows) expect(r.price).toBeCloseTo(100e-6, 12);
+    for (const r of rows) {
+      expect(r.size_provenance).toBe("matcher_exact");
+      expect(r.price).toBeCloseTo(100e-6, 12);
+    }
   });
 
   it("batch fee uses the leg's own asset per-lot price: asset 1 at lot 6 (asset 0 at lot 0) pays the same USD fee as at lot 0", async () => {
-    // Same asset (1) both passes: this hand-built batch decodes as an upper-bound fill on asset 1, so its
-    // written size differs from asset 0's exact fill; only the lot may change between the two passes.
     rpc(slabBytes([0, 0]));
     await batch(new TradeIndexerPolling() as any, 1, 10n);
     const fee0 = written()[0].fee;
