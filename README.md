@@ -51,7 +51,7 @@ pnpm test
   (v2.1 1,862 B, v2.2 1,910 B = 592 + 806 + 512, large enough for the live 806-byte header; default D prefix is 1,894 B), so a v2.2 market of any capacity (live 4,059 or default 4,107 / 6,832 / 9,557 / 12,282 / 15,007 B) registers
   with the same fields from the slice as from the whole account.
 - `@percolatorct/sdk` is currently the vendored `vendor/percolatorct-sdk-9.0.0-candidate.tgz` (built from
-  `dcccrypto/percolator-sdk#406`). Replace it with the published 9.x when it exists.
+  `dcccrypto/percolator-sdk#752` @ d0d490b3, default layout D 790/2725/4107). Replace it with the published 9.x when it exists.
 
 ## Deployment
 

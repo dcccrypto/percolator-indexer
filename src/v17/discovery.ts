@@ -33,7 +33,7 @@ import {
 import { createLogger } from "@percolatorct/shared";
 import { encodeBase58 } from "../lib/base58.js";
 import { noteMarketLayout } from "../layout/marketVersions.js";
-import { isWrapperKind, readMarketGroupFields, registrationSliceLen, reportUnknownLayout, type MarketGroupFields } from "../layout/resolve.js";
+import { isWrapperKind, knownVersionedMarketLength, readMarketGroupFields, registrationSliceLen, reportUnknownLayout, type MarketGroupFields } from "../layout/resolve.js";
 
 /**
  * V17 magic bytes in base58 for RPC memcmp filter.
@@ -293,19 +293,52 @@ function makeV17RiskParamsStub(): RiskParams {
  * as markets, producing bogus rows via StatsCollector.insertMarket. The guard
  * is size-independent (kind byte only), so it is unaffected by that growth.
  */
-/** Use RPC `space` (full allocated length) so a light dataSlice can still length-tile VERSION 19 variants. */
-function accountBytes(data: Uint8Array, space?: number): Uint8Array {
-  const n = space ?? data.length;
-  if (n <= data.length) return data;
-  const padded = new Uint8Array(n);
+/**
+ * web3.js 1.99.0 `AccountInfo` typings omit `space`; Agave / Helius return the allocated
+ * account length at runtime even when `dataSlice` truncates `data`.
+ */
+function rpcAllocatedSpace(info: object): number | undefined {
+  const s = (info as { space?: unknown }).space;
+  return typeof s === "number" && Number.isFinite(s) && s >= 0 ? Math.floor(s) : undefined;
+}
+
+/** Pad a sliced prefix to the allocated length so `resolveMarketGeometry` can length-tile. */
+function padToAllocatedLength(data: Uint8Array, space: number | undefined): Uint8Array {
+  if (space === undefined || space <= data.length) return data;
+  const padded = new Uint8Array(space);
   padded.set(data);
   return padded;
+}
+
+/** Wrapper VERSION u16 at offset 8, or null when the prefix is too short. */
+function wrapperVersionOf(data: Uint8Array): number | null {
+  if (data.length < 10) return null;
+  return data[8] | (data[9] << 8);
+}
+
+/**
+ * Fail closed on a VERSION 19 prefix whose allocated length (or, without `space`, the
+ * slice length) tiles no known B/C/D row — never guess the default D layout.
+ */
+function v19SliceTilesOrSkip(slice: Uint8Array, space: number | undefined, slab: string): boolean {
+  const version = wrapperVersionOf(slice);
+  if (version !== 19) return true;
+  const len = space ?? slice.length;
+  if (knownVersionedMarketLength(19, len)) return true;
+  logger.warn("v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed)", {
+    slab,
+    sliceLen: slice.length,
+    space: space ?? null,
+  });
+  return false;
 }
 
 function parseV17Account(
   pubkey: PublicKey,
   programId: PublicKey,
   data: Uint8Array,
+  /** Unpadded RPC slice; used only to note VERSION / generations (a padded buffer would stamp gen 0). */
+  noteData: Uint8Array = data,
 ): DiscoveredMarket | null {
   // Not a wrapper account (legacy v1 `PERCOLAT` slab, foreign data) or not a market: silently not ours.
   // KIND_MARKET = 1 at byte[10] (v16_program.rs:46, check_header @v16_program.rs:986). Kind is checked for ANY
@@ -316,7 +349,7 @@ function parseV17Account(
     // VERSION-keyed geometry (v2.1 = 18, v2.2 = 19). An unknown VERSION throws UnknownLayoutError here: loud,
     // and this ONE market is skipped; the caller's loop carries on with the others.
     const fields = readMarketGroupFields(data, "discoverV17Markets");
-    noteMarketLayout(pubkey.toBase58(), data);
+    noteMarketLayout(pubkey.toBase58(), noteData);
     const header = makeV17SlabHeader(data, programId);
     const config = makeV17MarketConfig(data, fields);
     const engine = makeV17EngineStub(fields);
@@ -375,8 +408,10 @@ export async function discoverV17Markets(
         const info = infos[j];
         if (!info?.data) continue;
         if (!info.owner.equals(programId)) continue;
-        const data = accountBytes(new Uint8Array(info.data), info.space);
-        const market = parseV17Account(batch[j], programId, data);
+        const slice = new Uint8Array(info.data);
+        const space = rpcAllocatedSpace(info);
+        if (!v19SliceTilesOrSkip(slice, space, batch[j].toBase58())) continue;
+        const market = parseV17Account(batch[j], programId, padToAllocatedLength(slice, space), slice);
         if (market) markets.push(market);
       }
     }
@@ -418,8 +453,10 @@ export async function discoverV17Markets(
     });
 
     for (const { pubkey, account } of results) {
-      const data = accountBytes(new Uint8Array(account.data), account.space);
-      const market = parseV17Account(pubkey, programId, data);
+      const slice = new Uint8Array(account.data);
+      const space = rpcAllocatedSpace(account);
+      if (!v19SliceTilesOrSkip(slice, space, pubkey.toBase58())) continue;
+      const market = parseV17Account(pubkey, programId, padToAllocatedLength(slice, space), slice);
       if (market) markets.push(market);
     }
   } catch {

@@ -131,6 +131,20 @@ export function registrationSliceLen(): number {
  *
  * @throws UnknownLayoutError for an unknown VERSION / wrong kind.
  */
+/** True when `len` is a whole number of slots under the default row or a same-VERSION alt (B/C/D). */
+export function marketRowFits(layout: LayoutTable, len: number): boolean {
+  const body = len - layout.marketGroupOff - layout.marketGroupLen;
+  return body >= layout.assetSlotStride && body % layout.assetSlotStride === 0;
+}
+
+/** Fail-closed gate for sliced VERSION-keyed discovery: skip when the allocated length tiles no known row. */
+export function knownVersionedMarketLength(version: number, len: number): boolean {
+  const def = LAYOUTS_BY_VERSION.get(version);
+  if (def && marketRowFits(def, len)) return true;
+  const alts = SAME_VERSION_MARKET_ROWS ?? new Map([[19, [LAYOUT_V22_VARIANT_B, LAYOUT_V22_VARIANT_C]]]);
+  return (alts.get(version) ?? []).some((row) => marketRowFits(row, len));
+}
+
 export function readMarkEwmaE6(data: Uint8Array, parser: string): bigint {
   resolveLayout(data, { parser, kind: ACCOUNT_KIND.Market });
   return parseWrapperConfigV17(data, V17_HEADER_LEN).markEwmaE6;
