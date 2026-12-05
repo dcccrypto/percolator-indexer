@@ -29,8 +29,8 @@ pnpm test
 ## v2.2 support (wrapper VERSION 19)
 
 - Account geometry is **VERSION-keyed**, from the SDK layout tables (`src/layout/resolve.ts`, `src/layout/portfolio.ts`): v2.1
-  is VERSION 18 (header 758 B, slot 2,325 B, portfolio 9,563 B, leg 152 B), v2.2 variant B is VERSION 19 (806 / 2,661 /
-  10,603 / 217). No offset is a literal in the indexer. An unknown VERSION is a loud, per-market skip (error log, counter
+  is VERSION 18 (header 758 B, slot 2,325 B, portfolio 9,563 B, leg 152 B), v2.2 default (engine 514e416d variant D) is VERSION 19 (790 / 2,725 /
+  10,607 / 217). Live pre-migrate markets are still variant B (806 / 2,661 / 4,059). No offset is a literal in the indexer. An unknown VERSION is a loud, per-market skip (error log, counter
   `indexer_unknown_layout_total`, Sentry once) and never stops the other markets.
 - New activity goes to the `v22_events` table (`supabase/migrations/20261007120000_v22_events.sql`, **applied by hand**, RLS on, no
   anon grants). Until it is applied the writer logs one error per 10 minutes and drops the events; nothing else is affected.
@@ -48,7 +48,7 @@ pnpm test
   (the enhanced payload normally does not). Log-event rows use `inner_index = 1,000,000 + ordinal`, so the unique key is unchanged.
   Not recorded: tags 74 / 117 / 120 / 121 / 122 and the G9 allowlist account (governance, not activity).
 - Discovery and the light pass: the light registration slice is derived from the SDK table as the largest registration prefix over every VERSION
-  (v2.1 1,862 B, v2.2 1,910 B = 592 + 806 + 512), so a v2.2 market of any capacity (4,059 / 6,720 / 9,381 / 12,042 / 14,703 B) registers
+  (v2.1 1,862 B, v2.2 1,910 B = 592 + 806 + 512, large enough for the live 806-byte header; default D prefix is 1,894 B), so a v2.2 market of any capacity (live 4,059 or default 4,107 / 6,832 / 9,557 / 12,282 / 15,007 B) registers
   with the same fields from the slice as from the whole account.
 - `@percolatorct/sdk` is currently the vendored `vendor/percolatorct-sdk-9.0.0-candidate.tgz` (built from
   `dcccrypto/percolator-sdk#406`). Replace it with the published 9.x when it exists.

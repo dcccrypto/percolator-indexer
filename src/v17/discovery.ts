@@ -53,7 +53,8 @@ if (computedMagic !== "1347Wxtvn4w") {
 /*
  * Market group geometry (header length, vault / insurance / c_tot offsets, slot stride) is NOT hard-coded here.
  * It comes from the SDK layout table of the account's wrapper VERSION via readMarketGroupFields (layout/resolve.ts):
- * v2.1 (VERSION 18) group header 758 B, v2.2 (VERSION 19) 806 B with different in-header offsets.
+ * v2.1 (VERSION 18) group header 758 B, v2.2 (VERSION 19) default header 790 B (engine 514e416d);
+ * live pre-migrate markets still use the 806 B variant-B header and must be length-tiled.
  */
 
 /** Zero pubkey sentinel. */
@@ -287,11 +288,20 @@ function makeV17RiskParamsStub(): RiskParams {
  *
  * The program discriminates account kinds at byte[10] (check_header @v16_program.rs:986):
  *   KIND_MARKET=1, KIND_PORTFOLIO=2, KIND_BACKING_DOMAIN_LEDGER=3, KIND_INSURANCE_LEDGER=4.
- * Without this guard, PORTFOLIO accounts (9347 bytes pre-v18; 9563 bytes v2.1; 10,603 bytes v2.2) and other non-market v17 accounts (any
+ * Without this guard, PORTFOLIO accounts (9347 bytes pre-v18; 9563 bytes v2.1; 10,607 bytes v2.2) and other non-market v17 accounts (any
  * >=448-byte account with the v17 magic) would pass isV17Account and be parsed
  * as markets, producing bogus rows via StatsCollector.insertMarket. The guard
  * is size-independent (kind byte only), so it is unaffected by that growth.
  */
+/** Use RPC `space` (full allocated length) so a light dataSlice can still length-tile VERSION 19 variants. */
+function accountBytes(data: Uint8Array, space?: number): Uint8Array {
+  const n = space ?? data.length;
+  if (n <= data.length) return data;
+  const padded = new Uint8Array(n);
+  padded.set(data);
+  return padded;
+}
+
 function parseV17Account(
   pubkey: PublicKey,
   programId: PublicKey,
@@ -365,7 +375,7 @@ export async function discoverV17Markets(
         const info = infos[j];
         if (!info?.data) continue;
         if (!info.owner.equals(programId)) continue;
-        const data = new Uint8Array(info.data);
+        const data = accountBytes(new Uint8Array(info.data), info.space);
         const market = parseV17Account(batch[j], programId, data);
         if (market) markets.push(market);
       }
@@ -408,7 +418,7 @@ export async function discoverV17Markets(
     });
 
     for (const { pubkey, account } of results) {
-      const data = new Uint8Array(account.data);
+      const data = accountBytes(new Uint8Array(account.data), account.space);
       const market = parseV17Account(pubkey, programId, data);
       if (market) markets.push(market);
     }

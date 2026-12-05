@@ -2,8 +2,10 @@
  * VERSION-keyed account geometry for the indexer.
  *
  * The wrapper's account layout changes with its VERSION (u16 at account offset 8): v2.1 is VERSION 18
- * (group header 758 B, slot 2,325 B, portfolio 9,563 B, leg 152 B) and v2.2 is VERSION 19 (806 / 2,661 /
- * 10,603 / 217). Reading one with the other's offsets does not fail, it returns plausible garbage. So no
+ * (group header 758 B, slot 2,325 B, portfolio 9,563 B, leg 152 B) and v2.2 is VERSION 19. The default
+ * row is engine 514e416d variant D (header 790, slot 2,725, cap-1 market 4,107, portfolio 10,607 / disc 20,
+ * leg 217). Live pre-migrate markets are still variant B (806 / 2,661 / 4,059). Reading one with the other's
+ * offsets does not fail, it returns plausible garbage. So no
  * offset in the indexer is a literal any more: every market read goes through {@link readMarketGroupFields}
  * and every portfolio read through `layout/portfolio.ts`, both of which take their numbers from the SDK's
  * `LAYOUTS_BY_VERSION` table for the account's VERSION.
@@ -21,6 +23,9 @@ import {
   resolveLayout,
   resolveMarketGeometry,
   LAYOUTS_BY_VERSION,
+  LAYOUT_V22_VARIANT_B,
+  LAYOUT_V22_VARIANT_C,
+  SAME_VERSION_MARKET_ROWS,
   V17_ASSET_ORACLE_PROFILE_LEN,
   V17_HEADER_LEN,
   type LayoutTable,
@@ -61,8 +66,10 @@ export interface MarketGroupFields {
 /**
  * Read the group header of a market account using the geometry of its VERSION.
  *
- * Length is deliberately NOT used to pick the layout (VERSION does); `strictLength: false` only means a market
- * whose tail is not a whole number of slots is still read, header first, instead of dropped.
+ * VERSION picks the default row; `resolveMarketGeometry` then length-tiles same-VERSION alts (4059→B,
+ * 4043→C, 4107→D) when the default row does not fit. `strictLength: false` still reads a header-only
+ * prefix, so callers that slice must pass the original account `space` (pad to `space`) or live 4059
+ * prefixes would be decoded with the D header (vault at +317 instead of +333).
  *
  * @throws UnknownLayoutError `TOO_SHORT`, `BAD_MAGIC`, `UNKNOWN_VERSION` or `WRONG_KIND`.
  */
@@ -108,6 +115,13 @@ export function registrationSliceLenFor(layout: LayoutTable): number {
 export function registrationSliceLen(): number {
   let max = 0;
   for (const layout of LAYOUTS_BY_VERSION.values()) max = Math.max(max, registrationSliceLenFor(layout));
+  // VERSION 19 has three market headers (B 806, C/D 790). LAYOUTS_BY_VERSION holds only the default
+  // (D). The light GPA dataSlice must still cover a live pre-migrate 4059 B / 806-byte-header prefix
+  // (592 + 806 + 512 = 1,910). Prefer the SDK alt-row map; fall back to the named B/C exports.
+  const alts = SAME_VERSION_MARKET_ROWS ?? new Map([[19, [LAYOUT_V22_VARIANT_B, LAYOUT_V22_VARIANT_C]]]);
+  for (const rows of alts.values()) {
+    for (const layout of rows) max = Math.max(max, registrationSliceLenFor(layout));
+  }
   return max;
 }
 

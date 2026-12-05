@@ -13,14 +13,14 @@ function withGeneration(d: Uint8Array, layout: typeof LAYOUT_V22, i: number, gen
 }
 
 describe("noteMarketLayout / marketVersionOf / assetGenerationOf", () => {
-  it("the generation sits at the engine slot start: asset 0 of a v2.2 market is at 2,422 (layout-v22.json: asset0_asset_state_field_abs.market_id)", () => {
-    expect(LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen + LAYOUT_V22.wrapperSlotLen).toBe(2_422);
+  it("the generation sits at the engine slot start: asset 0 of a v2.2 market is at 2,406 (layout-v22.json: asset0_asset_state_field_abs.market_id)", () => {
+    expect(LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen + LAYOUT_V22.wrapperSlotLen).toBe(2_406);
     const d = withGeneration(buildMarket(LAYOUT_V22, { slots: 2 }), LAYOUT_V22, 0, 7n);
     withGeneration(d, LAYOUT_V22, 1, 9n);
     noteMarketLayout("S", d);
     expect(marketVersionOf("S")).toBe(19);
     expect([assetGenerationOf("S", 0), assetGenerationOf("S", 1), assetGenerationOf("S", 2)]).toEqual([7n, 9n, null]);
-    expect(new DataView(d.buffer).getBigUint64(2_422, true)).toBe(7n); // the independent byte check
+    expect(new DataView(d.buffer).getBigUint64(2_406, true)).toBe(7n); // the independent byte check
   });
 
   it("v2.1: VERSION 18 recorded from a REAL devnet capture; its generations come from ITS slot geometry", () => {
