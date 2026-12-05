@@ -41,6 +41,7 @@ vi.mock('@percolatorct/shared', () => ({
 }));
 
 import { MarketDiscovery } from '../../src/services/MarketDiscovery.js';
+import { deadlineConnection } from '../../src/lib/rpcDeadline.js';
 import * as core from '@percolatorct/sdk';
 import * as v17disc from '../../src/v17/discovery.js';
 
@@ -199,8 +200,11 @@ describe('MarketDiscovery', () => {
 
     it('should fall back to fallbackConn after exhausting all primary 429 retries', async () => {
       const { getPrimaryConnection, getFallbackConnection } = await import('@percolatorct/shared');
-      const primaryConn = getPrimaryConnection();
-      const fallbackConn = getFallbackConnection();
+      // Discovery calls the SDK with the per-call-deadline proxy of each connection (rpcDeadline.ts), not the raw one.
+      // deadlineConnection() returns one stable proxy per connection, so the same call here yields the instances
+      // discovery passes. Comparing with the raw mocks instead never matched, and this test passed without a single 429.
+      const primaryConn = deadlineConnection(getPrimaryConnection());
+      const fallbackConn = deadlineConnection(getFallbackConnection());
 
       const mockMarket = {
         slabAddress: { toBase58: () => 'MarketFallback11111111111111111111111111' },
@@ -234,6 +238,14 @@ describe('MarketDiscovery', () => {
       expect(getFallbackConnection).toHaveBeenCalled();
       // Market discovered via fallback should be in the results
       expect(result.some(m => m.slabAddress.toBase58() === 'MarketFallback11111111111111111111111111')).toBe(true);
+      // The 429 path really ran: program 1 got four 429s on primary, then exactly one fallback call found the market;
+      // program 2 (the fifth primary call) answered on primary and never touched the fallback.
+      const calls = vi.mocked(core.discoverMarkets).mock.calls.map(([c, id]) => [c === primaryConn ? 'primary' : c === fallbackConn ? 'fallback' : 'other', (id as any).toBase58()]);
+      expect(calls).toEqual([
+        ...Array(4).fill(['primary', '11111111111111111111111111111111']),
+        ['fallback', '11111111111111111111111111111111'],
+        ['primary', 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'],
+      ]);
     }, 120_000); // generous timeout — 4 backoff delays sum to ~52 s with max jitter
 
     it('should update existing markets on rediscovery', async () => {
@@ -537,6 +549,36 @@ describe('#145 — MarketDiscovery: both v17 and v12 scanners always run per pro
       process.env.MARKETS_FILTER = origFilter;
     }
   });
+
+  it('MARKETS_FILTER (R-1): one bad entry is skipped, the valid one is still discovered', async () => {
+    const slab = 'So11111111111111111111111111111111111111112';
+    vi.mocked(v17disc.discoverV17Markets).mockClear();
+    vi.mocked(v17disc.discoverV17Markets).mockResolvedValue([] as any);
+    vi.mocked(core.getMarketsByAddress).mockResolvedValue([] as any);
+    const orig = process.env.MARKETS_FILTER;
+    process.env.MARKETS_FILTER = `oops, ${slab}`;
+    try {
+      await drive(marketDiscovery.discover());
+      const calls = vi.mocked(v17disc.discoverV17Markets).mock.calls;
+      expect(calls.length).toBeGreaterThan(0);
+      for (const c of calls) expect((c[2] as any[]).map(k => k.toBase58())).toEqual([slab]);
+    } finally {
+      if (orig === undefined) delete process.env.MARKETS_FILTER; else process.env.MARKETS_FILTER = orig;
+    }
+  });
+
+  it('MARKETS_FILTER (R-1): all entries invalid -> no discovery call (an empty list would full-scan)', async () => {
+    vi.mocked(v17disc.discoverV17Markets).mockClear();
+    const orig = process.env.MARKETS_FILTER;
+    process.env.MARKETS_FILTER = 'oops,nope';
+    try {
+      const r = await drive(marketDiscovery.discover());
+      expect(r).toEqual([]);
+      expect(v17disc.discoverV17Markets).not.toHaveBeenCalled();
+    } finally {
+      if (orig === undefined) delete process.env.MARKETS_FILTER; else process.env.MARKETS_FILTER = orig;
+    }
+  });
 });
 
 describe('MarketDiscovery.onDiscovered (#223)', () => {
@@ -676,7 +718,7 @@ describe('MarketDiscovery light pass and new-only notification (#223)', () => {
     await expect(d.discoverLight()).resolves.toEqual([]);
     expect(d.getMarkets().size).toBe(2);
 
-    vi.mocked(v17disc.discoverV17Markets).mockResolvedValue([] as any); // swallowed RPC error returns []
+    vi.mocked(v17disc.discoverV17Markets).mockResolvedValue([] as any); // a program with no markets (a failed light scan now throws: DISCL-1)
     await expect(d.discoverLight()).resolves.toEqual([]);
     expect(d.getMarkets().size).toBe(2);
 
@@ -685,16 +727,31 @@ describe('MarketDiscovery light pass and new-only notification (#223)', () => {
     expect(d.getMarkets().size).toBe(2);
   });
 
-  it('light pass is skipped while a full pass is in flight', async () => {
+  // Hung-RPC liveness (J-20261121-IDX-FIX-HUNGRPCLIVENESS): full and light used to share one in-flight flag, so a full
+  // pass held by a hung RPC also skipped every light pass. They now have their own flags.
+  it('light pass runs while a full pass is in flight (separate in-flight flags)', async () => {
     let release!: (v: any[]) => void;
     const gate = new Promise<any[]>((r) => { release = r; });
     vi.mocked(core.discoverMarkets).mockImplementation(() => gate);
     const d = new MarketDiscovery();
     const inFlight = d.discover();
     await vi.advanceTimersByTimeAsync(100);
-    await expect(d.discoverLight()).resolves.toEqual([]);
-    expect(v17disc.discoverV17Markets).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, { light: true });
+    await drive(d.discoverLight());
+    expect(v17disc.discoverV17Markets).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined, { light: true });
     release([]); await settle(); await inFlight;
+  });
+
+  it('a second light pass is skipped while one is in flight', async () => {
+    let release!: (v: any[]) => void;
+    const gate = new Promise<any[]>((r) => { release = r; });
+    vi.mocked(v17disc.discoverV17Markets).mockImplementationOnce(() => gate as any);
+    const d = new MarketDiscovery();
+    const first = d.discoverLight();
+    await vi.advanceTimersByTimeAsync(100);
+    const callsBefore = vi.mocked(v17disc.discoverV17Markets).mock.calls.length;
+    await expect(d.discoverLight()).resolves.toEqual([]);
+    expect(vi.mocked(v17disc.discoverV17Markets).mock.calls.length).toBe(callsBefore);
+    release([]); await settle(); await first;
   });
 
   it('start() runs the light pass on its own, faster timer and stop() clears both', async () => {
@@ -715,5 +772,77 @@ describe('MarketDiscovery light pass and new-only notification (#223)', () => {
       await vi.advanceTimersByTimeAsync(600_000);
       expect(v17disc.discoverV17Markets).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('IDX-SILENT2: a partially failed full pass must not drop the failed program\'s markets', () => {
+  const P1 = '11111111111111111111111111111111';
+  const P2 = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  const mk = (addr: string, pid: string) => ({
+    slabAddress: { toBase58: () => addr, equals: () => false },
+    programId: { toBase58: () => pid },
+    config: {}, params: {}, header: {},
+  });
+  const A = mk('MarketAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', P1);
+  const B = mk('MarketBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', P2);
+  const full = async (d: MarketDiscovery) => { const p = d.discover(); await vi.advanceTimersByTimeAsync(20_000); return p; };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    delete process.env.MARKETS_FILTER;
+    vi.mocked(v17disc.discoverV17Markets).mockReset();
+    vi.mocked(v17disc.discoverV17Markets).mockResolvedValue([] as any);
+    vi.mocked(core.discoverMarkets).mockReset();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('keeps program 2\'s known markets when only program 2 fails this pass', async () => {
+    vi.mocked(core.discoverMarkets).mockImplementation(async (_c: any, pid: any) => (pid.toBase58() === P1 ? [A] : [B]) as any);
+    const d = new MarketDiscovery();
+    await full(d);
+    expect(d.getMarkets().size).toBe(2);
+
+    // Program 2's RPC scan fails (non-429); program 1 still answers.
+    vi.mocked(core.discoverMarkets).mockImplementation(async (_c: any, pid: any) => {
+      if (pid.toBase58() === P2) throw new Error('boom');
+      return [A] as any;
+    });
+    await full(d);
+    // Webhook/stats/trade paths gate on this map: dropping B discards its live trades for good.
+    expect([...d.getMarkets().keys()].sort()).toEqual([A, B].map((m) => m.slabAddress.toBase58()).sort());
+  });
+
+  it('still removes a market from a program that scanned successfully', async () => {
+    vi.mocked(core.discoverMarkets).mockImplementation(async (_c: any, pid: any) => (pid.toBase58() === P1 ? [A] : [B]) as any);
+    const d = new MarketDiscovery();
+    await full(d);
+    vi.mocked(core.discoverMarkets).mockImplementation(async (_c: any, pid: any) => (pid.toBase58() === P1 ? [A] : []) as any);
+    await full(d);
+    expect([...d.getMarkets().keys()]).toEqual([A.slabAddress.toBase58()]);
+  });
+});
+
+// ---- Hung-RPC liveness regression (J-20261121-IDX-REPORT-HUNGRPCSTALL draft, fixed by J-20261121-IDX-FIX-HUNGRPCLIVENESS) ----
+// Live finding: discover() and discoverLight() share the _discovering flag. One full scan stuck on a never-settling
+// getProgramAccounts keeps it true until it settles (300 s, or never when trickled), so every later full AND light pass returns [] at the guard and no new
+// market is ever discovered again. /health can still say ok.
+// Measured bound (e708fc5, web3.js 1.99 on Node's undici fetch): a silent / headers-only RPC rejects after undici's
+// 300 s headers/body timeout; a server that trickles bytes is never cut off. The never-settling mock models the trickle
+// case, and the expectation (a service deadline well under 300 s) is also what makes the 300 s case cheap.
+describe("HUNG-RPC: a scan stuck on a never-settling RPC call", () => {
+  it("does not block every later full and light discovery pass", async () => {
+    vi.useFakeTimers();
+    const marketDiscovery = new MarketDiscovery();
+    vi.mocked(v17disc.discoverV17Markets).mockImplementationOnce(() => new Promise(() => {})); // the hung request
+    void marketDiscovery.discover();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = vi.mocked(v17disc.discoverV17Markets).mock.calls.length;
+    expect(before).toBeGreaterThanOrEqual(1);
+    await vi.advanceTimersByTimeAsync(15 * 60_000); // RPC answers every NEW request from here on
+    await drive(marketDiscovery.discoverLight());
+    marketDiscovery.stop();
+    // Before the fix (e708fc5 / 3061d3e): discoverLight returns [] at the _discovering guard without a single RPC call.
+    expect(vi.mocked(v17disc.discoverV17Markets).mock.calls.length).toBeGreaterThan(before);
   });
 });

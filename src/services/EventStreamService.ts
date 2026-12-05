@@ -1,3 +1,4 @@
+import { PublicKey } from "@solana/web3.js";
 import type { Connection } from "@solana/web3.js";
 import type { AtlasWs, AtlasNotification } from "@percolatorct/shared";
 import { createLogger, eventBus, decodeBase58 } from "@percolatorct/shared";
@@ -6,12 +7,14 @@ import { isBlockedSlab } from "../blocklist.js";
 import { IX_TAG } from "@percolatorct/sdk";
 import { parsePercolatorFills, parsePercolatorLiquidations } from "../parsers/percolatorTxParser.js";
 import { readMarkPriceE6 } from "../parsers/markPrice.js";
+import { resolveLotExp, perTokenPrice, cachedLotExp } from "../parsers/lotScale.js";
 import { decodeV22Events, rawInstructionsFromParsedTx } from "../parsers/v22Events.js";
-import { insertV22Events } from "../db/insertV22Events.js";
+import { insertV22EventsWithRetry, V22EventWriteError } from "../db/insertV22Events.js";
 import { recordV22LogEvents } from "./v22LogEvents.js";
 import { resolveCpiLeg } from "../parsers/matcherFill.js";
 import { makeMatcherContextReader } from "../lib/matcherCtx.js";
 import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
+import { DEFAULT_WS_SILENCE_MS } from "../lib/loopLiveness.js";
 
 const log = createLogger("indexer:event-stream");
 
@@ -36,7 +39,20 @@ export interface EventStreamDeps {
   autoIndex?: boolean;
   /** Known slab addresses for this service — only fills touching these slabs are indexed. */
   knownSlabs?: string[];
+  /**
+   * Hung-socket liveness: opens a fresh socket. When set, a stream that has been silent for `silenceMs` (or whose
+   * socket is closed) is torn down and replaced by `reconnect()`, then re-subscribed. Without it the service only
+   * reports `isStale()`. shared's createAtlasWs pings but never checks for a pong and never reconnects, so a socket
+   * that opens and goes quiet (or is closed by the server) used to stop the stream for good.
+   */
+  reconnect?: () => AtlasWs;
+  /** No notification for this long -> stale (and reconnect). Default 5 min; 0 disables the check. */
+  silenceMs?: number;
 }
+
+export { DEFAULT_WS_SILENCE_MS };
+/** A closed socket gets this long (capped at silenceMs) to come back before it is replaced. */
+const CLOSED_GRACE_MS = 60_000;
 
 /**
  * EventStreamService — low-latency (~100-500ms) stream of Percolator program transactions
@@ -63,20 +79,96 @@ export interface EventStreamDeps {
 export class EventStreamService {
   private started = false;
   private slabSet: Set<string>;
+  private ws: AtlasWs;
+  /** Last notification, or the last (re)subscribe. */
+  private lastActivityAt = 0;
+  private silenceTimer: ReturnType<typeof setInterval> | null = null;
+  /** Sockets replaced after a silence / close (diagnostics). */
+  reconnects = 0;
 
   constructor(private deps: EventStreamDeps) {
     this.slabSet = new Set(deps.knownSlabs ?? []);
+    this.ws = deps.ws;
+  }
+
+  private get silenceMs(): number {
+    return this.deps.silenceMs ?? DEFAULT_WS_SILENCE_MS;
   }
 
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
+    this.attach(this.ws);
 
-    this.deps.ws.onNotification((msg) => this.handle(msg).catch((err) => {
-      log.error("handler failed", { err: String(err) });
-    }));
+    const silenceMs = this.silenceMs;
+    if (silenceMs > 0) {
+      const every = Math.max(1_000, Math.min(30_000, Math.floor(silenceMs / 2)));
+      this.silenceTimer = setInterval(() => this.checkSilence(), every);
+      (this.silenceTimer as { unref?: () => void }).unref?.();
+    }
 
-    this.deps.ws.sub(1, "transactionSubscribe", [
+    log.info("event-stream started", {
+      programId: this.deps.programId,
+      autoIndex: !!this.deps.autoIndex,
+      knownSlabs: this.slabSet.size,
+    });
+  }
+
+  /** Stop the silence check and close the current socket. */
+  stop(): void {
+    if (this.silenceTimer) clearInterval(this.silenceTimer);
+    this.silenceTimer = null;
+    this.started = false;
+    try { this.ws.close(); } catch { /* already closed */ }
+  }
+
+  /** True when no notification has arrived for `silenceMs` (always false when the check is off). */
+  isStale(now = Date.now()): boolean {
+    const silenceMs = this.silenceMs;
+    return this.started && silenceMs > 0 && now - this.lastActivityAt >= silenceMs;
+  }
+
+  private checkSilence(): void {
+    const now = Date.now();
+    const silentFor = now - this.lastActivityAt;
+    const closed = !this.ws.isOpen && silentFor >= Math.min(CLOSED_GRACE_MS, this.silenceMs);
+    if (!closed && !this.isStale(now)) return;
+    if (!this.deps.reconnect) {
+      log.warn("event-stream stale: no notification within the silence window, and no reconnect configured", {
+        silentForMs: silentFor, socketOpen: this.ws.isOpen,
+      });
+      return;
+    }
+    // A closed socket is a fault; an open one that is only quiet may just be a quiet program (devnet), so info.
+    const ctx = { silentForMs: silentFor, socketOpen: this.ws.isOpen, reconnects: this.reconnects + 1 };
+    if (closed) log.warn("event-stream socket closed; reconnecting and re-subscribing", ctx);
+    else log.info("event-stream silent; reconnecting and re-subscribing", ctx);
+    let next: AtlasWs;
+    try {
+      next = this.deps.reconnect();
+    } catch (err) {
+      log.error("event-stream reconnect failed; retrying on the next check", { err: String(err) });
+      return;
+    }
+    const old = this.ws;
+    this.ws = next;
+    this.reconnects++;
+    try { old.close(); } catch { /* already closed */ }
+    this.attach(next);
+  }
+
+  /** Listen on `ws` and subscribe. Notifications from a socket that has since been replaced are ignored. */
+  private attach(ws: AtlasWs): void {
+    this.lastActivityAt = Date.now();
+    ws.onNotification((msg) => {
+      if (ws !== this.ws) return;
+      this.lastActivityAt = Date.now();
+      this.handle(msg).catch((err) => {
+        log.error("handler failed", { err: String(err) });
+      });
+    });
+
+    ws.sub(1, "transactionSubscribe", [
       { accountInclude: [this.deps.programId], failed: false },
       {
         commitment: "confirmed",
@@ -86,12 +178,6 @@ export class EventStreamService {
         maxSupportedTransactionVersion: 1,
       },
     ]);
-
-    log.info("event-stream started", {
-      programId: this.deps.programId,
-      autoIndex: !!this.deps.autoIndex,
-      knownSlabs: this.slabSet.size,
-    });
   }
 
   /** Add a slab to the filter set at runtime (as new markets are discovered). */
@@ -119,6 +205,8 @@ export class EventStreamService {
 
     // v2.2 activity events (bond / rescue / units / backstop / rent / eviction / dust). Best effort and isolated:
     // a failure here must never cost the tx's fills below.
+    // What failed to reach v22_events, kept so the record names the right kind, error and slab.
+    const v22Failures: Array<{ kind: "instruction" | "log"; slab: string; rows: number }> = [];
     try {
       const wrapperIxs = rawInstructionsFromParsedTx(tx, [this.deps.programId]);
       const events = decodeV22Events(wrapperIxs, {
@@ -126,9 +214,17 @@ export class EventStreamService {
         slot: typeof tx.slot === "number" ? tx.slot : null,
         blockTimeSec: typeof tx.blockTime === "number" ? tx.blockTime : null,
       }).filter((e) => !e.slab_address || (this.slabSet.has(e.slab_address) && !isBlockedSlab(e.slab_address)));
-      if (events.length > 0) await insertV22Events(events);
+      if (events.length > 0) {
+        try {
+          await insertV22EventsWithRetry(events);
+        } catch (err) {
+          if (!(err instanceof V22EventWriteError)) throw err;
+          // retries exhausted (counted + alerted); surfaced after the fills are indexed
+          v22Failures.push({ kind: "instruction", slab: events.find((e) => e.slab_address)?.slab_address ?? "", rows: events.length });
+        }
+      }
       // v2.2 wrapper LOG events (fills / reductions / moves), strict frame attribution; separate write, VERSION-keyed.
-      await recordV22LogEvents({
+      const logRes = await recordV22LogEvents({
         signature,
         err: tx.meta?.err ?? null,
         logMessages: tx.meta?.logMessages,
@@ -138,10 +234,31 @@ export class EventStreamService {
         blockTimeSec: typeof tx.blockTime === "number" ? tx.blockTime : null,
         isKnownMarket: (slab) => this.slabSet.has(slab),
       });
+      if (logRes.status === "write_failed") v22Failures.push({ kind: "log", slab: logRes.slab ?? "", rows: logRes.rows });
     } catch (err) {
       log.warn("v22 event decode failed — fills still indexed", { sig: signature, err: String(err) });
     }
 
+    // The fills are indexed first and unconditionally; a v22 write that failed after its retries is surfaced AFTER them
+    // (the handler logs it as "handler failed"; the failure is counted and alerted in insertV22Events). Only the instruction events are retried here; the log events go through recordV22LogEvents, which reports "write_failed" once.
+    await this.indexFills(tx, signature);
+    if (v22Failures.length > 0) {
+      // A websocket stream never redelivers and the poller does not write instruction events: make the loss durable so it can be re-indexed.
+      // Its own source ("v22-events", not "trade-indexer"): the (source, signature) dedupe must not drop it when the trade path above
+      // already recorded this signature, and the row must say that the v22 events (not the trades) are what is missing.
+      const error = v22Failures
+        .map((f) => (f.kind === "instruction" ? `v22 instruction events (${f.rows}) write failed after retries` : `v22 log events (${f.rows}) write failed (not retried)`))
+        .join("; ");
+      try {
+        await recordSkippedSignatures([{ signature, source: "v22-events", slab: v22Failures.find((f) => f.slab)?.slab ?? "", error }]);
+      } catch (recErr) {
+        log.warn("recordSkippedSignatures failed", { sig: signature, err: String(recErr) });
+      }
+      throw new Error(`${error} for ${signature.slice(0, 16)}`);
+    }
+  }
+
+  private async indexFills(tx: any, signature: string): Promise<void> {
     const fills = parsePercolatorFills(tx, signature, [this.deps.programId]);
 
     // Collect this tx's rows and write them in one round-trip at the end, instead
@@ -178,6 +295,7 @@ export class EventStreamService {
       let priceE6Value = fill.priceE6 ?? 0;
       let sizeAbs = fill.sizeAbs;
       let sizeProvenance: TradeSizeProvenance = "legacy_unverified";
+      let matcherPriced = false; // price came from the matcher CPI (no slab read), so lot_exp may not be cached yet
       if (fill.cpi) {
         // #213/#221: TradeCpi/BatchTradeCpi: executed size + booked price from the matcher call.
         const r = await resolveCpiLeg({
@@ -191,6 +309,7 @@ export class EventStreamService {
           continue; // zero fill / strict skip: no row (the leg number is already consumed)
         }
         if (r.kind === "fill") {
+          matcherPriced = true;
           sizeProvenance = r.exact ? "matcher_exact" : "matcher_request_upper_bound";
           sizeAbs = r.sizeValue;
           priceE6Value = Number(r.priceE6);
@@ -225,7 +344,33 @@ export class EventStreamService {
       // `priceE6` field name on the fill — returns the raw e6 integer, so it must
       // be divided here too. Previously this raw e6 value was stored directly
       // into `trades.price`, inflating every Atlas-indexed fill 1,000,000x.
-      const price = priceE6Value / 1_000_000;
+      // per-token: the engine/matcher price is per 10^lot_exp units (lot 0 == / 1_000_000, unchanged).
+      // Never guessed: cache (filled by the slab reads above), else one read of the market account. Unreadable: skip
+      // the fill and keep the signature for re-index, since a lot-0 price would be stored permanently.
+      // Only a matcher-priced fill can have a cold cache (every other price came from a slab read that filled it), so
+      // legacy / lot 0 fills make no extra RPC and cannot be dropped by this read (cache, else 0, as before).
+      let lot: number | null;
+      if (matcherPriced) {
+        const readSlab = async () => {
+          const info = await this.deps.connection.getAccountInfo(new PublicKey(slab));
+          return info?.data ? new Uint8Array(info.data) : null;
+        };
+        lot = await resolveLotExp(slab, fill.assetIndex, readSlab);
+        if (lot === null) { // one retry after a short pause (a single failed read must not drop the fill)
+          await new Promise((r) => setTimeout(r, 300));
+          lot = await resolveLotExp(slab, fill.assetIndex, readSlab);
+        }
+      } else {
+        lot = cachedLotExp(slab, fill.assetIndex);
+      }
+      if (lot === null) {
+        // Nothing is written (a lot-0 price would be stored permanently). The poll path (TradeIndexer) holds its
+        // cursor on the same unreadable market and re-indexes this tx, so the fill is retried there, not lost.
+        log.warn("skipping fill for now — lot_exp unreadable; the poller retries it", { sig: signature, slab });
+        await recordSkippedSignatures([{ signature, source: "trade-indexer", slab, error: "TradeCpi lot_exp unreadable: market account not read" }]);
+        continue;
+      }
+      const price = perTokenPrice(priceE6Value, lot);
 
       rows.push({
         slab_address: slab,
@@ -285,6 +430,18 @@ export class EventStreamService {
     } catch (err) {
       // Whole batch failed — nothing was written, so emit nothing.
       log.warn("insertTradeRows failed", { sig: signature, count: rows.length, err: String(err) });
+      // Record the signature so it can be re-indexed by hand (recorded, not auto-retried): without this, with the RPC poller disabled
+      // (or the sig outside its look-back) the fill is lost silently.
+      try {
+        await recordSkippedSignatures([{
+          signature,
+          source: "trade-indexer",
+          slab: rows[0].slab_address,
+          error: `insertTradeRows failed: ${String(err)}`.slice(0, 480),
+        }]);
+      } catch (recErr) {
+        log.warn("recordSkippedSignatures failed", { sig: signature, err: String(recErr) });
+      }
       return;
     }
 

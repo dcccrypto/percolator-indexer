@@ -1,12 +1,14 @@
+import { getProgramIds } from "../lib/programIds.js";
 import { Hono } from "hono";
+import { parseDeliveryBudgetMs } from "../lib/indexerEnv.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { IX_TAG, detectSlabLayout } from "@percolatorct/sdk";
 import { unwrapEvictAndTradeIx } from "../parsers/evictTrade.js";
 import { decodeV22Events, rawInstructionsFromEnhancedTx } from "../parsers/v22Events.js";
-import { insertV22Events } from "../db/insertV22Events.js";
+import { insertV22Events, V22EventWriteError } from "../db/insertV22Events.js";
 import { recordV22LogEvents } from "../services/v22LogEvents.js";
-import { hasWrapperMagic, readMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
+import { hasWrapperMagic, readAssetMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
 import { config, eventBus, decodeBase58, withRetry, captureException, createLogger, getConnection } from "@percolatorct/shared";
 import { insertTradeRows, tradeKey, type TradeSizeProvenance } from "../db/insertTradeRow.js";
 import { isBlockedSlab } from "../blocklist.js";
@@ -23,11 +25,13 @@ import { resolveRebalanceReduce } from "../db/traderNetPosition.js";
 
 import { cpiEvidence, resolveCpiLeg } from "../parsers/matcherFill.js";
 import { readAssetEffectivePriceE6 } from "../parsers/markPrice.js";
+import { cachedLotExp, perLotPrice, lotExpOfSlabData, noteLotExps, perTokenPrice, resolveLotExp } from "../parsers/lotScale.js";
 import { makeMatcherContextReader } from "../lib/matcherCtx.js";
 import { BoundedTtlMap } from "../lib/boundedTtlMap.js";
 import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
 import { fetchStoredLegs, fetchStoredLegsMany, fillAlreadyStored, cpiFillAlreadyStored, reduceAlreadyStored, type StoredLeg } from "../db/storedLegs.js";
 import { CURRENT_NETWORK } from "../network.js";
+import { txsFromChain } from "../lib/webhookChainTx.js";
 
 const logger = createLogger("indexer:webhook");
 
@@ -45,7 +49,7 @@ const TRADE_TAGS = new Set<number>([
   IX_TAG.BatchTradeNoCpi, // 66
   IX_TAG.BatchTradeCpi,   // 67
 ]);
-const PROGRAM_IDS = new Set(config.allProgramIds);
+const PROGRAM_IDS = new Set(getProgramIds());
 const BASE58_PUBKEY = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** Solana signatures are base58-encoded 64-byte values (87–88 chars). */
 const BASE58_SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
@@ -140,70 +144,140 @@ export interface ValidatedTransaction {
   [key: string]: unknown;
 }
 
-function isValidTransactionArray(parsed: unknown): parsed is ValidatedTransaction[] {
-  if (!Array.isArray(parsed)) return false;
-  for (const tx of parsed) {
-    if (tx === null || typeof tx !== "object") return false;
-    // SEC (#127): reject prototype-pollution attempts at every nesting level.
-    if (hasPoisonKey(tx as object)) return false;
-    if (tx.signature !== undefined && typeof tx.signature !== "string") return false;
-    if (tx.instructions !== undefined) {
-      if (!Array.isArray(tx.instructions)) return false;
-      for (const ix of tx.instructions) {
-        if (ix === null || typeof ix !== "object") return false;
-        if (hasPoisonKey(ix as object)) return false;
-        if (ix.programId !== undefined && typeof ix.programId !== "string") return false;
-        if (ix.data !== undefined && typeof ix.data !== "string") return false;
-        if (ix.accounts !== undefined) {
-          if (!Array.isArray(ix.accounts)) return false;
-          // Each account entry must be a string (pubkey) in the Helius enhanced format.
-          for (const acc of ix.accounts) {
-            if (typeof acc !== "string") return false;
-          }
-        }
-        if (ix.innerInstructions !== undefined) {
-          if (!Array.isArray(ix.innerInstructions)) return false;
-          for (const sub of ix.innerInstructions) {
-            if (sub === null || typeof sub !== "object") return false;
-            if (hasPoisonKey(sub as object)) return false;
-            if (sub.programId !== undefined && typeof sub.programId !== "string") return false;
-            if (sub.data !== undefined && typeof sub.data !== "string") return false;
-          }
-        }
-      }
-    }
-    if (tx.innerInstructions !== undefined) {
-      if (!Array.isArray(tx.innerInstructions)) return false;
-      for (const inner of tx.innerInstructions) {
-        if (inner === null || typeof inner !== "object") return false;
-        if (hasPoisonKey(inner as object)) return false;
-        if (inner.instructions !== undefined) {
-          if (!Array.isArray(inner.instructions)) return false;
-          for (const ix of inner.instructions) {
-            if (ix === null || typeof ix !== "object") return false;
-            if (hasPoisonKey(ix as object)) return false;
-            if (ix.programId !== undefined && typeof ix.programId !== "string") return false;
-            if (ix.data !== undefined && typeof ix.data !== "string") return false;
-            if (ix.accounts !== undefined) {
-              if (!Array.isArray(ix.accounts)) return false;
-              for (const acc of ix.accounts) {
-                if (typeof acc !== "string") return false;
-              }
-            }
-          }
-        }
-      }
-    }
-    if (tx.accountData !== undefined) {
-      if (!Array.isArray(tx.accountData)) return false;
-      for (const ad of tx.accountData) {
-        if (ad === null || typeof ad !== "object") return false;
-        if (hasPoisonKey(ad as object)) return false;
-        if (ad.account !== undefined && typeof ad.account !== "string") return false;
-      }
+/** A payload object carrying `__proto__` / `constructor` / `prototype`: the WHOLE request is rejected (see above). */
+class PoisonedPayload extends Error {}
+
+/** One delivery item after {@link checkItem}: usable (normalised) or not, and why. */
+type ItemCheck =
+  | { ok: true; tx: ValidatedTransaction }
+  | {
+      ok: false;
+      reason: string;
+      /** An RPC/raw-shaped item (`transaction` + `meta`, no top-level `signature`): the webhook type is not `enhanced`. */
+      raw: boolean;
+      /** The item's own signature when it has a well-formed one (recorded to skipped_signatures). */
+      signature: string | null;
+    };
+
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** Any object at any depth of one item (accounts, groups, accountData, meta, ...) carrying a poison key. Deliberately wider
+ * than the fields the route reads: SEC #127 rejects "any object in the payload" with one. */
+function hasPoisonKeyDeep(root: unknown): boolean {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (v === null || typeof v !== "object") continue;
+    if (!Array.isArray(v) && hasPoisonKey(v)) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) if (child !== null && typeof child === "object") stack.push(child);
+  }
+  return false;
+}
+
+/** A resolved address. jsonParsed-style `{pubkey}` entries are read as their key; anything else is unusable (null). */
+function accountKey(a: unknown): string | null {
+  if (typeof a === "string") return a;
+  if (isObj(a) && typeof a.pubkey === "string") return a.pubkey;
+  return null;
+}
+
+/**
+ * One instruction. `strict` (top-level and tx-level group instructions, whose accounts the trade and v2.2 paths
+ * read by position): every account must resolve to an address, or the ITEM is unusable (an unresolved lookup-table
+ * entry would shift every later position). Nested CPIs keep their pre-existing leniency (accounts not type-checked),
+ * apart from `{pubkey}` entries being read as their key.
+ */
+function checkIx(ix: unknown, strict: boolean): ValidatedInstruction | string {
+  if (!isObj(ix)) return "instruction is not an object";
+  if (ix.programId !== undefined && typeof ix.programId !== "string") return "instruction programId is not a string";
+  if (ix.data !== undefined && typeof ix.data !== "string") return "instruction data is not a string";
+  const out: Record<string, unknown> = { ...ix };
+  if (ix.accounts !== undefined) {
+    if (strict) {
+      if (!Array.isArray(ix.accounts)) return "instruction accounts is not an array";
+      const keys = ix.accounts.map(accountKey);
+      if (keys.some((k) => k === null)) return "instruction account entry is not a resolved address";
+      out.accounts = keys;
+    } else if (Array.isArray(ix.accounts)) {
+      out.accounts = ix.accounts.map((a) => accountKey(a) ?? a);
     }
   }
-  return true;
+  if (strict && ix.innerInstructions !== undefined) {
+    if (!Array.isArray(ix.innerInstructions)) return "innerInstructions is not an array";
+    const inner: ValidatedInstruction[] = [];
+    for (const sub of ix.innerInstructions) {
+      const s = checkIx(sub, false);
+      if (typeof s === "string") return `inner ${s}`;
+      inner.push(s);
+    }
+    out.innerInstructions = inner;
+  }
+  return out as ValidatedInstruction;
+}
+
+/**
+ * Checks ONE delivery item and normalises it to the enhanced shape the extractors read. An unusable item costs only
+ * itself, never the rest of the delivery (Helius redelivers a 400 with the same body, so one bad item used to lose
+ * every good one with it). Fallbacks for RPC-style fields on an otherwise enhanced item: `meta.err` when
+ * `transactionError` is absent (absent used to read as SUCCESS: a phantom fill), `blockTime` when `timestamp` is
+ * absent, `meta.logMessages` when top-level `logMessages` is absent. Raw RPC items are NOT converted (the webhook is
+ * registered as `enhanced`; see HeliusWebhookManager) but reported as raw so the route answers 4xx instead of 200.
+ * Throws {@link PoisonedPayload} on a poison key at any depth of the item.
+ */
+function checkItem(tx: unknown): ItemCheck {
+  // Before any per-item verdict (array items included), so an item that is unusable for another reason cannot hide a poison key.
+  if (hasPoisonKeyDeep(tx)) throw new PoisonedPayload();
+  if (!isObj(tx)) return { ok: false, reason: tx === null ? "item is null" : Array.isArray(tx) ? "item is an array, not an object" : `item is a ${typeof tx}, not an object`, raw: false, signature: null };
+  const sig = typeof tx.signature === "string" && BASE58_SIGNATURE.test(tx.signature) ? tx.signature : null;
+  const bad = (reason: string): ItemCheck => ({ ok: false, reason, raw: false, signature: sig });
+  if (tx.signature === undefined && (isObj(tx.transaction) || isObj(tx.meta)) && tx.instructions === undefined) {
+    const sigs = isObj(tx.transaction) && Array.isArray(tx.transaction.signatures) ? tx.transaction.signatures : [];
+    const rawSig = typeof sigs[0] === "string" && BASE58_SIGNATURE.test(sigs[0]) ? sigs[0] : null;
+    return { ok: false, reason: "raw RPC transaction item (no top-level signature/instructions): the webhook must be registered as enhanced", raw: true, signature: rawSig };
+  }
+  if (tx.signature !== undefined && typeof tx.signature !== "string") return bad("signature is not a string");
+  const out: Record<string, unknown> = { ...tx };
+  if (tx.instructions !== undefined) {
+    if (!Array.isArray(tx.instructions)) return bad("instructions is not an array");
+    const ixs: ValidatedInstruction[] = [];
+    for (const ix of tx.instructions) {
+      const r = checkIx(ix, true);
+      if (typeof r === "string") return bad(r);
+      ixs.push(r);
+    }
+    out.instructions = ixs;
+  }
+  if (tx.innerInstructions !== undefined) {
+    if (!Array.isArray(tx.innerInstructions)) return bad("innerInstructions is not an array");
+    const groups: ValidatedInnerGroup[] = [];
+    for (const g of tx.innerInstructions) {
+      if (!isObj(g)) return bad("innerInstructions group is not an object");
+      const group: Record<string, unknown> = { ...g };
+      if (g.instructions !== undefined) {
+        if (!Array.isArray(g.instructions)) return bad("innerInstructions group instructions is not an array");
+        const ixs: ValidatedInstruction[] = [];
+        for (const ix of g.instructions) {
+          const r = checkIx(ix, true);
+          if (typeof r === "string") return bad(`group ${r}`);
+          ixs.push(r);
+        }
+        group.instructions = ixs;
+      }
+      groups.push(group as ValidatedInnerGroup);
+    }
+    out.innerInstructions = groups;
+  }
+  if (tx.accountData !== undefined) {
+    if (!Array.isArray(tx.accountData)) return bad("accountData is not an array");
+    for (const ad of tx.accountData) {
+      if (!isObj(ad)) return bad("accountData entry is not an object");
+      if (ad.account !== undefined && typeof ad.account !== "string") return bad("accountData account is not a string");
+    }
+  }
+  const meta = isObj(tx.meta) ? tx.meta : null;
+  if (tx.transactionError === undefined && meta && "err" in meta) out.transactionError = meta.err ?? null;
+  if (typeof tx.timestamp !== "number" && typeof tx.blockTime === "number") out.timestamp = tx.blockTime;
+  if (!Array.isArray(tx.logMessages) && meta && Array.isArray(meta.logMessages)) out.logMessages = meta.logMessages;
+  return { ok: true, tx: out as ValidatedTransaction };
 }
 
 export function webhookRoutes(discovery?: any): Hono<{ Variables: WebhookVariables }> {
@@ -321,27 +395,55 @@ export function webhookRoutes(discovery?: any): Hono<{ Variables: WebhookVariabl
     }
 
     // Parse body from the already-read buffer (avoids consuming the stream twice).
-    let transactions: ValidatedTransaction[];
+    let arr: unknown[];
     try {
       const parsed = JSON.parse(rawBody.toString("utf-8"));
-      const arr = Array.isArray(parsed) ? parsed : [parsed];
-      if (!isValidTransactionArray(arr)) {
-        logger.warn("Webhook request failed: invalid transaction format", { bodyLength: rawBody.length });
-        return c.json({ error: "Invalid transaction format" }, 400);
-      }
-      transactions = arr;
+      arr = Array.isArray(parsed) ? parsed : [parsed];
     } catch {
       logger.warn("Webhook request failed: invalid JSON", { bodyLength: rawBody.length });
       return c.json({ error: "Invalid JSON" }, 400);
     }
 
     // SEC: Reject batches that exceed the transaction cap to prevent DB overload.
-    if (transactions.length > MAX_TRANSACTIONS_PER_REQUEST) {
+    if (arr.length > MAX_TRANSACTIONS_PER_REQUEST) {
       logger.warn("Webhook request rejected: too many transactions", {
-        count: transactions.length,
+        count: arr.length,
         maxAllowed: MAX_TRANSACTIONS_PER_REQUEST,
       });
       return c.json({ error: "Too many transactions in request" }, 400);
+    }
+
+    // Per item: an unusable item is dropped (and recorded when it names a signature), the rest is processed.
+    // A poison key anywhere still rejects the whole request (SEC #127).
+    const transactions: ValidatedTransaction[] = [];
+    const rejected: Extract<ItemCheck, { ok: false }>[] = [];
+    try {
+      for (const item of arr) {
+        const r = checkItem(item);
+        if (r.ok) transactions.push(r.tx);
+        else rejected.push(r);
+      }
+    } catch (err) {
+      if (!(err instanceof PoisonedPayload)) throw err;
+      logger.warn("Webhook request failed: invalid transaction format", { bodyLength: rawBody.length });
+      return c.json({ error: "Invalid transaction format" }, 400);
+    }
+    const rawItems = rejected.filter((r) => r.raw).length;
+    if (rejected.length > 0) {
+      logger.warn("Webhook items rejected: the rest of the delivery is processed", {
+        rejected: rejected.length,
+        raw: rawItems,
+        usable: transactions.length,
+        firstReason: rejected[0].reason,
+        firstSignature: rejected.find((r) => r.signature)?.signature?.slice(0, 16),
+      });
+      const withSig = rejected.filter((r): r is typeof r & { signature: string } => r.signature !== null);
+      if (withSig.length > 0) {
+        await recordSkippedSignatures(withSig.map((r) => ({ signature: r.signature, source: "trade-indexer" as const, slab: "", error: `webhook item rejected: ${r.reason}`.slice(0, 480) })));
+      }
+    }
+    if (transactions.length === 0 && rejected.length > 0) {
+      return c.json({ error: rawItems > 0 ? "Raw transaction items are not supported (register the webhook as enhanced)" : "Invalid transaction format" }, rawItems > 0 ? 422 : 400);
     }
 
     // SEC: Log successful webhook receipt for audit trail
@@ -365,7 +467,12 @@ export function webhookRoutes(discovery?: any): Hono<{ Variables: WebhookVariabl
       return c.json({ error: "Processing failed, please retry" }, 500);
     }
 
-    return c.json({ received: transactions.length }, 200);
+    // A raw item means the webhook is registered with the wrong type: everything usable is written above, and the 4xx
+    // keeps it loud (a 200 would acknowledge fills that were never read). The redelivery re-inserts nothing.
+    if (rawItems > 0) {
+      return c.json({ error: "Raw transaction items are not supported (register the webhook as enhanced)", received: transactions.length, rejected: rejected.length }, 422);
+    }
+    return c.json(rejected.length > 0 ? { received: transactions.length, rejected: rejected.length } : { received: transactions.length }, 200);
   });
 
   return app;
@@ -423,7 +530,18 @@ export function verifyWebhookSignature(
 /** Time one delivery may spend on matcher-context reads (Helius gives ~15 s in total). */
 const CTX_DELIVERY_BUDGET_MS = 8000;
 
-async function processTransactions(transactions: ValidatedTransaction[], discovery: any): Promise<void> {
+async function processTransactions(payload: ValidatedTransaction[], discovery: any): Promise<void> {
+  // D1: the payload only names signatures. Every row below is built from the chain's transaction for that
+  // signature (one getParsedTransactions per 100 signatures, memoised across redeliveries). A signature the
+  // chain does not know writes nothing; a read failure throws before any write, so the delivery is answered 500.
+  const checked = await txsFromChain(payload, () => getConnection(), PROGRAM_IDS);
+  if (checked.unknown.length > 0) {
+    logger.warn("Webhook signatures not found on chain: ignored", { count: checked.unknown.length, first: checked.unknown[0]?.slice(0, 16) });
+  }
+  if (checked.mismatched.length > 0) {
+    logger.warn("Webhook payload instructions differ from the chain transaction: chain used", { count: checked.mismatched.length, first: checked.mismatched[0]?.slice(0, 16) });
+  }
+  const transactions = checked.txs as unknown as ValidatedTransaction[];
   let indexed = 0;
   let insertFailures = 0;
 
@@ -499,7 +617,7 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
   // Ascending slot order (Helius does not promise it within a delivery): a tag 44 must see the fills
   // before it. Stable, so transactions without a slot keep their delivery order.
   const slotOf = (t: ValidatedTransaction): number => (typeof t.slot === "number" ? t.slot : Number.POSITIVE_INFINITY);
-  const delivery: DeliveryState = { earlier: new Set<string>(), incomplete: false, ctxDeadlineAt: Date.now() + (Number(process.env.TRADECPI_DELIVERY_BUDGET_MS) || CTX_DELIVERY_BUDGET_MS) };
+  const delivery: DeliveryState = { earlier: new Set<string>(), incomplete: false, ctxDeadlineAt: Date.now() + parseDeliveryBudgetMs(process.env.TRADECPI_DELIVERY_BUDGET_MS, CTX_DELIVERY_BUDGET_MS) };
   const ordered = [...transactions].sort((x, y) => {
     const sx = slotOf(x), sy = slotOf(y);
     return sx === sy ? 0 : sx < sy ? -1 : 1;
@@ -519,13 +637,14 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
         }
         pending.push(trade);
       }
-      if (tx.signature) { delivery.earlier.add(tx.signature); ctxReadAttempts.delete(tx.signature); }
+      if (tx.signature) { delivery.earlier.add(tx.signature); ctxReadAttempts.delete(tx.signature); lotReadAttempts.delete(tx.signature); }
     } catch (err) {
       if (err instanceof MatcherContextRetry) {
         // Not an extraction bug: a transient RPC failure. Everything else in the delivery is still
         // written; this transaction is redelivered (its stored legs are skipped, then it falls back).
         ctxRetries++;
-        ctxReadAttempts.set(err.signature, 1);
+        if (err instanceof LotExpRetry) lotReadAttempts.set(err.signature, (lotReadAttempts.get(err.signature) ?? 0) + 1);
+        else ctxReadAttempts.set(err.signature, 1);
         delivery.incomplete = true;
         logger.warn("matcher context read failed; answering 500 so the delivery is retried", { signature: err.signature.slice(0, 16) });
         continue;
@@ -555,8 +674,10 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
     logger.debug("Skipped fills on blocked slabs", { count: blockedFills });
   }
 
-  // v2.2 activity events. Best effort, isolated from the trade path: decode/insert problems are logged inside
-  // insertV22Events and never change this delivery's response (Helius would redeliver a 5xx, duplicating fill work).
+  // v2.2 activity events. Isolated from the trade path: DECODE problems never change this delivery's response. A failed DB
+  // WRITE does (below, after the trades are flushed): swallowing it lost the events for good, since a 200 means no redelivery.
+  // The redelivery is cheap: trade inserts are idempotent and the v22_events upsert ignores duplicates.
+  let v22WriteFailures = 0;
   try {
     const v22Rows = [];
     for (const tx of transactions) {
@@ -572,12 +693,19 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
         v22Rows.push(r);
       }
     }
-    if (v22Rows.length > 0) await insertV22Events(v22Rows);
+    if (v22Rows.length > 0) {
+      try {
+        await insertV22Events(v22Rows);
+      } catch (err) {
+        if (!(err instanceof V22EventWriteError)) throw err;
+        v22WriteFailures++; // counted + alerted in insertV22Events; answered 5xx below so the provider redelivers
+      }
+    }
     // v2.2 wrapper LOG events: only when the delivery carries the logs (the enhanced payload normally does not; then nothing is
     // attempted and nothing is claimed: the stream and poll paths read them from the transaction meta).
     for (const tx of transactions) {
       if (!tx.signature || !Array.isArray(tx.logMessages)) continue;
-      await recordV22LogEvents({
+      const logRes = await recordV22LogEvents({
         signature: tx.signature,
         err: tx.transactionError ?? null,
         logMessages: tx.logMessages,
@@ -587,6 +715,7 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
         blockTimeSec: typeof (tx as { timestamp?: unknown }).timestamp === "number" ? (tx as { timestamp: number }).timestamp : null,
         isKnownMarket: (slab) => !discovery || discovery.getMarkets().has(slab),
       });
+      if (logRes.status === "write_failed") v22WriteFailures++;
     }
   } catch (err) {
     logger.warn("v22 event extraction failed (trades unaffected)", { error: err instanceof Error ? err.message : String(err) });
@@ -596,6 +725,10 @@ async function processTransactions(transactions: ValidatedTransaction[], discove
 
   if (indexed > 0) {
     logger.info("Trades indexed", { count: indexed });
+  }
+
+  if (v22WriteFailures > 0) {
+    throw new Error(`${v22WriteFailures} v2.2 event write(s) failed (DB); 5xx so the provider redelivers`);
   }
 
   // Surface persistent DB failures to the caller so Helius can retry
@@ -637,6 +770,8 @@ interface TradeData {
   leg_index: number;     // H2/H3 — reassigned tx-globally before return
   is_liquidation: boolean;
   size_provenance?: TradeSizeProvenance | null;
+  /** Unit of `price` (per 10^price_lot_exp tokens): 0 for every priced row here (perTokenPrice), NULL for a marker. */
+  price_lot_exp?: number | null;
   /** Holds a tx-wide leg number for a tag 44 that could not be written; dropped after renumbering. */
   placeholder?: boolean;
   /** This entry is a RebalanceReduce (tag 44), written or held; its leg number is not a TradeCpi fill's. */
@@ -663,6 +798,11 @@ const ctxReadAttempts = new BoundedTtlMap<string, number>(10_000, 6 * 60 * 60 * 
 class MatcherContextRetry extends Error {
   constructor(readonly signature: string) { super("matcher context read failed; delivery will be retried"); }
 }
+
+/** The market account (lot_exp) could not be read: 500 so Helius redelivers, up to MAX_LOT_READ_REDELIVERIES times. */
+class LotExpRetry extends MatcherContextRetry {}
+const lotReadAttempts = new BoundedTtlMap<string, number>(10_000, 6 * 60 * 60 * 1000);
+const MAX_LOT_READ_REDELIVERIES = 5;
 
 async function extractTradesFromEnhancedTx(
   tx: ValidatedTransaction,
@@ -863,6 +1003,13 @@ async function extractTradesFromEnhancedTx(
     // L-5: Validate slabAddress against live known-slab set
     if (discovery && !discovery.getMarkets().has(slabAddress)) {
       logger.warn("Skipping trade: slab address not in known-slab set", { slabAddress, signature });
+      // Hold one leg number per skipped leg: EventStreamService numbers by position in the parser's
+      // fill list, which still contains this untracked-slab fill. Without the placeholder a tracked
+      // fill after it got leg_index N-1 here and N there, so the shared dedup key never collapsed
+      // the two and the fill was stored twice.
+      for (const _ of legs) {
+        trades.push({ slab_address: slabAddress, trader, side: null, size: null, price: null, fee: 0, tx_signature: signature, asset_index: 0, leg_index: 0, is_liquidation: false, placeholder: true });
+      }
       continue;
     }
 
@@ -884,6 +1031,13 @@ async function extractTradesFromEnhancedTx(
           tag === IX_TAG.BatchTradeCpi,
         )
       : null;
+    // The payload carries no `innerInstructions` field for this TradeCpi: nothing says what the matcher executed, and
+    // the wire size is the REQUEST (#213: 29,041,225 asked, 483 filled). Written now it would stay for good
+    // (ignoreDuplicates), so nothing is written: recorded, leg number held, and the poll path (which reads the
+    // transaction's own inner instructions) stores the fill. An EMPTY array is evidence (no matcher call) and is
+    // resolved as before.
+    const cpiInnerAbsent = isCpiTag && !Array.isArray(ix.innerInstructions);
+    let cpiInnerAbsentRecorded = false;
     // 2 s per read, and a per-delivery deadline so a slow RPC cannot eat Helius's ~15 s window.
     const readMatcherContext = makeMatcherContextReader(() => getConnection(), typeof tx.slot === "number" ? tx.slot : null, { deadlineAt: delivery.ctxDeadlineAt });
 
@@ -911,6 +1065,15 @@ async function extractTradesFromEnhancedTx(
           trades.push({ slab_address: slabAddress, trader, side: null, size: null, price: null, fee: 0, tx_signature: signature, asset_index: leg.assetIndex, leg_index: 0, is_liquidation: false, placeholder: true });
           continue;
         }
+        if (cpiInnerAbsent) {
+          if (!cpiInnerAbsentRecorded) {
+            cpiInnerAbsentRecorded = true;
+            logger.warn("TradeCpi without innerInstructions in the webhook payload: not written at the wire (request) size", { signature: signature.slice(0, 16) });
+            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: "TradeCpi webhook payload has no innerInstructions: executed size unknown, wire request size not written" }]);
+          }
+          trades.push({ slab_address: slabAddress, trader, side: null, size: null, price: null, fee: 0, tx_signature: signature, asset_index: leg.assetIndex, leg_index: 0, is_liquidation: false, placeholder: true });
+          continue;
+        }
         const attempted = ctxReadAttempts.get(signature) ?? 0;
         const r = await resolveCpiLeg({ evidence: cpi, assetIndex: leg.assetIndex, side: leg.side, wireSizeAbs: leg.sizeValue, legPos: leg.legIndex, readContext: readMatcherContext, onReadError: attempted >= 1 ? "fallback" : "report", signature });
         if (r.kind === "read-error") {
@@ -927,9 +1090,22 @@ async function extractTradesFromEnhancedTx(
           continue;
         }
         if (r.kind === "fill") {
+          // Never price a lot market at lot 0: slab post-state in this payload, else the cache, else one read.
+          noteLotExpsFromAccountData(tx, slabAddress);
+          // Bounded by the delivery deadline (a slow RPC must not eat Helius's window).
+          const lot = await resolveLotExp(slabAddress, leg.assetIndex, () => readSlabBytesWithin(slabAddress, delivery.ctxDeadlineAt));
+          if (lot === null) {
+            // Written now it would be permanent (ignoreDuplicates). Temporary RPC failure: fail the transaction so the
+            // delivery answers 500 and Helius redelivers (stored legs are skipped on redelivery); only after
+            // MAX_LOT_READ_REDELIVERIES is it recorded for re-index and skipped.
+            if ((lotReadAttempts.get(signature) ?? 0) < MAX_LOT_READ_REDELIVERIES) throw new LotExpRetry(signature);
+            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: "TradeCpi lot_exp unreadable: market account not read" }]);
+            trades.push({ slab_address: slabAddress, trader, side: null, size: null, price: null, fee: 0, tx_signature: signature, asset_index: leg.assetIndex, leg_index: 0, is_liquidation: false, placeholder: true });
+            continue;
+          }
           legSize = r.sizeValue;
           sizeProvenance = r.exact ? "matcher_exact" : "matcher_request_upper_bound";
-          price = Number(r.priceE6) / 1_000_000;
+          price = perTokenPrice(r.priceE6, lot);
           if (!r.exact) logger.debug("TradeCpi executed size unverified: wrote the matcher-requested size (upper bound)", { signature: signature.slice(0, 12) });
         } // "legacy": wire size + the existing price logic below, exactly as before this parser
       }
@@ -945,7 +1121,7 @@ async function extractTradesFromEnhancedTx(
         }
         price = fallback;
       }
-      const fee = computeFeeUsd(legSize, price, leg.feeBps);
+      const fee = computeFeeUsd(legSize, perLotPrice(price, cachedLotExp(slabAddress, leg.assetIndex)), leg.feeBps);
 
       trades.push({
         slab_address: slabAddress,
@@ -993,6 +1169,9 @@ async function extractTradesFromEnhancedTx(
   let markerSeq = 0;
   for (const t of trades) {
     t.leg_index = t.is_liquidation ? 1000 + markerSeq++ : fillSeq++;
+    // Every price above came out of lotScale.perTokenPrice (TradeCpi priceE6, effective_price, mark EWMA), so the
+    // row says so: /api/candles then trusts it instead of guessing the scale from today's mark.
+    t.price_lot_exp = t.price != null ? 0 : null; // 0 = per token (insertTradeRow PRICE_LOT_EXP_PER_TOKEN)
   }
 
   // Placeholders (tag 44s that could not be written) only held their number.
@@ -1091,19 +1270,25 @@ async function extractPrice(tx: ValidatedTransaction, slabAddress: string, asset
  * the Helius payload) and the fresh-RPC fallback (bytes from `getAccountInfo`)
  * so the v17/v0/v1 layout logic has one copy, not two that can drift.
  */
-function parseMarkPriceE6FromAccountBytes(raw: Uint8Array, assetIndex: number, account = "unknown"): number {
+/** Exported for tests. */
+export function parseMarkPriceE6FromAccountBytes(raw: Uint8Array, assetIndex: number, account: string): number {
   // #221: on a wrapper market (v2.1 or v2.2, VERSION-keyed in readAssetEffectivePriceE6) the asset's effective_price is the price the engine books a fill at; the
   // mark EWMA below is skewed by the trade itself and stays only for layouts without a readable asset slot / unreadable slots.
   const effectiveE6 = readAssetEffectivePriceE6(raw, assetIndex);
-  if (effectiveE6 !== null) return effectiveE6 / 1_000_000;
+  if (effectiveE6 !== null) {
+    noteLotExps(account, raw);
+    return perTokenPrice(effectiveE6, lotExpOfSlabData(raw, assetIndex)); // per-token (lot_exp scale)
+  }
 
-  // Desync fix 8: v17 account — read mark_ewma_e6 from WrapperConfigV17 at offset 16+232=248.
-  // detectSlabLayout returns null for v17 account sizes (no v17 tier registered).
+  // Desync fix 8: v17 account — read THIS asset's oracle-profile mark_ewma_e6 (the WrapperConfigV17 one at
+  // offset 248 is asset 0's). detectSlabLayout returns null for v17 account sizes (no v17 tier registered).
   if (hasWrapperMagic(raw)) {
     try {
-      const markEwmaE6 = readMarkEwmaE6(raw, "webhook.parseMarkPriceE6FromAccountBytes");
+      const markEwmaE6 = readAssetMarkEwmaE6(raw, assetIndex, "webhook.parseMarkPriceE6FromAccountBytes") ?? 0n;
       if (markEwmaE6 > 0n && markEwmaE6 < 1_000_000_000_000n) {
-        return Number(markEwmaE6) / 1_000_000;
+        // Per lot like effective_price: scale it the same way (lot 0: / 1e6, unchanged).
+        noteLotExps(account, raw);
+        return perTokenPrice(markEwmaE6, lotExpOfSlabData(raw, assetIndex));
       }
     } catch (err) {
       // Unknown VERSION is loud (per market); any other failure returns 0 below.
@@ -1153,6 +1338,45 @@ function parseMarkPriceE6FromAccountBytes(raw: Uint8Array, assetIndex: number, a
  * Helius enhanced transactions include `accountData[]` with each account's
  * post-state as a base64-encoded `data` field.
  */
+function slabBytesFromAccountData(tx: ValidatedTransaction, slabAddress: string): Uint8Array | null {
+  for (const acc of (tx.accountData ?? []) as any[]) {
+    if (acc.account !== slabAddress) continue;
+    const b64 = typeof acc.data === "string" ? acc.data : Array.isArray(acc.data) && typeof acc.data[0] === "string" ? acc.data[0] : null;
+    if (!b64) continue;
+    try { return Uint8Array.from(Buffer.from(b64, "base64")); } catch { /* skip */ }
+  }
+  return null;
+}
+
+/** Record lot_exp from the slab post-state already in the payload (no RPC). */
+function noteLotExpsFromAccountData(tx: ValidatedTransaction, slabAddress: string): void {
+  const raw = slabBytesFromAccountData(tx, slabAddress);
+  if (raw) noteLotExps(slabAddress, raw);
+}
+
+/** One live read of the market account (retrying); null when unavailable. */
+async function readSlabBytes(slabAddress: string): Promise<Uint8Array | null> {
+  const info = await withRetry(
+    () => getConnection().getAccountInfo(new PublicKey(slabAddress)),
+    { maxRetries: 3, baseDelayMs: 1000, label: `getAccountInfo(${slabAddress.slice(0, 8)})` },
+  );
+  return info?.data ? new Uint8Array(info.data) : null;
+}
+
+/** readSlabBytes bounded by the delivery deadline: null (unreadable) when the budget is spent or runs out. */
+async function readSlabBytesWithin(slabAddress: string, deadlineAt: number | undefined): Promise<Uint8Array | null> {
+  if (deadlineAt === undefined) return readSlabBytes(slabAddress);
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), remaining); });
+  try {
+    return await Promise.race([readSlabBytes(slabAddress).catch(() => null), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function extractPriceFromAccountData(tx: ValidatedTransaction, slabAddress: string, assetIndex: number): number {
   const accountData: any[] = tx.accountData ?? [];
   for (const acc of accountData) {

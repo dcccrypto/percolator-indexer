@@ -1,4 +1,5 @@
-import { getSupabase, getNetwork, createLogger } from "@percolatorct/shared";
+import { getSupabase, createLogger } from "@percolatorct/shared";
+import { CURRENT_NETWORK } from "../network.js";
 
 const logger = createLogger("indexer:trades");
 
@@ -33,7 +34,17 @@ export interface IndexerTradeRow {
   /** True for forced closes captured from the crank (markers; see baseline note). */
   is_liquidation?: boolean;
   size_provenance?: TradeSizeProvenance | null;
+  /**
+   * The unit `price` is quoted in: per 10^price_lot_exp base tokens (0 = per token). Omitted = derived by the
+   * writer: every price this indexer build writes is per TOKEN (all producers go through lotScale.perTokenPrice),
+   * so a priced row is 0 and a priceless marker is NULL. NULL on old rows = unknown (rows written before the
+   * indexer knew lot_exp hold the per-LOT price); readers (/api/candles) only guess for those.
+   */
+  price_lot_exp?: number | null;
 }
+
+/** price_lot_exp of every price written by this indexer build: per token. */
+export const PRICE_LOT_EXP_PER_TOKEN = 0;
 
 /**
  * Insert one trade fill. Swallows 23505 (duplicate leg already indexed); throws on
@@ -44,7 +55,7 @@ export interface IndexerTradeRow {
  */
 export async function insertTradeRow(row: IndexerTradeRow): Promise<boolean> {
   let { error } = await getSupabase().from("trades").insert(toDbRow(row));
-  if (error && noteMissingProvenanceColumn(error)) {
+  for (let i = 0; i < 2 && error && noteMissingOptionalColumn(error); i++) {
     ({ error } = await getSupabase().from("trades").insert(toDbRow(row)));
   }
   if (error && error.code !== "23505") {
@@ -93,27 +104,73 @@ function assertHasSignature(row: IndexerTradeRow): void {
  * indexing. So the first such rejection switches this process to writing without the column
  * (provenance is then simply unrecorded, i.e. NULL, as for historical rows) and logs once.
  */
-let provenanceColumnMissing = false;
+let provenanceColumnMissingSince: number | null = null;
 
+/** After this long without the column, send it again so an applied migration is picked up without a restart. */
+const PROVENANCE_REPROBE_MS = 5 * 60_000;
+
+function provenanceColumnMissing(): boolean {
+  if (provenanceColumnMissingSince === null) return false;
+  const age = Date.now() - provenanceColumnMissingSince;
+  // A wall clock stepped back (NTP) makes the age negative; treat that as expired so the column is
+  // re-probed instead of being omitted until the clock catches up.
+  return age >= 0 && age < PROVENANCE_REPROBE_MS;
+}
+
+/** Same fallback for trades.price_lot_exp (migration 20261120210000): an environment without it keeps indexing. */
+let priceLotExpColumnMissingSince: number | null = null;
+function priceLotExpColumnMissing(): boolean {
+  return priceLotExpColumnMissingSince !== null && Date.now() - priceLotExpColumnMissingSince < PROVENANCE_REPROBE_MS;
+}
+function noteMissingPriceLotExpColumn(error: { code?: string; message?: string }): boolean {
+  if (error.code !== "PGRST204" || !/price_lot_exp/.test(error.message ?? "")) return false;
+  const first = priceLotExpColumnMissingSince === null;
+  priceLotExpColumnMissingSince = Date.now();
+  if (first) logger.error("trades.price_lot_exp is missing (migration 20261120210000 not applied); writing trades without it", { code: error.code, error: error.message });
+  return true;
+}
+/** Either optional column was missing: the write stored nothing and is retried without it. */
+function noteMissingOptionalColumn(error: { code?: string; message?: string }): boolean {
+  return noteMissingProvenanceColumn(error) || noteMissingPriceLotExpColumn(error);
+}
+
+/**
+ * True when `error` is the missing-column rejection, i.e. the request wrote nothing and should be retried
+ * without the column. Also true when another in-flight write already flagged the column (concurrent writers
+ * that were sent with the column before the flag flipped), and for a failed re-probe.
+ */
 function noteMissingProvenanceColumn(error: { code?: string; message?: string }): boolean {
-  if (provenanceColumnMissing) return false;
   if (error.code !== "PGRST204" || !/size_provenance/.test(error.message ?? "")) return false;
-  provenanceColumnMissing = true;
-  logger.error(
-    "trades.size_provenance is missing (migration 20261012090000 not applied); writing trades without it",
-    { code: error.code, error: error.message },
-  );
+  const first = provenanceColumnMissingSince === null;
+  provenanceColumnMissingSince = Date.now();
+  if (first) {
+    logger.error(
+      "trades.size_provenance is missing (migration 20261012090000 not applied); writing trades without it",
+      { code: error.code, error: error.message },
+    );
+  }
   return true;
 }
 
 /** Test hook: forget a previously detected missing column. */
 export function resetProvenanceColumnProbe(): void {
-  provenanceColumnMissing = false;
+  provenanceColumnMissingSince = null;
+  priceLotExpColumnMissingSince = null;
+}
+
+/** The row's price_lot_exp: explicit when given (validated 0..15), else per token for a priced row, NULL for a marker. */
+export function priceLotExpOf(row: Pick<IndexerTradeRow, "price" | "price_lot_exp">): number | null {
+  if (row.price_lot_exp !== undefined) {
+    const k = row.price_lot_exp;
+    return k !== null && Number.isInteger(k) && k >= 0 && k <= 15 ? k : null;
+  }
+  return row.price != null ? PRICE_LOT_EXP_PER_TOKEN : null;
 }
 
 function toDbRow(row: IndexerTradeRow) {
   assertHasSignature(row);
-  const provenance = provenanceColumnMissing ? {} : { size_provenance: row.size_provenance ?? null };
+  const provenance = provenanceColumnMissing() ? {} : { size_provenance: row.size_provenance ?? null };
+  const lotScale = priceLotExpColumnMissing() ? {} : { price_lot_exp: priceLotExpOf(row) };
   return {
     slab_address: row.slab_address,
     trader: row.trader,
@@ -126,7 +183,8 @@ function toDbRow(row: IndexerTradeRow) {
     leg_index: row.leg_index,
     is_liquidation: row.is_liquidation ?? false,
     ...provenance,
-    network: getNetwork(),
+    ...lotScale,
+    network: CURRENT_NETWORK,
   };
 }
 
@@ -160,7 +218,7 @@ export async function insertTradeRows(rows: IndexerTradeRow[]): Promise<Inserted
       })
       .select("tx_signature, asset_index, leg_index");
   let { data, error } = await write();
-  if (error && noteMissingProvenanceColumn(error)) ({ data, error } = await write());
+  for (let i = 0; i < 2 && error && noteMissingOptionalColumn(error); i++) ({ data, error } = await write());
 
   if (error) {
     logger.warn("insertTradeRows failed", {

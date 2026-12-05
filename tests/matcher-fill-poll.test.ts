@@ -1,5 +1,6 @@
 /** #213 / #221 on the poll path (TradeIndexerPolling.processTransaction), real transactions. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { signedAs } from "./helpers/signedTx.js";
 import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 
@@ -7,6 +8,12 @@ const PROGRAM = "ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB";
 const getAccountInfo = vi.fn();
 const getSignaturesForAddress = vi.fn();
 const getParsedTransactions = vi.fn();
+// These tests are about sizes/prices/dedup, not lot scale: a cold lot_exp cache reads as lot 0 here (the pre-fix
+// behaviour) instead of triggering a slab read. The cold-cache behaviour is covered in tests/lotScale-coldCache-*.test.ts.
+vi.mock("../src/parsers/lotScale.js", async (orig) => {
+  const actual = await orig<typeof import("../src/parsers/lotScale.js")>();
+  return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
+});
 vi.mock("@percolatorct/shared", async (orig) => {
   const actual = await orig<typeof import("@percolatorct/shared")>();
   return { ...actual, config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] }, getConnection: vi.fn(() => ({ getAccountInfo, getSignaturesForAddress, getParsedTransactions })), withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()) };
@@ -147,7 +154,7 @@ describe("poll path: TradeCpi rows", () => {
     const slabOf = (f: any) => market(f);
     function wire(sigs: Array<{ f: any; w?: any }>) {
       getSignaturesForAddress.mockResolvedValue([...sigs].reverse().map((x) => ({ signature: x.f.sig, err: null })));
-      getParsedTransactions.mockImplementation(async (list: string[]) => list.map((sig) => { const x = sigs.find((y) => y.f.sig === sig)!; return x.w ?? asWeb3(x.f); }));
+      getParsedTransactions.mockImplementation(async (list: string[]) => list.map((sig) => { const x = sigs.find((y) => y.f.sig === sig)!; return signedAs(sig, x.w ?? asWeb3(x.f)); }));
     }
     const poll1 = async (idx: any, slab: string) => { await idx.indexTradesForSlab(slab); return idx.lastSignature.get(slab) as string | undefined; };
     const sizes = () => vi.mocked(insertTradeRow).mock.calls.map((c) => `${(c[0] as any).leg_index}:${(c[0] as any).size}`);

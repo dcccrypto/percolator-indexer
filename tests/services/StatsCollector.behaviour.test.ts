@@ -18,6 +18,7 @@ const h = vi.hoisted(() => {
     updateThrows: false,
     updates: [] as Array<{ table: string; patch: unknown }>,
     upserts: [] as unknown[],
+    inLists: [] as unknown[][],
   };
   return {
     state,
@@ -55,6 +56,10 @@ vi.mock('@percolatorct/shared', () => {
   const chain = (table: string, op: { kind: string }) => {
     const c: any = {};
     for (const m of ['select', 'eq', 'is', 'not', 'limit', 'neq']) c[m] = () => c;
+    c.in = (_col: string, list: unknown[]) => {
+      h.state.inLists.push(list);
+      return c;
+    };
     c.update = (patch: unknown) => {
       op.kind = 'update';
       h.state.updates.push({ table, patch });
@@ -177,6 +182,7 @@ beforeEach(() => {
     updateThrows: false,
     updates: [],
     upserts: [],
+    inLists: [],
   });
   h.getConnection.mockReturnValue({
     getAccountInfo: h.getAccountInfo,
@@ -248,6 +254,41 @@ describe('syncVolumeForAllDBMarkets (volume traders see)', () => {
     await sc.syncVolumeForAllDBMarkets();
     expect((h.state.upserts[0] as any[])[0].volume_24h).toBe(big);
     expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('MAX_SAFE_INTEGER'), expect.anything());
+  });
+
+  it.each(['NaN', 'Infinity', '-Infinity', '-5'])('never writes a non-finite or negative volume (%s); the row is left untouched', async (bad) => {
+    h.state.rpcResult = {
+      data: [
+        { slab_address: 'AAAAAAAAAAAA', volume_24h: bad, trade_count_24h: 3 },
+        { slab_address: 'BBBBBBBBBBBB', volume_24h: '40', trade_count_24h: 2 },
+      ],
+      error: null,
+    };
+    const { sc } = make();
+    await sc.syncVolumeForAllDBMarkets();
+    const rows = h.state.upserts[0] as any[];
+    expect(rows.map((r) => r.slab_address)).toEqual(['BBBBBBBBBBBB']);
+    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('invalid volume'), expect.anything());
+  });
+
+  it('writes a trade count of 0 when the count is NaN or negative', async () => {
+    h.state.rpcResult = {
+      data: [
+        { slab_address: 'AAAAAAAAAAAA', volume_24h: '10', trade_count_24h: 'abc' },
+        { slab_address: 'BBBBBBBBBBBB', volume_24h: '10', trade_count_24h: -4 },
+      ],
+      error: null,
+    };
+    const { sc } = make();
+    await sc.syncVolumeForAllDBMarkets();
+    expect((h.state.upserts[0] as any[]).map((r) => r.trade_count_24h)).toEqual([0, 0]);
+  });
+
+  it('does not upsert when every row has an invalid volume', async () => {
+    h.state.rpcResult = { data: [{ slab_address: 'AAAAAAAAAAAA', volume_24h: 'NaN', trade_count_24h: 1 }], error: null };
+    const { sc } = make();
+    await sc.syncVolumeForAllDBMarkets();
+    expect(h.state.upserts).toHaveLength(0);
   });
 
   it('skips the upsert when the rollup RPC errors', async () => {
@@ -416,10 +457,29 @@ describe('start / stop timers', () => {
 });
 
 describe('registration (doSyncMarkets)', () => {
-  it('reads nothing when discovery is empty', async () => {
+  it('registers nothing when discovery is empty, but still refreshes the DB-retired blocklist', async () => {
+    h.getMarketRows.mockResolvedValue([
+      { slab_address: 'RETIRED', keeper_status: 'retired' },
+      { slab_address: 'LIVE', keeper_status: 'active' },
+    ]);
     const { sc } = make();
     expect(await sc.registerNewMarkets()).toBeUndefined();
-    expect(h.getMarketRows).not.toHaveBeenCalled();
+    expect(h.setDbRetiredSlabs).toHaveBeenCalledWith(['RETIRED']);
+    expect(h.insertMarketRow).not.toHaveBeenCalled();
+  });
+
+  it('un-retiring in the DB clears the set even while discovery is empty', async () => {
+    h.getMarketRows.mockResolvedValue([{ slab_address: 'LIVE', keeper_status: 'active' }]);
+    const { sc } = make();
+    await sc.registerNewMarkets();
+    expect(h.setDbRetiredSlabs).toHaveBeenCalledWith([]);
+  });
+
+  it('keeps the previous retired set when the row read throws', async () => {
+    h.getMarketRows.mockRejectedValue(new Error('db down'));
+    const { sc } = make(new Map([[slab(), market()]]));
+    await sc.registerNewMarkets();
+    expect(h.setDbRetiredSlabs).not.toHaveBeenCalled();
   });
 
   it('feeds keeper_status=retired rows to the blocklist and never registers a blocked slab', async () => {
@@ -697,6 +757,17 @@ describe('collect(): sweep', () => {
     expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(2);
   });
 
+  it('sweeps again when the wall clock stepped back (negative age is due)', async () => {
+    const markets = registered();
+    h.getMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(8) }]);
+    const { sc } = make(markets);
+    await sc.collect();
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() - 86_400_000);
+    await sc.collect();
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(2);
+  });
+
   it('marks a slab that no longer exists on chain closed + excluded', async () => {
     const markets = registered();
     h.getMultipleAccountsInfo.mockResolvedValue([null]);
@@ -721,6 +792,19 @@ describe('collect(): sweep', () => {
     h.parseEngine.mockReturnValueOnce(engineDust).mockReturnValueOnce(engineLive);
     await sc.collect();
     expect(h.state.updates).toHaveLength(1);
+  });
+
+  it('chunks the close UPDATE at 100 slabs so the PostgREST URL stays bounded, and still closes all of them', async () => {
+    const markets = registered(130);
+    h.getMultipleAccountsInfo.mockImplementation(async (ks: unknown[]) => ks.map(() => ({ data: new Uint8Array(8) })));
+    h.parseEngine.mockReturnValue(engineDust);
+    const { sc } = make(markets);
+    const p = sc.collect();
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(h.state.inLists.map((l) => l.length)).toEqual([100, 30]);
+    expect(sc.closedSlabs.size).toBe(130);
+    expect(new Set(h.state.inLists.flat())).toEqual(new Set(markets.keys()));
   });
 
   it('does not remember a slab when the close write errors, so it retries next sweep', async () => {
@@ -829,15 +913,15 @@ describe('collect(): sweep', () => {
       });
     // 1: profile parses; 2: profile throws; 3: no profile offset.
     h.readMarketGroupFields
-      .mockReturnValueOnce({ vault: 9_000_000n, insurance: 1n, cTot: 1n, asset0ProfileOff: 100 })
-      .mockReturnValueOnce({ vault: 9_000_000n, insurance: 1n, cTot: 1n, asset0ProfileOff: 100 })
-      .mockReturnValueOnce({ vault: 1n, insurance: 0n, cTot: 0n, asset0ProfileOff: null });
+      .mockReturnValueOnce({ vault: 9_000_000n, insurance: 1n, cTot: 1n, materializedPortfolioCount: 0n, asset0ProfileOff: 100 })
+      .mockReturnValueOnce({ vault: 9_000_000n, insurance: 1n, cTot: 1n, materializedPortfolioCount: 0n, asset0ProfileOff: 100 })
+      .mockReturnValueOnce({ vault: 1n, insurance: 0n, cTot: 0n, materializedPortfolioCount: 0n, asset0ProfileOff: null });
     h.getMultipleAccountsInfo.mockResolvedValue([1, 2, 3].map(() => ({ data: new Uint8Array(600) })));
     const { sc } = make(markets);
     await sc.collect();
     expect(h.parseEngine).not.toHaveBeenCalled();
     expect(h.parseWrapperConfigV17).toHaveBeenCalledTimes(3);
-    // Only the third market (dust vault; the v17 shape reports 0 used accounts) is auto-closed.
+    // Only the third market (dust vault, materialized_portfolio_count 0 = no accounts) is auto-closed.
     expect(h.state.updates).toHaveLength(1);
     expect(h.reportUnknownLayout).not.toHaveBeenCalled();
     expect(h.logger.info).toHaveBeenCalledWith('StatsCollector sweep complete', expect.objectContaining({ updated: 3, errors: 0 }));
@@ -847,7 +931,7 @@ describe('collect(): sweep', () => {
     const markets = registered();
     h.hasWrapperMagic.mockReturnValue(true);
     h.parseWrapperConfigV17.mockReturnValue({ maxStalenessSecs: 1n, markEwmaE6: 0n, tradeFeeBps: 1, maintenanceFeePerSlot: 0n });
-    h.readMarketGroupFields.mockReturnValue({ vault: 9n, insurance: 0n, cTot: 0n, asset0ProfileOff: 100 });
+    h.readMarketGroupFields.mockReturnValue({ vault: 9n, insurance: 0n, cTot: 0n, materializedPortfolioCount: 0n, asset0ProfileOff: 100 });
     h.getMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(120) }]);
     const { sc } = make(markets);
     await sc.collect();
@@ -865,21 +949,20 @@ describe('collect(): re-enabling excluded markets', () => {
     excluded(s);
     h.hasWrapperMagic.mockReturnValue(true);
     h.parseWrapperConfigV17.mockReturnValue({ maxStalenessSecs: 1n, markEwmaE6: 0n, tradeFeeBps: 1, maintenanceFeePerSlot: 0n });
-    h.readMarketGroupFields.mockReturnValue({ vault: 5_000_000n, insurance: 0n, cTot: 0n, asset0ProfileOff: null });
-    h.getAccountInfo.mockResolvedValue({ data: Buffer.alloc(600) });
+    h.readMarketGroupFields.mockReturnValue({ vault: 5_000_000n, insurance: 0n, cTot: 0n, materializedPortfolioCount: 0n, asset0ProfileOff: null });
     h.getMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(600) }]);
     const { sc } = make(new Map([[s, market()]]));
     sc.closedSlabs.add(s);
     await sc.collect();
     expect(h.state.updates[0]).toEqual({ table: 'markets', patch: { indexer_excluded: false, status: 'active' } });
     expect(sc.closedSlabs.has(s)).toBe(false);
-    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1); // swept this very cycle
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(2); // one batched exclusion read + the sweep this very cycle
+    expect(h.getAccountInfo).not.toHaveBeenCalled();
   });
 
   it('re-enables on open accounts alone (legacy layout)', async () => {
     const s = slab();
     excluded(s);
-    h.getAccountInfo.mockResolvedValue({ data: Buffer.alloc(100) });
     h.parseEngine.mockReturnValue({ vault: 0n, numUsedAccounts: 4 });
     h.getMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(8) }]);
     const { sc } = make(new Map([[s, market()]]));
@@ -890,12 +973,12 @@ describe('collect(): re-enabling excluded markets', () => {
   it('keeps a dusty excluded market hidden and does not sweep it', async () => {
     const s = slab();
     excluded(s);
-    h.getAccountInfo.mockResolvedValue({ data: Buffer.alloc(100) });
+    h.getMultipleAccountsInfo.mockResolvedValue([{ data: Buffer.alloc(100) }]);
     h.parseEngine.mockReturnValue({ vault: 1n, numUsedAccounts: 0 });
     const { sc } = make(new Map([[s, market()]]));
     await sc.collect();
     expect(h.state.updates).toHaveLength(0);
-    expect(h.getMultipleAccountsInfo).not.toHaveBeenCalled();
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1); // the exclusion read only, no sweep
     expect(h.logger.info).toHaveBeenCalledWith('StatsCollector: skipping indexer_excluded slabs', { count: 1, slabs: [s] });
   });
 
@@ -904,10 +987,8 @@ describe('collect(): re-enabling excluded markets', () => {
     const b = slab();
     const c = slab();
     h.getMarketRows.mockResolvedValue([a, b, c].map((s) => ({ slab_address: s, indexer_excluded: true })));
-    h.getAccountInfo
-      .mockResolvedValueOnce(null) // account gone
-      .mockRejectedValueOnce(new Error('rpc'))
-      .mockResolvedValueOnce({ data: Buffer.alloc(10) });
+    // one batched read: first account gone, second and third unparseable
+    h.getMultipleAccountsInfo.mockResolvedValue([null, { data: Buffer.alloc(10) }, { data: Buffer.alloc(10) }]);
     h.parseEngine.mockImplementation(() => {
       throw new Error('unknown version');
     });
@@ -919,31 +1000,43 @@ describe('collect(): re-enabling excluded markets', () => {
     expect(h.reportUnknownLayout).toHaveBeenCalledWith(c, expect.any(Error), 'StatsCollector.reenable');
   });
 
+  it('a failed batched exclusion read leaves every candidate excluded and never un-hides one unverified', async () => {
+    const a = slab();
+    const b = slab();
+    h.getMarketRows.mockResolvedValue([a, b].map((s) => ({ slab_address: s, indexer_excluded: true })));
+    h.getMultipleAccountsInfo.mockRejectedValue(new Error('rpc 503'));
+    const { sc } = make(new Map([[a, market()], [b, market()]]));
+    await sc.collect();
+    expect(h.state.updates).toHaveLength(0);
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1);
+    expect(h.logger.info).toHaveBeenCalledWith('StatsCollector: skipping indexer_excluded slabs', { count: 2, slabs: [a, b] });
+  });
+
   it('keeps it excluded when the re-enable write throws, so it is retried next cycle', async () => {
     const s = slab();
     excluded(s);
-    h.getAccountInfo.mockResolvedValue({ data: Buffer.alloc(100) });
+    h.getMultipleAccountsInfo.mockResolvedValue([{ data: Buffer.alloc(100) }]);
     h.parseEngine.mockReturnValue({ vault: 9_000_000n, numUsedAccounts: 1 });
     h.state.updateThrows = true;
     const { sc } = make(new Map([[s, market()]]));
     await sc.collect();
-    expect(h.logger.warn).toHaveBeenCalledWith('Failed to re-enable excluded market', expect.objectContaining({ error: 'db down' }));
-    expect(h.getMultipleAccountsInfo).not.toHaveBeenCalled();
+    expect(h.logger.warn).toHaveBeenCalledWith('Failed to re-enable excluded markets', expect.objectContaining({ error: 'db down' }));
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1); // exclusion read only
   });
 
   it('keeps a market excluded when the re-enable write comes back with an error (not a throw)', async () => {
     const s = slab();
     excluded(s);
-    h.getAccountInfo.mockResolvedValue({ data: Buffer.alloc(100) });
+    h.getMultipleAccountsInfo.mockResolvedValue([{ data: Buffer.alloc(100) }]);
     h.parseEngine.mockReturnValue({ vault: 9_000_000n, numUsedAccounts: 1 });
     h.state.updateResult = { error: { message: 'rls denied' } };
     const { sc } = make(new Map([[s, market()]]));
     sc.closedSlabs.add(s);
     await sc.collect();
-    expect(h.logger.warn).toHaveBeenCalledWith('Failed to re-enable excluded market', expect.objectContaining({ error: 'rls denied' }));
+    expect(h.logger.warn).toHaveBeenCalledWith('Failed to re-enable excluded markets', expect.objectContaining({ error: 'rls denied' }));
     expect(h.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Re-enabled'), expect.anything());
     expect(sc.closedSlabs.has(s)).toBe(true);
-    expect(h.getMultipleAccountsInfo).not.toHaveBeenCalled(); // still excluded, so not swept
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1); // exclusion read only: still excluded, so not swept
   });
 
   it('an excluded market that left discovery stays excluded without any RPC read', async () => {
@@ -994,5 +1087,35 @@ describe('interval env parsing', () => {
     }
     expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('STATS_COLLECT_INTERVAL_MS'), { raw: 'abc' });
     expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('STATS_AUTOCLOSE_INTERVAL_MS'), { raw: 'abc' });
+  });
+});
+
+// ---- Hung-RPC liveness regression (J-20261121-IDX-REPORT-HUNGRPCSTALL draft, fixed by J-20261121-IDX-FIX-HUNGRPCLIVENESS) ----
+// Live finding: the sweep's getMultipleAccountsInfo never settles on a hung RPC, _collecting stays true, and every
+// later collect() returns at the guard, so market REGISTRATION (syncMarkets, the first step of collect) stops too:
+// a newly discovered market is never registered and its fills are never indexed. /health can still say ok.
+// Measured bound (e708fc5, web3.js 1.99 on Node's undici fetch): a silent / headers-only RPC rejects after undici's
+// 300 s headers/body timeout; a server that trickles bytes is never cut off. The never-settling mock models the trickle
+// case, and the expectation (a service deadline well under 300 s) is also what makes the 300 s case cheap.
+describe("HUNG-RPC: a sweep read that never settles", () => {
+  it("does not stop every later collect cycle (registration included) once the RPC answers again", async () => {
+    const map = new Map<string, any>();
+    map.set(slab(), market());
+    h.getMarketRows.mockResolvedValue([...map.keys()].map((s) => ({ slab_address: s })));
+    h.getMultipleAccountsInfo.mockImplementationOnce(() => new Promise(() => {})); // the hung request
+    h.getMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(8) }]);
+    const { sc } = make(map);
+    void sc.collect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.getMultipleAccountsInfo).toHaveBeenCalledTimes(1);
+    const reads = h.getMarketRows.mock.calls.length;
+    for (let i = 0; i < 10; i++) { // ten collect intervals later
+      vi.setSystemTime(Date.now() + 60_000);
+      void sc.collect();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    // Before the fix (e708fc5 / 3061d3e): no further markets read and no further sweep. Expected: the hung read times out and later
+    // cycles register + sweep again.
+    expect(h.getMarketRows.mock.calls.length).toBeGreaterThan(reads);
   });
 });

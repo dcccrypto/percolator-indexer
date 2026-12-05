@@ -130,6 +130,12 @@ function parseV17AccountStats(data: Uint8Array): {
 
   // Vault / insurance / c_tot from the VERSION-keyed group header (desync fix 4).
   const { vault, insurance, cTot } = fields;
+  // A v17 market's accounts are its portfolios (separate accounts); the group header counts them in
+  // materialized_portfolio_count. The auto-close / re-enable rule reads numUsedAccounts, so a hard 0 here made
+  // "accounts alone count as live" dead for every v17 market (7 devnet markets with portfolios were closed).
+  const numUsedAccounts = fields.materializedPortfolioCount > BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number.MAX_SAFE_INTEGER
+    : Number(fields.materializedPortfolioCount);
 
   const engine: EngineState = {
     vault,
@@ -163,7 +169,7 @@ function parseV17AccountStats(data: Uint8Array): {
     emergencyOiMode: false,
     emergencyStartSlot: 0n,
     lastBreakerSlot: 0n,
-    numUsedAccounts: 0,
+    numUsedAccounts,
     nextAccountId: 0n,
     markPriceE6: lastEffectivePriceE6,
     oraclePriceE6: 0n,
@@ -209,20 +215,26 @@ import {
   v17InitialMarginBps,
   type AutoRowMarketInput,
 } from "../db/autoMarketFields.js";
-import { hasWrapperMagic, readMarketGroupFields, reportUnknownLayout } from "../layout/resolve.js";
+import { hasWrapperMagic, isMarketResolved, readMarketGroupFields, reportUnknownLayout } from "../layout/resolve.js";
+import { noteLotExps } from "../parsers/lotScale.js";
 import { noteMarketLayout } from "../layout/marketVersions.js";
 import { isBlockedSlab, setDbRetiredSlabs } from "../blocklist.js";
 import { resolveIdentitiesByCa, chunkForDexScreener, type DexScreenerIdentity } from "./dexscreener.js";
 import {
   getConnection,
   getSupabase,
-  getNetwork,
   withRetry,
   createLogger,
   captureException,
   addBreadcrumb,
 } from "@percolatorct/shared";
+import { CURRENT_NETWORK } from "../network.js";
 import { getMarketRows, type MarketRowLite } from "../db/marketRows.js";
+import { deadlineConnection } from "../lib/rpcDeadline.js";
+import { loopLiveness, staleBudgetMs } from "../lib/loopLiveness.js";
+
+/** Liveness name of the collect loop (lib/loopLiveness.ts). */
+export const STATS_LOOP = "stats";
 
 /**
  * How often to sync volume/trade_count for ALL DB markets, including those not
@@ -253,6 +265,17 @@ export interface MarketProvider {
   getMarkets(): Map<string, { market: DiscoveredMarket }>;
 }
 
+/** Max interval: Node's setInterval overflows (fires after 1 ms) above 2^31-1; cap at 24 h. */
+export const MAX_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Decimal-only positive integer in [1, MAX_INTERVAL_MS]; anything else (hex, exponent, fraction) -> null. */
+export function parseIntervalEnv(raw: string): number | null {
+  const t = raw.trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= MAX_INTERVAL_MS ? n : null;
+}
+
 /**
  * How often the collect cycle runs. Configurable via `STATS_COLLECT_INTERVAL_MS` (ms).
  *
@@ -265,13 +288,10 @@ export interface MarketProvider {
 export const COLLECT_INTERVAL_MS: number = (() => {
   const raw = process.env.STATS_COLLECT_INTERVAL_MS;
   if (!raw) return 60_000;
-  const n = Number(raw);
-  if (Number.isFinite(n) && n > 0) {
-    return n;
-  } else {
-    logger.warn("Invalid STATS_COLLECT_INTERVAL_MS env var, falling back to 60000ms", { raw });
-    return 60_000;
-  }
+  const n = parseIntervalEnv(raw);
+  if (n !== null) return n;
+  logger.warn("Invalid STATS_COLLECT_INTERVAL_MS env var, falling back to 60000ms", { raw });
+  return 60_000;
 })();
 
 /**
@@ -289,8 +309,8 @@ export const COLLECT_INTERVAL_MS: number = (() => {
 export const AUTOCLOSE_INTERVAL_MS: number = (() => {
   const raw = process.env.STATS_AUTOCLOSE_INTERVAL_MS;
   if (!raw) return 10 * 60_000;
-  const n = Number(raw);
-  if (Number.isFinite(n) && n > 0) return n;
+  const n = parseIntervalEnv(raw);
+  if (n !== null) return n;
   logger.warn("Invalid STATS_AUTOCLOSE_INTERVAL_MS env var, falling back to 600000ms", { raw });
   return 10 * 60_000;
 })();
@@ -301,6 +321,28 @@ export const AUTOCLOSE_INTERVAL_MS: number = (() => {
  * previous batch of 5.
  */
 const SWEEP_BATCH_SIZE = 25;
+
+/** Max slabs per `.in()` UPDATE: PostgREST puts the list in the URL, so bound its length (cf. storedLegs IN_CHUNK). */
+const WRITE_IN_CHUNK = 100;
+
+function chunked<T>(items: T[], size = WRITE_IN_CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/**
+ * RS-1 follow-up: true when a v2.2 market account's group mode byte is Resolved. A Resolved market is listed as
+ * `paused` (users still close and withdraw; `closed` would hide it). Non-wrapper or unreadable data: false.
+ */
+function slabIsResolved(data: Uint8Array): boolean {
+  if (!hasWrapperMagic(data)) return false;
+  try {
+    return isMarketResolved(data, "StatsCollector.sweep");
+  } catch {
+    return false;
+  }
+}
 
 /** Pause between sweep batches, to stay clear of RPC rate limits. */
 const SWEEP_BATCH_DELAY_MS = 250;
@@ -391,6 +433,8 @@ export class StatsCollector {
 
     // Periodic collection
     this.timer = setInterval(() => this.collect(), COLLECT_INTERVAL_MS);
+    // Hung-RPC liveness: /health goes degraded if no collect cycle finishes within the budget.
+    loopLiveness.register(STATS_LOOP, staleBudgetMs(COLLECT_INTERVAL_MS));
 
     // Volume sync for ALL DB markets (including uncranked ones) — runs independently.
     // First sync after 30s to let the indexer warm up, then every 5 minutes.
@@ -408,6 +452,7 @@ export class StatsCollector {
 
   stop(): void {
     this._running = false;
+    loopLiveness.unregister(STATS_LOOP);
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -445,7 +490,7 @@ export class StatsCollector {
       const { data, error } = await getSupabase()
         .from("markets")
         .select("slab_address, mainnet_ca")
-        .eq("network", getNetwork())
+        .eq("network", CURRENT_NETWORK)
         .eq("metadata_source", "auto")
         .is("logo_url", null)
         .not("mainnet_ca", "is", null)
@@ -545,7 +590,7 @@ export class StatsCollector {
       // Server-side rollup: one row per market with trades in the window.
       // Filters is_liquidation markers and NULL sizes (see migration header).
       const { data: rows, error } = await getSupabase().rpc("volume_24h_by_slab", {
-        p_network: getNetwork(),
+        p_network: CURRENT_NETWORK,
       });
 
       if (error) {
@@ -564,9 +609,25 @@ export class StatsCollector {
       // types it as number. postgres-js/PostgREST hands NUMERIC back as a string to
       // avoid lossy parsing, so keep the string when it exceeds MAX_SAFE_INTEGER and
       // let Postgres store it exactly; only downcast when it's safely representable.
-      const payload = agg.map((r) => {
+      const payload: Array<{
+        slab_address: string;
+        volume_24h: number;
+        trade_count_24h: number;
+        network: string;
+        updated_at: string;
+      }> = [];
+      for (const r of agg) {
         const raw = String(r.volume_24h ?? "0");
         const asNum = Number(raw);
+        // volume_24h is SUM(ABS(size)) over a NUMERIC column, which Postgres allows to
+        // hold NaN/Infinity. Never publish those (or a negative): leave the row untouched.
+        if (Number.isNaN(asNum) || asNum < 0 || raw.toLowerCase().includes("inf")) {
+          logger.warn("syncVolumeForAllDBMarkets: invalid volume, skipping market", {
+            slabAddress: r.slab_address.slice(0, 8),
+            volume: raw,
+          });
+          continue;
+        }
         const safe = Number.isFinite(asNum) && Math.abs(asNum) <= Number.MAX_SAFE_INTEGER;
         if (!safe) {
           logger.warn("syncVolumeForAllDBMarkets: volume exceeds MAX_SAFE_INTEGER, storing as string", {
@@ -574,14 +635,16 @@ export class StatsCollector {
             volume: raw,
           });
         }
-        return {
+        const count = Number(r.trade_count_24h ?? 0);
+        payload.push({
           slab_address: r.slab_address,
           volume_24h: (safe ? asNum : raw) as unknown as number,
-          trade_count_24h: Number(r.trade_count_24h ?? 0),
-          network: getNetwork(),
+          trade_count_24h: Number.isFinite(count) && count >= 0 ? count : 0,
+          network: CURRENT_NETWORK,
           updated_at: new Date().toISOString(),
-        };
-      });
+        });
+      }
+      if (payload.length === 0) return;
 
       // Single bulk upsert. Columns absent from the payload (last_price,
       // volume_24h_usd) are left untouched on conflict.
@@ -648,9 +711,10 @@ export class StatsCollector {
     try {
       // Get on-chain markets from market provider
       const onChainMarkets = this.marketProvider.getMarkets();
-      if (onChainMarkets.size === 0) return null;
 
-      // Get existing markets from DB
+      // Get existing markets from DB. Read BEFORE the empty-discovery bail-out below so the
+      // DB-retired blocklist is refreshed even when discovery has nothing (cold start, RPC
+      // outage): otherwise a retired market keeps being ingested and an un-retired one stays blocked.
       const dbMarkets = await getMarketRows();
       const dbSlabAddresses = new Set(dbMarkets.map(m => m.slab_address));
 
@@ -663,6 +727,8 @@ export class StatsCollector {
           .filter((m) => (m as { keeper_status?: string }).keeper_status === "retired")
           .map((m) => m.slab_address),
       );
+
+      if (onChainMarkets.size === 0) return null;
 
       // Find missing markets. Blocked slabs are skipped here rather than
       // deleted afterwards: discovery sees them on chain every cycle, so
@@ -693,7 +759,8 @@ export class StatsCollector {
       logger.info("New markets found", { count: missingMarkets.length });
 
       // Insert missing markets
-      const connection = getConnection();
+      // Per-call deadline (rpcDeadline.ts): a held read rejects instead of parking every later cycle behind _collecting.
+      const connection = deadlineConnection(getConnection());
       for (const [slabAddress, state] of missingMarkets) {
         try {
           const market = state.market;
@@ -931,7 +998,10 @@ export class StatsCollector {
             trading_fee_bps: autoFields.trading_fee_bps,
             lp_collateral: null,
             matcher_context: null,
-            status: "active",
+            // A Resolved market (engine mode byte, discovery sets header.resolved) is `paused`: trading is over but
+            // users still close and withdraw, so it must stay listed (`closed` hides it; markets.status allows
+            // active|closed|paused only). Every other market starts `active`.
+            status: market.header?.resolved === true ? "paused" : "active",
             logo_url: logoUrl,
           });
 
@@ -959,6 +1029,7 @@ export class StatsCollector {
   private async collect(): Promise<void> {
     if (this._collecting || !this._running) return;
     this._collecting = true;
+    let failed = false;
 
     try {
       // Auto-register missing markets at the start of each cycle. Reuse the rows
@@ -975,7 +1046,9 @@ export class StatsCollector {
       // one RPC round-trip per SWEEP_BATCH_SIZE markets. Registration above already
       // ran; skip the sweep until it's due.
       const now = Date.now();
-      if (now - this._lastSweepAt < AUTOCLOSE_INTERVAL_MS) return;
+      // A negative age (wall clock stepped back) is due, not "recent".
+      const sweepAge = now - this._lastSweepAt;
+      if (sweepAge >= 0 && sweepAge < AUTOCLOSE_INTERVAL_MS) return;
       this._lastSweepAt = now;
 
       logger.info("StatsCollector sweep started", { marketCount: markets.size });
@@ -993,66 +1066,79 @@ export class StatsCollector {
         const dbMarkets = syncedDbMarkets ?? (await getMarketRows());
         const excludedDbMarkets = dbMarkets.filter((m) => m.indexer_excluded === true);
 
+        // Excluded markets that are back in the live discovery map may have recovered.
+        // Read their slabs in batched getMultipleAccountsInfo calls (one per
+        // SWEEP_BATCH_SIZE) instead of one getAccountInfo per market.
+        const candidates: string[] = [];
         for (const m of excludedDbMarkets) {
-          // If the market is back in the live discovery map, it may have recovered.
-          // Re-enable it so collect() processes it this cycle.
-          if (markets.has(m.slab_address)) {
-            // DiscoveredMarket.engine is a v12 field — the SDK documents it as
-            // "Absent (undefined) for v17 market group accounts". Reading it
-            // here made `vault` 0 for EVERY v17 market, so isLive was always
-            // false and a market auto-closed once could never be re-enabled: a
-            // launch that stalled between InitMarket and its funding step got
-            // closed by the sweep, and stayed hidden forever even after the
-            // creator completed the deposit and the vault held real collateral.
-            //
-            // Read the vault from chain instead, v17-aware, the same way the
-            // sweep below does (parseV17AccountStats). One account read per
-            // excluded market, and the excluded set is normally tiny.
+          if (markets.has(m.slab_address)) candidates.push(m.slab_address);
+          else excludedSlabs.add(m.slab_address);
+        }
+
+        // DiscoveredMarket.engine is a v12 field (absent for v17), so the vault is
+        // read from chain, v17-aware, the same way the sweep below does
+        // (parseV17AccountStats). Unreadable slabs stay excluded and are retried next
+        // cycle rather than un-hidden unverified.
+        const revive: Array<{ slab: string; vault: bigint; numUsedAccounts: number; resolved: boolean }> = [];
+        for (let i = 0; i < candidates.length; i += SWEEP_BATCH_SIZE) {
+          const chunk = candidates.slice(i, i + SWEEP_BATCH_SIZE);
+          let infos: Array<{ data: Uint8Array | Buffer } | null> = [];
+          try {
+            infos = await deadlineConnection(getConnection()).getMultipleAccountsInfo(chunk.map((s) => new PublicKey(s)));
+          } catch (err) {
+            logger.warn("Excluded-market slab read failed; leaving them excluded", { count: chunk.length, error: err instanceof Error ? err.message : err });
+          }
+          chunk.forEach((slab, j) => {
             let vault = 0n;
             let numUsedAccounts = 0;
+            let resolved = false;
             try {
-              const info = await getConnection().getAccountInfo(new PublicKey(m.slab_address));
+              const info = infos[j];
               if (info?.data) {
                 const data = new Uint8Array(info.data);
                 const eng = hasWrapperMagic(data) ? parseV17AccountStats(data).engine : parseEngine(data);
                 vault = eng.vault;
                 numUsedAccounts = eng.numUsedAccounts;
+                resolved = slabIsResolved(data);
               }
             } catch (err) {
-              // Unreadable — leave it excluded and try again next cycle rather
-              // than un-hiding a market we cannot verify. An unknown VERSION is loud (per market).
-              reportUnknownLayout(m.slab_address, err, "StatsCollector.reenable");
+              reportUnknownLayout(slab, err, "StatsCollector.reenable");
             }
-            const isLive = vault > 1_000_000n || numUsedAccounts > 0;
+            if (vault > 1_000_000n || numUsedAccounts > 0) revive.push({ slab, vault, numUsedAccounts, resolved });
+            else excludedSlabs.add(slab);
+          });
+        }
 
-            if (isLive) {
-              try {
-                // supabase-js reports a failed write as { error }, it does not throw.
-                const { error: reenableErr } = await getSupabase()
-                  .from("markets")
-                  .update({ indexer_excluded: false, status: "active" })
-                  .eq("slab_address", m.slab_address)
-                  .eq("network", getNetwork());
-                if (reenableErr) throw new Error(reenableErr.message);
-                this.closedSlabs.delete(m.slab_address);
-                logger.info("Re-enabled previously excluded market (back in discovery and active)", {
-                  slabAddress: m.slab_address.slice(0, 8),
-                  vault: vault.toString(),
-                  numUsedAccounts,
-                });
-              } catch (e) {
-                // Non-fatal — will retry next cycle
-                logger.warn("Failed to re-enable excluded market", {
-                  slabAddress: m.slab_address.slice(0, 8),
-                  error: e instanceof Error ? e.message : e,
-                });
-                excludedSlabs.add(m.slab_address);
-              }
-            } else {
-              excludedSlabs.add(m.slab_address);
+        // A Resolved market comes back `paused`, not `active` (RS-1); one UPDATE per status per chunk.
+        const reviveGroups = [
+          ...chunked(revive.filter((r) => !r.resolved)).map((g) => ({ status: "active" as const, group: g })),
+          ...chunked(revive.filter((r) => r.resolved)).map((g) => ({ status: "paused" as const, group: g })),
+        ];
+        for (const { status, group } of reviveGroups) {
+          try {
+            // One UPDATE per chunk; supabase-js reports a failed write as { error }.
+            const { error: reenableErr } = await getSupabase()
+              .from("markets")
+              .update({ indexer_excluded: false, status })
+              .in("slab_address", group.map((r) => r.slab))
+              .eq("network", CURRENT_NETWORK);
+            if (reenableErr) throw new Error(reenableErr.message);
+            for (const r of group) {
+              this.closedSlabs.delete(r.slab);
+              logger.info("Re-enabled previously excluded market (back in discovery)", {
+                slabAddress: r.slab.slice(0, 8),
+                status,
+                vault: r.vault.toString(),
+                numUsedAccounts: r.numUsedAccounts,
+              });
             }
-          } else {
-            excludedSlabs.add(m.slab_address);
+          } catch (e) {
+            // Non-fatal — will retry next cycle
+            logger.warn("Failed to re-enable excluded markets", {
+              count: group.length,
+              error: e instanceof Error ? e.message : e,
+            });
+            for (const r of group) excludedSlabs.add(r.slab);
           }
         }
 
@@ -1063,9 +1149,16 @@ export class StatsCollector {
         // Non-fatal — proceed without exclusion list rather than halting all stats collection
       }
 
-      const connection = getConnection();
+      // Per-call deadline (rpcDeadline.ts): a held read rejects instead of parking every later cycle behind _collecting.
+      const connection = deadlineConnection(getConnection());
       let updated = 0;
       let errors = 0;
+      // Closes are collected during the sweep and written as one UPDATE each, not one per market.
+      const missingSlabs: string[] = [];
+      const dustClosable: Array<{ slab: string; vault: number; accounts: number }> = [];
+      // RS-1 follow-up: markets Resolved on chain. Registration writes `paused` only for a market that is already
+      // Resolved when it is first seen; one that resolves later kept its `active` row forever. Demoted below.
+      const resolvedSlabs: string[] = [];
 
       // Batch the account reads: getMultipleAccountsInfo takes up to 100 keys, so
       // SWEEP_BATCH_SIZE keys per call instead of one call per market.
@@ -1090,16 +1183,15 @@ export class StatsCollector {
             try {
               const accountInfo = accountInfos[batchIndex];
               if (!accountInfo?.data) {
-                // Account doesn't exist on-chain — mark as closed + excluded
-                const db = getSupabase();
-                await db.from("markets").update({ status: "closed", indexer_excluded: true }).eq("slab_address", slabAddress).eq("network", getNetwork());
-                logger.info("Auto-closed non-existent market", { slab: slabAddress.slice(0, 8) });
+                // Account doesn't exist on-chain — mark as closed + excluded (one UPDATE after the sweep)
+                missingSlabs.push(slabAddress);
                 return;
               }
 
             const data = new Uint8Array(accountInfo.data);
             // Remember this market's wrapper VERSION and asset generations (v2.2 log events are VERSION-gated; never throws).
             noteMarketLayout(slabAddress, data);
+            noteLotExps(slabAddress, data); // per-token pricing of CPI fills (no slab read on that path)
 
             // Parse engine state — v17 dispatch (desync fixes 2, 3, 4).
             // marketConfig/params are intentionally NOT read here anymore: the only
@@ -1136,22 +1228,9 @@ export class StatsCollector {
             // Auto-close detection: if vault is dust and no accounts, mark market as closed.
             // This hides stale/abandoned slabs from the frontend without manual DB edits.
             if (hasDustVault && hasNoAccounts && !this.closedSlabs.has(slabAddress)) {
-              try {
-                const { error: closeErr } = await getSupabase()
-                  .from("markets")
-                  .update({ status: "closed", indexer_excluded: true })
-                  .eq("slab_address", slabAddress)
-                  .eq("network", getNetwork())
-                  .neq("status", "closed"); // only update if not already closed
-                if (closeErr) {
-                  logger.warn("Auto-close market failed", { slabAddress, error: closeErr.message });
-                } else {
-                  this.recordClosedSlab(slabAddress);
-                  logger.info("Auto-closed stale market", { slabAddress, vault: Number(engine.vault), accounts: engine.numUsedAccounts });
-                }
-              } catch (e) {
-                logger.warn("Auto-close market error", { slabAddress, error: e instanceof Error ? e.message : e });
-              }
+              dustClosable.push({ slab: slabAddress, vault: Number(engine.vault), accounts: engine.numUsedAccounts });
+            } else if (slabIsResolved(data)) {
+              resolvedSlabs.push(slabAddress);
             }
 
             // REDUCTION (2026-07-26): market_stats is no longer written from collect().
@@ -1182,6 +1261,54 @@ export class StatsCollector {
         }
       }
 
+      for (const group of chunked(missingSlabs)) {
+        try {
+          const { error: missErr } = await getSupabase()
+            .from("markets")
+            .update({ status: "closed", indexer_excluded: true })
+            .in("slab_address", group)
+            .eq("network", CURRENT_NETWORK);
+          if (missErr) logger.warn("Auto-close of non-existent markets failed", { count: group.length, error: missErr.message });
+          else for (const s of group) logger.info("Auto-closed non-existent market", { slab: s.slice(0, 8) });
+        } catch (e) {
+          logger.warn("Auto-close of non-existent markets error", { count: group.length, error: e instanceof Error ? e.message : e });
+        }
+      }
+      for (const group of chunked(resolvedSlabs)) {
+        try {
+          // Only an `active` row moves: closed rows stay closed, already-paused rows are untouched (0 rows updated).
+          const { error: pauseErr } = await getSupabase()
+            .from("markets")
+            .update({ status: "paused" })
+            .in("slab_address", group)
+            .eq("network", CURRENT_NETWORK)
+            .eq("status", "active");
+          if (pauseErr) logger.warn("Pausing Resolved markets failed", { count: group.length, error: pauseErr.message });
+        } catch (e) {
+          logger.warn("Pausing Resolved markets error", { count: group.length, error: e instanceof Error ? e.message : e });
+        }
+      }
+      for (const group of chunked(dustClosable)) {
+        try {
+          const { error: closeErr } = await getSupabase()
+            .from("markets")
+            .update({ status: "closed", indexer_excluded: true })
+            .in("slab_address", group.map((d) => d.slab))
+            .eq("network", CURRENT_NETWORK)
+            .neq("status", "closed"); // only update if not already closed
+          if (closeErr) {
+            logger.warn("Auto-close market failed", { count: group.length, error: closeErr.message });
+          } else {
+            for (const d of group) {
+              this.recordClosedSlab(d.slab);
+              logger.info("Auto-closed stale market", { slabAddress: d.slab, vault: d.vault, accounts: d.accounts });
+            }
+          }
+        } catch (e) {
+          logger.warn("Auto-close market error", { count: group.length, error: e instanceof Error ? e.message : e });
+        }
+      }
+
       logger.info("StatsCollector sweep complete", { updated, errors, totalMarkets: markets.size });
       if (errors > 0) {
         addBreadcrumb("StatsCollector completed with errors", {
@@ -1197,6 +1324,7 @@ export class StatsCollector {
         if (!markets.has(key)) this.closedSlabs.delete(key);
       }
     } catch (err) {
+      failed = true;
       logger.error("StatsCollector.collect failed", { error: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined });
       captureException(err, {
         tags: { context: "stats-collector-error" },
@@ -1206,6 +1334,8 @@ export class StatsCollector {
       });
     } finally {
       this._collecting = false;
+      // A cycle that threw is not progress: beating it too kept /health ok while every tick failed.
+      if (!failed) loopLiveness.beat(STATS_LOOP);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { getProgramIds } from "../lib/programIds.js";
 import { config, createLogger, captureException, sendCriticalAlert } from "@percolatorct/shared";
 
 const logger = createLogger("indexer:webhook-manager");
@@ -77,6 +78,11 @@ export class HeliusWebhookManager {
     }
 
     try {
+      // HWM-2: an ALL_PROGRAM_IDS that normalises to [] (e.g. " " or ",") would POST a webhook watching
+      // nothing, or PUT [] over the existing one, and still report "active". Refuse and alert instead.
+      if (getProgramIds().length === 0) {
+        throw new Error("ALL_PROGRAM_IDS has no program ids: refusing to register a webhook that watches nothing");
+      }
       // Check for existing webhook first
       const existing = await this.findExistingWebhook();
       if (existing) {
@@ -146,7 +152,7 @@ export class HeliusWebhookManager {
     return {
       webhookURL,
       transactionTypes: ["ANY"],
-      accountAddresses: config.allProgramIds,
+      accountAddresses: getProgramIds(),
       webhookType: isDevnet ? "enhancedDevnet" : "enhanced",
       authHeader: config.webhookSecret || undefined,
     };
@@ -168,20 +174,24 @@ export class HeliusWebhookManager {
       const msg = rawMsg.replace(/api-key=[^&\s]+/g, "api-key=REDACTED");
       const cause = fetchErr instanceof Error && fetchErr.cause instanceof Error ? fetchErr.cause : undefined;
       logger.error("Fetch to Helius API failed", { message: msg, cause: cause?.message });
-      return null;
+      // A failed list is NOT "no webhook": creating here would duplicate the registration.
+      throw new Error(`Helius webhook list failed: ${msg}`);
     }
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       logger.warn("Failed to list webhooks", { status: res.status, body });
-      return null;
+      throw new Error(`Helius webhook list failed: ${res.status}`);
     }
 
-    const webhooks: any[] = await res.json();
+    const webhooks: unknown = await res.json();
+    if (!Array.isArray(webhooks)) {
+      throw new Error("Helius webhook list failed: response was not an array");
+    }
     const targetURL = `${config.webhookUrl}/webhook/trades`;
 
     // Find webhook matching our URL
-    return webhooks.find((w) => w.webhookURL === targetURL) ?? null;
+    return webhooks.find((w: any) => w?.webhookURL === targetURL) ?? null;
   }
 
   private async createWebhook(): Promise<string> {
@@ -197,8 +207,14 @@ export class HeliusWebhookManager {
       throw new Error(`Helius webhook creation failed: ${res.status} ${text}`);
     }
 
-    const data = await res.json();
-    return data.webhookID;
+    // HWM-1: a 2xx body without a webhookID (an error envelope or an API shape change) is not a
+    // registration; returning it unchecked reported "active" with webhookId undefined and no alert.
+    const data: unknown = await res.json();
+    const id = (data as { webhookID?: unknown } | null)?.webhookID;
+    if (typeof id !== "string" || !id) {
+      throw new Error(`Helius webhook creation failed: ${res.status} response has no webhookID`);
+    }
+    return id;
   }
 
   private async updateWebhook(webhookId: string): Promise<void> {

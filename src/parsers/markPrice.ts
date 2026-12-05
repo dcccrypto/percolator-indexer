@@ -1,6 +1,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { parseEngine, detectSlabLayout, resolveMarketGeometry } from "@percolatorct/sdk";
-import { hasWrapperMagic, readMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
+import { noteLotExps } from "./lotScale.js";
+import { hasWrapperMagic, readAssetMarkEwmaE6, readMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
 import { createLogger, withRetry } from "@percolatorct/shared";
 
 const logger = createLogger("indexer:mark-price");
@@ -42,7 +43,7 @@ export function readAssetEffectivePriceE6(data: Uint8Array, assetIndex: number):
 /**
  * Read the slab's on-chain `mark_price_e6` for a Percolator market.
  *
- * Returns the raw e6 integer (e.g. 85_187_279 for $85.187279). Returns `null` on any
+ * Returns the raw e6 integer PER LOT (e.g. 85_187_279 for $85.187279 on a default lot_exp=0 market; divide by 10^lot_exp more for a per-token price, see lotScale.ts). Returns `null` on any
  * failure — account missing, layout undetectable, V0 slab (no mark_price field),
  * RPC error, or zero/out-of-range value.
  *
@@ -77,15 +78,24 @@ export async function readMarkPriceE6(
 
     if (assetIndex !== undefined) {
       const effective = readAssetEffectivePriceE6(data, assetIndex);
-      if (effective !== null) return effective;
+      if (effective !== null) {
+        // Remember lot_exp so the caller can show a per-token price without another read.
+        noteLotExps(slabAddress, data);
+        return effective;
+      }
     }
 
     // Desync fix 9: v17 account — detectSlabLayout returns null for v17 account sizes
     // (no v17 tier registered). Use parseWrapperConfigV17 to read mark_ewma_e6 directly.
     if (hasWrapperMagic(data)) {
       try {
-        const markEwmaE6 = readMarkEwmaE6(data, "readMarkPriceE6");
+        // With an asset: THAT asset's oracle-profile mark (the wrapper config one is asset 0's). Without: the market-wide one.
+        const markEwmaE6 = assetIndex !== undefined
+          ? readAssetMarkEwmaE6(data, assetIndex, "readMarkPriceE6") ?? 0n
+          : readMarkEwmaE6(data, "readMarkPriceE6");
         if (markEwmaE6 > 0n && markEwmaE6 < 1_000_000_000_000n) {
+          // Per lot, like effective_price: record lot_exp so callers divide it out the same way.
+          if (assetIndex !== undefined) noteLotExps(slabAddress, data);
           return Number(markEwmaE6);
         }
       } catch (err) {

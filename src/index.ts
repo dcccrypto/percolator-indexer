@@ -1,3 +1,4 @@
+import { getProgramIds } from "./lib/programIds.js";
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { Hono } from "hono";
@@ -12,6 +13,8 @@ import { HeliusWebhookManager } from "./services/HeliusWebhookManager.js";
 import { EventStreamService } from "./services/EventStreamService.js";
 import { webhookRoutes } from "./routes/webhook.js";
 import { createHealthChecker } from "./lib/healthCache.js";
+import { createDbMonitor } from "./lib/dbMonitor.js";
+import { installUnhandledRejectionPolicy } from "./lib/unhandledRejection.js";
 import { assertSkippedSignatureSinkReady } from "./lib/skippedSignatures.js";
 import { getTradecpiCounters } from "./parsers/matcherFill.js";
 import { LpVaultIndexer } from "./services/LpVaultIndexer.js";
@@ -20,13 +23,25 @@ import { SupabaseLpVaultStore } from "./lpVault/store.js";
 import { CURRENT_NETWORK } from "./network.js";
 import { clientIp, trustedProxyDepth } from "./lib/clientIp.js";
 import { createWebhookRateLimiter, webhookRateLimitPerMin, WEBHOOK_RATE_LIMIT_WINDOW_MS } from "./lib/webhookRateLimiter.js";
+import { installSentryScrubber } from "./lib/sentryScrub.js";
+import { loopLiveness, DEFAULT_WS_SILENCE_MS } from "./lib/loopLiveness.js";
+import { deadlineConnection } from "./lib/rpcDeadline.js";
+import { envInt } from "./lib/envNumbers.js";
 
 // Initialize Sentry first
 initSentry("indexer");
+// Strip ?api-key= and the Discord webhook token from breadcrumbs/events before anything is sent.
+if (process.env.SENTRY_DSN && !installSentryScrubber()) {
+  // Only if shared ever resolves a different @sentry/node than ours: events would go out unscrubbed.
+  console.warn("[Sentry] scrubber not installed: no client on this @sentry/node instance");
+}
 // X-1: if the optional skipped-signature JSONL sink is configured it must be writable; fail loudly at boot, not at the first skip.
 assertSkippedSignatureSinkReady();
 
 const logger = createLogger("indexer");
+// Explicit policy (lib/unhandledRejection.ts): a stray rejected promise is logged and the
+// process stays up, with or without SENTRY_DSN. Before, Node exited 1 unless Sentry's listener was installed.
+installUnhandledRejectionPolicy(process, logger);
 const HEALTH_CHECK_TIMEOUT_MS = 5_000;
 /** #163: health probe cache window. Short so a real outage still surfaces fast. */
 const HEALTH_CACHE_TTL_MS = Number(process.env.HEALTH_CACHE_TTL_MS ?? 5000);
@@ -133,6 +148,21 @@ app.all("/webhook/trades", async (c, next) => {
   return next();
 });
 
+/**
+ * Hung-RPC liveness: the HTTP server now listens BEFORE the first discovery (which used to hold the port closed for
+ * as long as a hung RPC held discovery). Until start() has done everything it did before `serve()`, /health answers
+ * 503 "starting" (503 "down" if start() threw) and webhook deliveries get 503 + Retry-After, which Helius retries,
+ * exactly as it retried the refused connection before.
+ */
+let startupState: "starting" | "ready" | "failed" = "starting";
+app.use("/webhook/trades", async (c, next) => {
+  if (startupState !== "ready") {
+    c.header("Retry-After", "30");
+    return c.json({ error: "Indexer starting" }, 503);
+  }
+  return next();
+});
+
 // Mount the rate limiter on /webhook/trades
 app.use("/webhook/trades", rateLimiter);
 
@@ -168,10 +198,24 @@ const healthCheck = createHealthChecker({
       return false;
     }
   },
+  // Hung-RPC liveness: each polling loop reports progress (lib/loopLiveness.ts); one past its budget -> degraded.
+  probeLoops: () => {
+    const snap = loopLiveness.snapshot();
+    const stale = Object.entries(snap).filter(([, s]) => !s.ok);
+    if (stale.length > 0) {
+      logger.warn("Loop liveness: loop(s) made no progress within their budget", {
+        loops: Object.fromEntries(stale.map(([name, s]) => [name, { ageMs: s.ageMs, staleAfterMs: s.staleAfterMs }])),
+      });
+    }
+    return Object.fromEntries(Object.entries(snap).map(([name, s]) => [name, s.ok]));
+  },
   ttlMs: HEALTH_CACHE_TTL_MS,
 });
 
 app.get("/health", async (c) => {
+  if (startupState !== "ready") {
+    return c.json({ status: startupState === "failed" ? "down" : "starting", tradecpi: getTradecpiCounters() }, 503);
+  }
   const { status } = await healthCheck();
 
   // Return 503 for both "down" and "degraded" so Docker healthcheck and
@@ -194,33 +238,17 @@ if (port !== rawPort) {
   logger.warn("Invalid INDEXER_PORT, falling back to default", { raw: process.env.INDEXER_PORT, fallback: port });
 }
 
-// DB connection monitoring
-let dbConnectionLost = false;
-const dbMonitorInterval = setInterval(async () => {
-  try {
-    await getSupabase().from("markets").select("id", { count: "exact", head: true });
-    if (dbConnectionLost) {
-      try {
-        await sendInfoAlert("Indexer database connection restored");
-      } catch (alertErr) {
-        logger.error("Failed to send DB restored alert", { error: alertErr });
-      }
-      dbConnectionLost = false;
-    }
-  } catch (err) {
-    if (!dbConnectionLost) {
-      try {
-        await sendCriticalAlert("Indexer database connection lost", [
-          { name: "Error", value: (err instanceof Error ? err.message : String(err)).slice(0, 200), inline: false },
-        ]);
-      } catch (alertErr) {
-        logger.error("Failed to send DB connection lost alert", { error: alertErr });
-      }
-      dbConnectionLost = true;
-    }
-    logger.error("DB connection check failed", { error: err });
-  }
-}, 30_000); // Check every 30s
+// DB connection monitoring (D-1: lib/dbMonitor.ts). supabase-js reports a lost DB as a
+// resolved `{ error }`, not a throw, so the monitor checks `error` and times the probe out.
+const dbMonitor = createDbMonitor({
+  probe: () => getSupabase().from("markets").select("id", { count: "exact", head: true }),
+  timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
+  sendLostAlert: (message) =>
+    sendCriticalAlert("Indexer database connection lost", [{ name: "Error", value: message, inline: false }]),
+  sendRestoredAlert: () => sendInfoAlert("Indexer database connection restored"),
+  logError: (msg, meta) => logger.error(msg, meta),
+});
+const dbMonitorInterval = setInterval(() => void dbMonitor.tick(), 30_000); // Check every 30s
 
 async function start() {
   // Validate NODE_ENV at startup
@@ -273,6 +301,11 @@ async function start() {
     }
   }
 
+  // Listen now, not after discovery: /health answers ("starting") even when a hung RPC holds the first discovery.
+  httpServer = serve({ fetch: app.fetch, port }, (info) => {
+    logger.info("Indexer HTTP server listening (health reports starting until startup completes)", { port: info.port });
+  });
+
   // PERC-8235: Verify Supabase connectivity at startup â surface DB issues early
   // instead of letting every sync operation fail silently with "Market sync failed".
   try {
@@ -307,10 +340,10 @@ async function start() {
   }
   if (process.env.LP_VAULT_INDEXER_ENABLED !== "false") {
     lpVaultIndexer = new LpVaultIndexer({
-      chain: new RpcLpVaultChain(getConnection()),
+      chain: new RpcLpVaultChain(deadlineConnection(getConnection())),
       store: new SupabaseLpVaultStore(getSupabase()),
       network: CURRENT_NETWORK,
-      programIds: config.allProgramIds,
+      programIds: getProgramIds(),
       pollIntervalMs: Number(process.env.LP_VAULT_POLL_INTERVAL_MS ?? 30_000),
     });
     lpVaultIndexer.start();
@@ -327,9 +360,19 @@ async function start() {
       eventStream = new EventStreamService({
         ws: atlasWs,
         programId: config.programId,
-        connection: getConnection(),
+        connection: deadlineConnection(getConnection()),
         autoIndex: true,
         knownSlabs,
+        // Hung-socket liveness: a stream silent for ATLAS_WS_SILENCE_MS (default 5 min; 0 = off) or closed is replaced
+        // by a fresh socket and re-subscribed.
+        silenceMs: process.env.ATLAS_WS_SILENCE_MS?.trim() === "0" ? 0 : envInt(process.env.ATLAS_WS_SILENCE_MS, {
+          name: "ATLAS_WS_SILENCE_MS", fallback: DEFAULT_WS_SILENCE_MS, min: 1_000, max: 2 ** 31 - 1,
+          warn: (m, c) => logger.warn(m, c),
+        }),
+        reconnect: () => {
+          atlasWs = createAtlasWs();
+          return atlasWs;
+        },
       });
       await eventStream.start();
       logger.info("Atlas WS event-stream started", { slabCount: knownSlabs.length });
@@ -351,10 +394,9 @@ async function start() {
     logger.info("Atlas WS event-stream disabled (HELIUS_ATLAS_WS_URL not set)");
   }
   
-  httpServer = serve({ fetch: app.fetch, port }, (info) => {
-    logger.info("Indexer service started", { port: info.port });
-  });
-  
+  startupState = "ready";
+  logger.info("Indexer service started", { port });
+
   // Send startup alert
   await sendInfoAlert("Indexer service started", [
     { name: "Port", value: port.toString(), inline: true },
@@ -362,6 +404,8 @@ async function start() {
 }
 
 start().catch((err) => {
+  // Only a start() that never got ready is "down"; a failure after it (e.g. the startup alert) changes nothing.
+  if (startupState !== "ready") startupState = "failed";
   logger.error("Failed to start indexer â staying alive for healthcheck + retry", {
     error: err instanceof Error ? err.message : String(err),
   });
@@ -405,6 +449,7 @@ async function shutdown(signal: string): Promise<void> {
     logger.info("Stopping trade indexer");
     tradeIndexer.stop();
     lpVaultIndexer?.stop();
+    eventStream?.stop();
 
     logger.info("Stopping webhook manager");
     webhookManager.stop();

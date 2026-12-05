@@ -84,6 +84,19 @@ describe("readMarkEwmaE6", () => {
   });
 });
 
+describe("readMarkEwmaE6: short buffers", () => {
+  it.each([[LAYOUT_V21], [LAYOUT_V22]])("a header-valid buffer shorter than header+576 B is a typed TOO_SHORT, not a plain Error", (L) => {
+    const full = buildMarket(L, { markEwmaE6: 5n });
+    for (const n of [16, 20, 591]) {
+      let caught: unknown = null;
+      try { readMarkEwmaE6(full.slice(0, n), "t"); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(UnknownLayoutError);
+      expect((caught as UnknownLayoutError).code).toBe("TOO_SHORT");
+    }
+    expect(readMarkEwmaE6(full.slice(0, 592), "t")).toBe(5n);
+  });
+});
+
 describe("reportUnknownLayout", () => {
   it("handles UnknownLayoutError (counted, deduped per account+code+version), returns false for anything else", () => {
     const err = (() => { try { readMarketGroupFields(buildMarket(LAYOUT_V22, {}, 20), "t"); } catch (e) { return e; } return null; })();
@@ -92,6 +105,17 @@ describe("reportUnknownLayout", () => {
     expect(reportUnknownLayout(a, err, "t")).toBe(true);
     expect(getUnknownLayoutCount()).toBe(2); // every skip is counted; the log/Sentry is once per account
     expect(reportUnknownLayout(a, new Error("rpc 429"), "t")).toBe(false);
+    expect(getUnknownLayoutCount()).toBe(2);
+  });
+
+  it("a TOO_SHORT account has no VERSION: reported under the '?' version key and counted", () => {
+    resetUnknownLayoutState();
+    const err = (() => { try { readMarketGroupFields(new Uint8Array(4), "t"); } catch (e) { return e; } return null; })();
+    expect(err).toBeInstanceOf(UnknownLayoutError);
+    expect((err as UnknownLayoutError).version).toBeUndefined();
+    const a = pk().toBase58();
+    expect(reportUnknownLayout(a, err, "t")).toBe(true);
+    expect(reportUnknownLayout(a, err, "t")).toBe(true);
     expect(getUnknownLayoutCount()).toBe(2);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { signedAs } from "./helpers/signedTx.js";
 import { PublicKey } from '@solana/web3.js';
 
 /**
@@ -64,11 +65,20 @@ function fakeSupabase() {
       }
       const q: any = {};
       let sigs: string[] | null = null;
-      for (const m of ['select', 'neq', 'order']) q[m] = () => q;
-      q.eq = (col: string, val: unknown) => { if (col === 'tx_signature') { sigs = [String(val)]; h.storedReads.push(1); } return q; };
-      q.in = (col: string, vals: string[]) => { if (col === 'tx_signature') { sigs = vals; h.storedReads.push(vals.length); } return q; };
+      // A stored-legs read is paged on id: the first page asks for count=exact, later pages pass gt(id).
+      // storedReads counts reads (first pages), not pages.
+      let first = false;
+      let after: string | null = null;
+      for (const m of ['neq', 'order', 'limit']) q[m] = () => q;
+      q.select = (_c: string, o?: { count?: string }) => { first = o?.count === 'exact'; return q; };
+      q.gt = (_c: string, v: string) => { after = v; return q; };
+      q.eq = (col: string, val: unknown) => { if (col === 'tx_signature') { sigs = [String(val)]; if (first) h.storedReads.push(1); } return q; };
+      q.in = (col: string, vals: string[]) => { if (col === 'tx_signature') { sigs = vals; if (first) h.storedReads.push(vals.length); } return q; };
       // Awaiting the chain without .range() is a stored-legs read (per tx via eq, or batched via in).
-      q.then = (res: (v: unknown) => unknown) => res({ data: h.rows.filter((r) => sigs?.includes(String(r.tx_signature))), error: null });
+      q.then = (res: (v: unknown) => unknown) => {
+        const all = h.rows.map((r, i) => ({ ...r, id: String(i).padStart(8, '0') })).filter((r) => sigs?.includes(String(r.tx_signature)));
+        return res({ data: all.filter((r) => after === null || r.id > after), error: null, count: first ? all.length : null });
+      };
       q.range = async () => ({ data: h.rows, error: null });
       return q;
     },
@@ -78,10 +88,23 @@ function fakeSupabase() {
 // These tests are about leg numbering / dedup, not about how a TradeCpi's executed size is proven
 // (that is tests/matcher-fill-*.test.ts, against real transactions). Resolve every CPI leg to its
 // wire size at a fixed price here.
+// Not about lot scale: a cold lot_exp cache reads as lot 0 here (see tests/lotScale-coldCache-*.test.ts for the real behaviour).
+// Payloads here are hand-built and not modelled as RPC transactions: the chain "confirms" each one as sent (D1 lookup is tested in tests/lib/webhookChainTx.test.ts).
+vi.mock('../src/lib/webhookChainTx.js', async (orig) => (await import('./helpers/chainTxEcho.js')).chainTxEchoModule(orig as never));
+vi.mock('../src/parsers/lotScale.js', async (orig) => {
+  const actual = await orig<typeof import('../src/parsers/lotScale.js')>();
+  return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
+});
 vi.mock('../src/parsers/matcherFill.js', async (orig) => ({
   ...(await orig<typeof import('../src/parsers/matcherFill.js')>()),
   resolveCpiLeg: vi.fn(async (a: { wireSizeAbs: bigint }) => ({ kind: 'fill', sizeValue: a.wireSizeAbs, priceE6: 1_500_000n, exact: true })),
 }));
+
+// The parser decodes ix data with its own fast base58; route it back through the mocked shared decoder (h.data overrides).
+vi.mock('../src/parsers/fastBase58.js', async () => {
+  const shared = await import('@percolatorct/shared');
+  return { decodeBase58Fast: (s: string) => shared.decodeBase58(s) };
+});
 
 vi.mock('@percolatorct/shared', () => ({
   config: {
@@ -101,7 +124,7 @@ vi.mock('@percolatorct/shared', () => ({
   getConnection: vi.fn(() => ({
     getAccountInfo: vi.fn(async () => null),
     getSignaturesForAddress: vi.fn(async () => h.sigs),
-    getParsedTransactions: vi.fn(async (sigs: string[]) => sigs.map((x) => h.txs.get(x) ?? null)),
+    getParsedTransactions: vi.fn(async (sigs: string[]) => sigs.map((x) => signedAs(x, h.txs.get(x) ?? null))),
   })),
   getSupabase: vi.fn(() => fakeSupabase()),
   getNetwork: vi.fn(() => 'devnet'),
@@ -152,7 +175,8 @@ const parsedTxOf = (ixs: unknown[], blockTime: number | null = BLOCK_TIME) => ({
 });
 const parsedTx = () => parsedTxOf([ixOf(CRANK_DATA), ixOf(REBALANCE_DATA)]);
 
-const enhIx = (data: string, accts: string[] = accounts) => ({ programId: PROGRAM_ID, data, accounts: accts });
+// innerInstructions present (empty): a TradeCpi without the field is not written (resolveCpiLeg is mocked above).
+const enhIx = (data: string, accts: string[] = accounts) => ({ programId: PROGRAM_ID, data, accounts: accts, innerInstructions: [] });
 const enhancedTxOf = (ixs: unknown[], timestamp: number | null = BLOCK_TIME, signature: string = SIG, slot?: number) => ({
   signature, ...(slot === undefined ? {} : { slot }), ...(timestamp === null ? {} : { timestamp }), instructions: ixs, innerInstructions: [], accountData: [], logs: [],
 });
@@ -402,11 +426,19 @@ describe('a close-only (tag 44) close reaches the trades table', () => {
       h.rows = [longOpen('20')];
       tableBacked();
       h.txs.set(SIG, parsedTxOf([ixOf(closeData())]));
-      // A is in the window but the RPC returns null for it.
+      // A is in the window but the RPC returns null for it: the cursor is held for MAX_NULL_TX_HOLDS (5) polls with
+      // nothing written (A may still arrive); after that A is recorded and the close, now unresolvable, too.
       h.sigs = [{ signature: SIG, err: null }, { signature: SIG_A, err: null }];
-      await (new TradeIndexerPolling() as any).indexTradesForSlab(SLAB, 100);
+      const indexer = new TradeIndexerPolling() as any;
+      for (let poll = 0; poll < 5; poll++) await indexer.indexTradesForSlab(SLAB, 100);
       expect(written()).toHaveLength(0);
-      expect(h.skipped).toEqual([expect.objectContaining({ signature: SIG, error: expect.stringContaining('earlier transaction') })]);
+      expect(h.skipped).toHaveLength(0);
+      await indexer.indexTradesForSlab(SLAB, 100);
+      expect(written()).toHaveLength(0);
+      expect(h.skipped).toEqual([
+        expect.objectContaining({ signature: SIG_A, error: expect.stringContaining('returned null') }),
+        expect.objectContaining({ signature: SIG, error: expect.stringContaining('earlier transaction') }),
+      ]);
     });
 
     it.each([['delivered oldest-first', false], ['delivered newest-first (sorted by slot)', true]])('F1 webhook: %s, the close sees the earlier transaction of the same delivery', async (_n, reversed) => {

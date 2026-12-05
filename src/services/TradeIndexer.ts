@@ -1,8 +1,10 @@
+import { getProgramIds } from "../lib/programIds.js";
 import { breakerAlertPolls, createBreakerTracker, fetchParsedTxsTolerant, type TolerantFetchResult } from "../lib/tolerantTxFetch.js";
+import { parseMaxWriteHolds, parsePollIntervalMs, parseRpcMinIntervalMs, parseWriteOutageAlertMs, parseWriteOutageRealertMs } from "../lib/indexerEnv.js";
 import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
 import { Connection, PublicKey, type ParsedTransactionWithMeta } from "@solana/web3.js";
 import { IX_TAG, detectSlabLayout } from "@percolatorct/sdk";
-import { hasWrapperMagic, readMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
+import { hasWrapperMagic, readAssetMarkEwmaE6, reportUnknownLayout } from "../layout/resolve.js";
 import { config, getConnection, eventBus, decodeBase58, withRetry, createLogger, captureException } from "@percolatorct/shared";
 import { getMarketRowsCached, type MarketRowLite } from "../db/marketRows.js";
 import { unwrapEvictAndTradeIx } from "../parsers/evictTrade.js";
@@ -24,9 +26,12 @@ import { IN_CHUNK, fetchStoredLegs, fetchStoredLegsMany, fillAlreadyStored, cpiF
 import { cpiEvidenceFromParsed } from "../parsers/percolatorTxParser.js";
 import { resolveCpiLeg } from "../parsers/matcherFill.js";
 import { readAssetEffectivePriceE6 } from "../parsers/markPrice.js";
+import { cachedLotExp, perLotPrice, lotExpOfSlabData, noteLotExps, perTokenPrice, resolveLotExp } from "../parsers/lotScale.js";
 import { makeMatcherContextReader } from "../lib/matcherCtx.js";
 import { BoundedTtlMap } from "../lib/boundedTtlMap.js";
 import { RpcLimiter, paceConnection } from "../lib/rpcLimiter.js";
+import { deadlineConnection } from "../lib/rpcDeadline.js";
+import { loopLiveness, staleBudgetMs } from "../lib/loopLiveness.js";
 import { loadTradeCursors, saveTradeCursor } from "../db/tradeCursor.js";
 
 const logger = createLogger("indexer:trade-indexer");
@@ -44,8 +49,50 @@ interface PassState {
   pending?: Array<{ row: IndexerTradeRow; onNew: () => void }>;
   /** Rows a flush actually wrote (duplicates excluded). */
   newCount?: number;
+  /** A fill / liquidation row could not be written (insert threw): the cursor must not pass this window. */
+  writeFailed?: boolean;
+  /** Full signatures whose write (or processing) failed in this pass. */
+  failedSigs?: Set<string>;
+  /** Writes that completed without throwing (a duplicate counts): proves the database answered in this pass. */
+  writesOk?: number;
+  /** Stored-leg reads that completed (also proves the database answered when a retry pass skips already-stored fills). */
+  readsOk?: number;
+}
+/** Mark one signature as failed in this pass: the cursor must not pass it. */
+function markFailed(pass: PassState, sig: string | null | undefined, opts: { keepComplete?: boolean } = {}): void {
+  if (!opts.keepComplete) pass.incomplete = true;
+  pass.writeFailed = true;
+  (pass.failedSigs ??= new Set()).add(sig ?? "?");
 }
 const FLUSH_AT = 200;
+/** Polls a signature may hold the cursor for an unreadable market account before it is recorded for re-index. */
+const MAX_LOT_READ_HOLDS = 5;
+/**
+ * Polls a confirmed signature may hold the cursor while getParsedTransactions answers null for it (the node that
+ * answered has not got it yet, e.g. a lagging node behind a load balancer) before it is recorded for re-index.
+ * Same rule as LpVaultIndexer.syncRegistry (`getTransaction returned null` throws, cursor held), but bounded, so a
+ * signature that never resolves cannot stall the slab forever.
+ */
+const MAX_NULL_TX_HOLDS = 5;
+/**
+ * Polls a slab's cursor may be held because its window ended on an empty `before` page after a short page and no two
+ * reads of it agreed yet (EMPTY-PAGE-1). A truthful window is confirmed by the next poll (one poll of delay); only a
+ * node that answers differently on every read reaches this bound, and then the cursor commits with an alert.
+ */
+const MAX_EMPTY_PAGE_HOLDS = 5;
+interface WindowCheck { until: string; newest: string; seen: Set<string>; holds: number }
+
+/**
+ * A failed DB write holds the slab's cursor so the same signatures are retried every poll. It never gives up on
+ * a database that is down (no write of the pass succeeded): it keeps holding and raises an outage alert once the
+ * outage has lasted WRITE_OUTAGE_ALERT_MS (repeated every WRITE_OUTAGE_REALERT_MS). Only a signature that fails
+ * on its own while other writes of the same pass succeed (the database is up: a poison row) is counted, and
+ * after MAX_WRITE_HOLDS such polls that one signature is skipped with an alert naming it (manual backfill).
+ */
+export const MAX_WRITE_HOLDS = parseMaxWriteHolds(process.env.INDEXER_MAX_WRITE_HOLDS, (m, c) => logger.warn(m, c));
+const WRITE_OUTAGE_ALERT_MS = parseWriteOutageAlertMs(process.env.INDEXER_WRITE_OUTAGE_ALERT_MS, (m, c) => logger.warn(m, c));
+const WRITE_OUTAGE_REALERT_MS = parseWriteOutageRealertMs(process.env.INDEXER_WRITE_OUTAGE_REALERT_MS, (m, c) => logger.warn(m, c));
+interface WriteHold { since: number; lastAlertAt: number; sigFails: Map<string, number> }
 
 /** The matcher-context read failed in transport; this signature is retried once before falling back. */
 
@@ -74,11 +121,17 @@ const TRADE_TAGS = new Set<number>([
 
 /**
  * getSignaturesForAddress for (until, newest], newest-first. Without `until` it is one call of `limit` (the first
- * pass is a bounded look-back, not a window). With `until`, a full page means older signatures may remain, so
- * it pages on with `before` = the page's oldest signature until a short page (the cursor was reached) or
- * MAX_SIGNATURE_PAGES. Each page has its own retries; a page that still fails throws, and the caller then returns
- * with the cursor untouched, so the next poll re-reads the same window. Only the page bound (and a full page of
- * repeats from a misbehaving RPC) cut the window short; both are logged.
+ * pass is a bounded look-back, not a window). With `until`, it pages on with `before` = the page's oldest signature
+ * until a page brings nothing new (empty: the cursor was reached) or MAX_SIGNATURE_PAGES. A SHORT page does not end
+ * the walk: a node behind a load balancer can cut a page short while older signatures above the cursor remain, and
+ * stopping there committed the cursor past them for good (RPC fault replay, "shortpage": 40 of 247 fills lost). So
+ * each short page costs one extra `before` call, which answers empty when the cursor really was reached.
+ * That empty answer cannot be told from a node that falsely answers a `before` page empty while older signatures
+ * remain (EMPTY-PAGE-1), so a walk that had a short page and ended on an empty `before` page is returned as
+ * `unconfirmed`: the caller processes it but commits the cursor only once a second read agrees (see confirmWindow).
+ * Each page has its own retries; a page that still fails throws, and the caller then returns with the cursor
+ * untouched, so the next poll re-reads the same window. Only the page bound (and a full page of repeats from a
+ * misbehaving RPC) cut the window short; both are logged.
  */
 async function fetchSignatureWindow(
   connection: Connection,
@@ -86,17 +139,18 @@ async function fetchSignatureWindow(
   limit: number,
   until: string | undefined,
   slabAddress: string,
-): Promise<Awaited<ReturnType<Connection["getSignaturesForAddress"]>>> {
+): Promise<{ sigs: Awaited<ReturnType<Connection["getSignaturesForAddress"]>>; unconfirmed: boolean }> {
   const page = (before?: string) => withRetry(
     () => connection.getSignaturesForAddress(slabPk, { limit, ...(before ? { before } : {}), ...(until ? { until } : {}) }),
     { maxRetries: 3, baseDelayMs: 1000, label: `getSignaturesForAddress(${slabAddress.slice(0, 8)})` },
   );
   const out = await page();
-  if (!until) return out;
+  if (!until) return { sigs: out, unconfirmed: false };
+  let short = out.length < limit;
   const seen = new Set(out.map((s) => s.signature));
-  let raw = out; // last page as returned (a full one means there may be more); `fresh` drops any repeat
+  let raw = out; // last page as returned; `fresh` drops any repeat
   let fresh = out;
-  for (let pages = 1; raw.length >= limit && fresh.length > 0; pages++) {
+  for (let pages = 1; fresh.length > 0; pages++) {
     if (pages >= MAX_SIGNATURE_PAGES) {
       // Past the bound the window is processed as far as it was read and the cursor still moves to the newest,
       // which skips the older remainder (the pre-pagination behaviour, at MAX_SIGNATURE_PAGES times the volume).
@@ -105,6 +159,8 @@ async function fetchSignatureWindow(
       break;
     }
     raw = await page(raw[raw.length - 1].signature);
+    if (raw.length === 0) return { sigs: out, unconfirmed: short };
+    if (raw.length < limit) short = true;
     fresh = raw.filter((s) => !seen.has(s.signature));
     for (const s of fresh) seen.add(s.signature);
     out.push(...fresh);
@@ -112,7 +168,7 @@ async function fetchSignatureWindow(
       logger.error("getSignaturesForAddress returned a full page of signatures already seen; window walk stopped", { slab: slabAddress, signatures: out.length });
     }
   }
-  return out;
+  return { sigs: out, unconfirmed: false };
 }
 
 function readPositiveIntEnv(name: string, fallback: number, max?: number): number {
@@ -134,8 +190,11 @@ const MAX_SIGNATURES = readPositiveIntEnv("TRADE_MAX_SIGNATURES", 50, 100);
  */
 const MAX_SIGNATURE_PAGES = readPositiveIntEnv("TRADE_MAX_SIGNATURE_PAGES", 20, 1_000);
 
+/** Liveness name of the poll loop (lib/loopLiveness.ts). */
+export const TRADE_POLL_LOOP = "tradePoll";
+
 /** Poll interval for trade indexing (5 minutes — backup/backfill only, primary is webhook) */
-const POLL_INTERVAL_MS = readPositiveIntEnv("TRADE_POLL_INTERVAL_MS", 5 * 60_000);
+const POLL_INTERVAL_MS = parsePollIntervalMs(process.env.TRADE_POLL_INTERVAL_MS, (m, c) => logger.warn(m, c));
 
 /** Initial backfill: fetch more signatures on first run */
 const BACKFILL_SIGNATURES = readPositiveIntEnv("TRADE_BACKFILL_SIGNATURES", 100, 100);
@@ -157,10 +216,7 @@ const STARTUP_BACKFILL_ENABLED = process.env.INDEXER_STARTUP_BACKFILL_ENABLED !=
  * poll. Replaces the fixed 1 s / 0.5 s sleep per market. 125 ms = 8 calls/s, under the 10 req/s of a free Helius plan.
  * 0 disables pacing.
  */
-const RPC_MIN_INTERVAL_MS = (() => {
-  const n = Number(process.env.TRADE_RPC_MIN_INTERVAL_MS);
-  return !!process.env.TRADE_RPC_MIN_INTERVAL_MS && Number.isFinite(n) && n >= 0 ? n : 125;
-})();
+const RPC_MIN_INTERVAL_MS = parseRpcMinIntervalMs(process.env.TRADE_RPC_MIN_INTERVAL_MS, (m, c) => logger.warn(m, c));
 const TX_CACHE_MAX = readPositiveIntEnv("INDEXER_TX_CACHE_MAX", 1_000, 10_000);
 const TX_CACHE_TTL_MS = 10 * 60_000;
 const TX_CACHE_ENABLED = process.env.INDEXER_TX_CACHE_DISABLED !== "true";
@@ -188,12 +244,64 @@ export class TradeIndexerPolling {
   /** Move the cursor past a window that is fully committed: memory first, then the durable row (best effort). */
   private async commitCursor(slabAddress: string, signature: string): Promise<void> {
     this.lastSignature.set(slabAddress, signature);
+    this.holdAnchor.delete(slabAddress);
+    this.windowChecks.delete(slabAddress);
     await saveTradeCursor(slabAddress, signature);
+  }
+  /** Per-slab hold state of a failed write (see MAX_WRITE_HOLDS). Per instance. */
+  private writeHolds = new Map<string, WriteHold>();
+  /** Per-slab full signatures whose write failed and are still held; re-added to the next window if it no longer reaches them. */
+  private heldSigs = new Map<string, Set<string>>();
+  /**
+   * Per slab: polls each signature has held that slab's cursor because its transaction read as null (MAX_NULL_TX_HOLDS).
+   * Per slab, not per signature: one crank tx is in several slabs' windows, and each slab's hold counts on its own.
+   * A slab's entry goes when its cursor commits (every held signature is then behind it).
+   */
+  private nullTxHolds = new Map<string, Map<string, number>>();
+  /**
+   * Per-slab `until` boundary for a slab with no cursor yet whose window was held: the oldest signature of the first
+   * held window. Later retries page (anchor, newest], so signatures that arrive during a hold are not cut off by the
+   * newest-limit first-poll window. Cleared when the cursor commits.
+   */
+  private holdAnchor = new Map<string, string>();
+  /** Per slab: the last read of an unconfirmed window (see MAX_EMPTY_PAGE_HOLDS). Cleared when the cursor commits. */
+  private windowChecks = new Map<string, WindowCheck>();
+  /**
+   * EMPTY-PAGE-1: a window that ended on an empty `before` page after a short page may have been cut by a node that
+   * answered that page falsely empty, and committing to its newest would pass the unread rest for good. Returns true
+   * when this read agrees with the previous read of the same window (same cursor, same signatures from the previous
+   * newest down, nothing missing), or after MAX_EMPTY_PAGE_HOLDS disagreeing reads; otherwise records this read and
+   * returns false (hold the cursor; the next poll re-reads the window, and per-leg dedup makes the re-pass idempotent).
+   */
+  private confirmWindow(slabAddress: string, until: string, sigs: { signature: string }[]): boolean {
+    const prev = this.windowChecks.get(slabAddress);
+    let holds = 1;
+    if (prev && prev.until === until) {
+      const idx = sigs.findIndex((s) => s.signature === prev.newest);
+      const below = idx >= 0 ? sigs.slice(idx) : [];
+      if (idx >= 0 && below.length === prev.seen.size && below.every((s) => prev.seen.has(s.signature))) {
+        // Kept (as this read) until commitCursor clears it: a pass that then holds for another reason stays confirmed.
+        this.windowChecks.set(slabAddress, { until, newest: sigs[0].signature, seen: new Set(sigs.map((s) => s.signature)), holds: prev.holds });
+        return true;
+      }
+      holds = prev.holds + 1;
+    }
+    if (holds > MAX_EMPTY_PAGE_HOLDS) {
+      logger.error("ALERT: signature window read differently on every poll (short pages ending on an empty before-page); committing the cursor, older signatures may be missed", { slabAddress, holds: prev?.holds, signatures: sigs.length });
+      captureException(new Error(`trade poll window never read the same twice in ${MAX_EMPTY_PAGE_HOLDS} polls; cursor committed (slab ${slabAddress})`), { tags: { context: "trade-indexer-window-unconfirmed" }, extra: { slabAddress } });
+      this.windowChecks.delete(slabAddress);
+      return true;
+    }
+    this.windowChecks.set(slabAddress, { until, newest: sigs[0].signature, seen: new Set(sigs.map((s) => s.signature)), holds });
+    if (holds > 1) logger.warn("signature window read differently from the previous poll; holding the cursor", { slabAddress: slabAddress.slice(0, 8), holds });
+    return false;
   }
   private _running = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   /** signature -> 1: its matcher-context read already failed once (see CtxReadRetry). Bounded. */
   private ctxReadAttempts = new BoundedTtlMap<string, number>(10_000, 6 * 60 * 60 * 1000);
+  /** signature -> polls held because the market account (lot_exp) was unreadable. Bounded by MAX_LOT_READ_HOLDS. */
+  private lotReadAttempts = new BoundedTtlMap<string, number>(10_000, 6 * 60 * 60 * 1000);
   /** signature -> parsed transaction, shared by every slab whose window contains it (see TX_CACHE_MAX). */
   private txCache = new BoundedTtlMap<string, ParsedTransactionWithMeta>(TX_CACHE_MAX, TX_CACHE_TTL_MS);
   private rpcLimiter = new RpcLimiter({
@@ -219,6 +327,8 @@ export class TradeIndexerPolling {
 
     // Start periodic polling
     this.pollTimer = setInterval(() => this.pollAllMarkets(), POLL_INTERVAL_MS);
+    // Hung-RPC liveness: /health goes degraded if neither a market nor a pass finishes within the budget.
+    loopLiveness.register(TRADE_POLL_LOOP, staleBudgetMs(POLL_INTERVAL_MS));
 
     logger.info("TradeIndexerPolling started (backup mode)", {
       intervalMs: POLL_INTERVAL_MS,
@@ -234,6 +344,7 @@ export class TradeIndexerPolling {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    loopLiveness.unregister(TRADE_POLL_LOOP);
     logger.info("TradeIndexer stopped");
   }
 
@@ -279,7 +390,7 @@ export class TradeIndexerPolling {
       for (const market of markets) {
         if (!this._running) break;
         try {
-          await this.indexTradesForSlab(market.slab_address, BACKFILL_SIGNATURES);
+          if (await this.indexTradesForSlab(market.slab_address, BACKFILL_SIGNATURES)) loopLiveness.beat(TRADE_POLL_LOOP);
         } catch (err) {
           logger.error("Backfill error", {
             slabAddress: market.slab_address.slice(0, 8),
@@ -324,6 +435,9 @@ export class TradeIndexerPolling {
     try {
       await this.pollAllMarketsOnce();
     } finally {
+      // No beat here: a pass that ended is not progress. A pass in which every market failed (RPC timing out at its
+      // deadline, every read rejected) used to beat on the way out, so /health stayed ok forever while nothing was
+      // indexed. Progress is beaten in pollAllMarketsOnce: per finished market, or a pass with nothing to poll.
       this.pollInFlight = false;
     }
   }
@@ -338,10 +452,12 @@ export class TradeIndexerPolling {
 
     try {
       const markets = await this.pollTargets();
+      // Nothing to poll (no markets yet, or all excluded) is a healthy pass, not a stall.
+      if (markets.length === 0) loopLiveness.beat(TRADE_POLL_LOOP);
       for (const market of markets) {
         if (!this._running) break;
         try {
-          await this.indexTradesForSlab(market.slab_address, MAX_SIGNATURES);
+          if (await this.indexTradesForSlab(market.slab_address, MAX_SIGNATURES)) loopLiveness.beat(TRADE_POLL_LOOP);
         } catch (err) {
           logger.error("Poll error", { 
             slabAddress: market.slab_address.slice(0, 8),
@@ -359,33 +475,40 @@ export class TradeIndexerPolling {
 
   /**
    * Debounce processing — cranks happen in batches, wait a bit
-   * to collect all slabs before processing
+   * to collect all slabs before processing.
+   *
+   * Returns false when the RPC reads failed (the signature window, or a transaction batch), true otherwise. Only a
+   * true counts as loop progress for /health: a pass whose reads all fail indexes nothing.
    */
-  private async indexTradesForSlab(slabAddress: string, maxSigs = MAX_SIGNATURES): Promise<void> {
-    const rawConnection = getConnection();
+  private async indexTradesForSlab(slabAddress: string, maxSigs = MAX_SIGNATURES): Promise<boolean> {
+    // Per-call deadline (rpcDeadline.ts): a held call rejects instead of parking the pass behind pollInFlight.
+    const rawConnection = deadlineConnection(getConnection());
     const connection = paceConnection(rawConnection, this.rpcLimiter);
     // The cache prefetch is best effort and makes ONE attempt (see prefetchMisses): paced, but no 429 retry.
     const prefetchConnection = paceConnection(rawConnection, this.rpcLimiter, 0);
     const slabPk = new PublicKey(slabAddress);
-    const programIds = new Set(config.allProgramIds);
+    const programIds = new Set(getProgramIds());
 
     // Fetch the signatures newer than this slab's cursor (newest-first). Without a cursor (first pass) this
     // is the newest maxSigs; with one, the window is paged until the cursor is reached.
     await this.loadDurableCursors();
-    const lastSig = this.lastSignature.get(slabAddress);
+    const lastSig = this.lastSignature.get(slabAddress) ?? this.holdAnchor.get(slabAddress);
 
     let signatures: Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
+    let unconfirmed: boolean;
     try {
-      signatures = await fetchSignatureWindow(connection, slabPk, maxSigs, lastSig, slabAddress);
+      ({ sigs: signatures, unconfirmed } = await fetchSignatureWindow(connection, slabPk, maxSigs, lastSig, slabAddress));
     } catch (err) {
       logger.warn("Failed to get signatures after retries", {
         slabAddress: slabAddress.slice(0, 8),
         error: err instanceof Error ? err.message : err,
       });
-      return;
+      return false;
     }
 
-    if (signatures.length === 0) return;
+    if (signatures.length === 0) return true;
+    // Whether the cursor may move to this window's newest as far as the window read goes (EMPTY-PAGE-1).
+    const windowOk = !unconfirmed || lastSig === undefined || this.confirmWindow(slabAddress, lastSig, signatures);
 
     // #147: Do NOT advance the cursor here. We commit lastSignature only after
     // the entire batch is fetched and processed successfully. Advancing it before
@@ -400,10 +523,17 @@ export class TradeIndexerPolling {
     // signature only after the whole window succeeded, and per-leg dedup makes a re-pass idempotent,
     // so the order does not change what is retried.
     const validSigs = signatures.filter(s => !s.err).map(s => s.signature).reverse();
+    // Without a cursor the window is the newest `limit` signatures, so a held failed signature may have fallen out
+    // of it: retry it first (oldest).
+    const held = this.heldSigs.get(slabAddress);
+    if (held) {
+      const have = new Set(validSigs);
+      validSigs.unshift(...[...held].filter((s) => s !== "?" && !have.has(s)));
+    }
     if (validSigs.length === 0) {
-      // No valid txs in this window but signatures were fetched — safe to advance.
-      await this.commitCursor(slabAddress, signatures[0].signature);
-      return;
+      // No valid txs in this window but signatures were fetched — safe to advance (once the window read is confirmed).
+      if (windowOk) await this.commitCursor(slabAddress, signatures[0].signature);
+      return true;
     }
 
     let indexed = 0;
@@ -457,15 +587,39 @@ export class TradeIndexerPolling {
         if (!pass.stored || needStored.some((s) => !pass.stored!.has(s))) {
           const ahead = validSigs.slice(i, i + IN_CHUNK).filter((s) => !pass.stored?.has(s));
           const got = await fetchStoredLegsMany(ahead);
-          if (got) pass.stored = new Map([...(pass.stored ?? []), ...got]);
+          if (got) { pass.stored = new Map([...(pass.stored ?? []), ...got]); pass.readsOk = (pass.readsOk ?? 0) + 1; }
           else pass.stored = null;
         }
       }
 
+      const skippedNow = new Set(fetched.skipped.map((sk) => sk.signature));
       for (let j = 0; j < txs.length; j++) {
         const tx = txs[j];
-        if (!tx) { pass.incomplete = true; continue; }
         const sig = batch[j];
+        if (!tx) {
+          pass.incomplete = true;
+          if (skippedNow.has(sig)) continue; // unreadable (poison), already recorded above
+          // Listed as confirmed (err null) but read as null: the answering node does not have it yet. Moving the cursor
+          // past it lost it for good (RPC fault replay, "nulltx": 74 of 247 fills), so hold the cursor and stop here
+          // (oldest-first: nothing after it may be processed ahead of it), up to MAX_NULL_TX_HOLDS polls.
+          const slabHolds = this.nullTxHolds.get(slabAddress) ?? new Map<string, number>();
+          const holds = (slabHolds.get(sig) ?? 0) + 1;
+          if (holds <= MAX_NULL_TX_HOLDS) {
+            slabHolds.set(sig, holds);
+            this.nullTxHolds.set(slabAddress, slabHolds);
+            holdCursor = true;
+            logger.warn("getParsedTransactions returned null for a confirmed signature; holding the cursor, retried next poll", { signature: sig.slice(0, 12), slabAddress: slabAddress.slice(0, 8), holds });
+            break windowLoop;
+          }
+          if (holds === MAX_NULL_TX_HOLDS + 1) { // recorded once, then passed (not re-held) until it reads non-null or the slab commits
+            slabHolds.set(sig, holds);
+            logger.error("ALERT: confirmed signature still reads as null after MAX_NULL_TX_HOLDS polls; SKIPPING it, needs manual backfill", { signature: sig, slabAddress });
+            await recordSkippedSignatures([{ signature: sig, source: "trade-indexer" as const, slab: slabAddress, error: `getParsedTransactions returned null ${MAX_NULL_TX_HOLDS}+ polls` }]);
+            captureException(new Error(`confirmed signature ${sig} read as null ${MAX_NULL_TX_HOLDS}+ polls; skipped (slab ${slabAddress})`), { tags: { context: "trade-indexer-null-tx" }, extra: { slabAddress, signature: sig } });
+          }
+          continue;
+        }
+        this.nullTxHolds.get(slabAddress)?.delete(sig); // the count is of consecutive null polls
 
         try {
           await this.processTransaction(tx, sig, slabAddress, programIds, pass); // rows written are counted in pass.newCount
@@ -481,8 +635,8 @@ export class TradeIndexerPolling {
             logger.warn("matcher context read failed; holding the cursor, this signature is retried once on the next poll", { signature: sig.slice(0, 12), slabAddress: slabAddress.slice(0, 8) });
             break windowLoop;
           }
-          pass.incomplete = true;
-          // Non-fatal: skip this tx, continue with others
+          // A throw in processTransaction (a failed direct write, or anything else) must not let the cursor pass this signature.
+          markFailed(pass, sig);
           logger.warn("Failed to process transaction", {
             signature: sig.slice(0, 12),
             error: err instanceof Error ? err.message : err,
@@ -497,13 +651,84 @@ export class TradeIndexerPolling {
 
     // #147: Only commit the cursor after the full batch is fetched and processed.
     // If any batch fetch failed we leave the cursor in place so the next poll retries.
-    if (!batchFailed && !holdCursor) {
+    if (pass.writeFailed && !batchFailed && !holdCursor) {
+      holdCursor = await this.holdAfterWriteFailure(slabAddress, pass);
+    } else if (!pass.writeFailed && !batchFailed && !holdCursor) {
+      this.writeHolds.delete(slabAddress);
+      this.heldSigs.delete(slabAddress);
+    }
+    if (!batchFailed && !holdCursor && windowOk) {
       await this.commitCursor(slabAddress, signatures[0].signature);
+      this.nullTxHolds.delete(slabAddress);
+    } else if (!batchFailed && !holdCursor) {
+      // Only the window read is unconfirmed: the pass itself succeeded, so no other hold state is touched.
+      logger.debug("window ended on an empty before-page after a short page; cursor held until a second read agrees", { slabAddress: slabAddress.slice(0, 8) });
+    } else {
+      // Held without a saved cursor: pin the window's oldest signature so the retry pages from it (not just the newest page).
+      if (!this.lastSignature.has(slabAddress) && !this.holdAnchor.has(slabAddress)) {
+        // `until` is exclusive: the anchor itself would drop out of later windows, so it is held (re-added) explicitly.
+        const oldest = signatures[signatures.length - 1];
+        this.holdAnchor.set(slabAddress, oldest.signature);
+        if (!oldest.err) this.heldSigs.set(slabAddress, new Set([...(this.heldSigs.get(slabAddress) ?? []), oldest.signature]));
+      }
+      // A pass that failed writes AND ended on a read hold: keep those signatures for the retry too.
+      if (pass.writeFailed && (batchFailed || holdCursor) && pass.failedSigs) {
+        this.heldSigs.set(slabAddress, new Set([...(this.heldSigs.get(slabAddress) ?? []), ...pass.failedSigs]));
+      }
     }
 
     if (indexed > 0) {
       logger.info("Trades indexed", { count: indexed, slabAddress: slabAddress.slice(0, 8) });
     }
+    return !batchFailed;
+  }
+
+  /**
+   * Decide after a pass with failed writes. Returns true to hold the cursor (retry the same signatures next poll).
+   * Database down (no write or read of the pass completed): hold, never skip, alert after a while. Database up: count each
+   * failing signature, and skip only those that failed more than MAX_WRITE_HOLDS polls, with an alert naming them.
+   */
+  private async holdAfterWriteFailure(slabAddress: string, pass: PassState): Promise<boolean> {
+    const now = Date.now();
+    const failed = [...(pass.failedSigs ?? [])];
+    const hold = this.writeHolds.get(slabAddress) ?? { since: now, lastAlertAt: 0, sigFails: new Map<string, number>() };
+    // Writes work only when one succeeded in THIS pass. Reads answering is not proof (a write-only outage, e.g. a full
+    // disk, fails every write while reads work), and neither is a write from an earlier pass. So a poison row on a quiet
+    // slab (a retry pass that writes nothing) stays held, with the outage alert, until a new fill's write succeeds:
+    // that can stall but never loses a row.
+    const dbUp = (pass.writesOk ?? 0) > 0;
+    const sigFails = new Map<string, number>();
+    for (const sig of failed) sigFails.set(sig, (hold.sigFails.get(sig) ?? 0) + (dbUp ? 1 : 0));
+    hold.sigFails = sigFails;
+    if (dbUp) hold.since = now; // an outage is measured from its own start, not from earlier poison polls
+    this.writeHolds.set(slabAddress, hold);
+    const poison = dbUp ? failed.filter((sig) => (sigFails.get(sig) ?? 0) > MAX_WRITE_HOLDS) : [];
+    const retry = failed.filter((sig) => !poison.includes(sig));
+    const slab = slabAddress.slice(0, 8);
+    if (retry.length === 0) {
+      this.writeHolds.delete(slabAddress);
+      this.heldSigs.delete(slabAddress);
+      const names = poison.slice(0, 20);
+      logger.error("ALERT: signature kept failing to write while other writes succeed (poison row); SKIPPING it, needs manual backfill", { slabAddress: slab, failedSigs: names });
+      await recordSkippedSignatures(poison.map((sig) => ({ signature: sig, source: "trade-indexer" as const, slab: slabAddress, error: `fill write failed ${MAX_WRITE_HOLDS}+ polls (poison row)` })));
+      captureException(new Error(`indexer write failed ${MAX_WRITE_HOLDS}+ polls for signature(s) ${names.join(",")}; skipped (slab ${slabAddress})`), { tags: { context: "indexer-fill-write-poison" }, extra: { slabAddress, failedSigs: names } });
+      return false;
+    }
+    this.heldSigs.set(slabAddress, new Set(failed)); // poison sigs stay held too until all are over the cap, so none is dropped unnamed
+    logger.warn("fill write failed; holding the cursor so the same signatures are retried next poll", { slabAddress: slab, failedSigs: retry.slice(0, 20).map((x) => x.slice(0, 12)), dbUp });
+    // A negative age (wall clock stepped back) counts as elapsed, so the alert is never silenced by a step.
+    const outageAge = now - hold.since;
+    const sinceAlert = now - hold.lastAlertAt;
+    // Step back before any alert: restart the outage clock (alert at most ALERT_MS late). Step back after one: it is already a known long outage, so it is due.
+    const stepped = outageAge < 0;
+    if (stepped && hold.lastAlertAt === 0) hold.since = now;
+    if (!dbUp && (stepped ? hold.lastAlertAt > 0 : outageAge >= WRITE_OUTAGE_ALERT_MS) && (sinceAlert < 0 || sinceAlert >= WRITE_OUTAGE_REALERT_MS)) {
+      hold.lastAlertAt = now;
+      if (stepped) hold.since = now;
+      logger.error("ALERT: fill writes keep failing and nothing is being written (database down, or one bad row on a quiet slab?); cursor held, nothing skipped", { slabAddress: slab, sinceMs: now - hold.since, failedSigs: retry.slice(0, 20).map((x) => x.slice(0, 12)) });
+      captureException(new Error(`indexer fill writes failing for ${Math.round((now - hold.since) / 1000)}s; cursor held (slab ${slabAddress})`), { tags: { context: "indexer-fill-write-outage" }, extra: { slabAddress, sinceMs: now - hold.since } });
+    }
+    return true;
   }
 
   /**
@@ -570,6 +795,7 @@ export class TradeIndexerPolling {
     let written: Set<string> | null = null;
     try {
       written = new Set((await insertTradeRows(queued.map((q) => q.row))).map(tradeKey));
+      pass.writesOk = (pass.writesOk ?? 0) + queued.length;
     } catch (err) {
       logger.warn("batched trade insert failed; writing the rows one by one", { count: queued.length, err: String(err) });
     }
@@ -579,8 +805,9 @@ export class TradeIndexerPolling {
       else {
         try {
           isNew = await insertTradeRow(q.row);
+          pass.writesOk = (pass.writesOk ?? 0) + 1;
         } catch (err) {
-          pass.incomplete = true;
+          markFailed(pass, q.row.tx_signature);
           logger.warn("Failed to process transaction", { signature: q.row.tx_signature?.slice(0, 12), error: err instanceof Error ? err.message : err });
           continue;
         }
@@ -607,7 +834,7 @@ export class TradeIndexerPolling {
     // v2.2 wrapper LOG events of this slab (fills / reductions / moves; strict frame attribution; VERSION-keyed). Best effort and
     // isolated: it never throws and never touches the trade path below.
     try {
-      await recordV22LogEvents({
+      const v22 = await recordV22LogEvents({
         signature,
         err: tx.meta.err,
         logMessages: tx.meta.logMessages,
@@ -617,6 +844,14 @@ export class TradeIndexerPolling {
         blockTimeSec: tx.blockTime ?? null,
         isKnownMarket: (slab) => slab === slabAddress,
       });
+      // A failed v22_events write must hold the cursor like a failed trade write, else the events are lost for good. It is
+      // bounded by the poison-row logic (holdAfterWriteFailure): after MAX_WRITE_HOLDS polls with other writes succeeding the
+      // signature is skipped into skipped_signatures with an alert; with no writes succeeding it is held with an outage alert.
+      if (v22.status === "write_failed") {
+        // keepComplete: the trade path of this tx is unaffected, so later tag 44 closes stay resolvable.
+        markFailed(pass, signature, { keepComplete: true });
+        logger.warn("v22 log event write failed; holding the cursor so the signature is retried", { signature: signature.slice(0, 12) });
+      }
     } catch (err) {
       logger.warn("v22 log events skipped for a transaction (trades unaffected)", { signature: signature.slice(0, 12), err: String(err) });
     }
@@ -641,7 +876,9 @@ export class TradeIndexerPolling {
           leg_index: 1000 + i,
           is_liquidation: true,
         });
+        pass.writesOk = (pass.writesOk ?? 0) + 1;
       } catch (err) {
+        markFailed(pass, signature);
         logger.warn("liquidation insert failed", { signature: signature.slice(0, 12), err: String(err) });
       }
     }
@@ -664,14 +901,25 @@ export class TradeIndexerPolling {
     // Batched rows are prefetched only for txs where mayReadStoredLegs() is true; a getStored() call added outside the
     // top-level trade / tag 44 path must widen that predicate too (otherwise it silently falls back to one query per tx).
     const getStored = async (): Promise<StoredLeg[] | null> => {
-      if (stored === undefined) stored = pass.stored?.get(signature) ?? (await fetchStoredLegs(signature));
+      if (stored === undefined) {
+        stored = pass.stored?.get(signature) ?? (await fetchStoredLegs(signature));
+        if (stored) pass.readsOk = (pass.readsOk ?? 0) + 1;
+      }
       return stored;
     };
     // Write a fill now (no pass queue) or queue it for the window's batched upsert; `onNew` runs only for a row
     // that was really written (not a duplicate leg).
     const writeFill = async (row: IndexerTradeRow, onNew: () => void): Promise<void> => {
       if (!pass.pending) {
-        if (await insertTradeRow(row)) onNew();
+        let isNew: boolean;
+        try {
+          isNew = await insertTradeRow(row);
+          pass.writesOk = (pass.writesOk ?? 0) + 1;
+        } catch (err) {
+          markFailed(pass, signature); // hold the cursor; the throw still aborts this tx (the caller logs it and holds too)
+          throw err;
+        }
+        if (isNew) onNew();
         return;
       }
       pass.pending.push({ row, onNew });
@@ -727,7 +975,7 @@ export class TradeIndexerPolling {
       if (price === undefined) {
         price = this.extractPriceFromLogs(tx);
         if (price === 0) {
-          price = await this.readMarkPriceFromSlab(getConnection(), slabAddress, assetIndex);
+          price = await this.readMarkPriceFromSlab(deadlineConnection(getConnection()), slabAddress, assetIndex);
         }
         fallbackPriceByAsset.set(assetIndex, price);
       }
@@ -748,6 +996,15 @@ export class TradeIndexerPolling {
       ? { programId: String(returnDataRaw.programId), data: Uint8Array.from(Buffer.from(returnDataRaw.data[0], "base64")) }
       : null;
     const unverified: string[] = [];
+    // An unreadable market account (temporary RPC failure) must not skip the fill for good: hold the cursor like a
+    // matcher-context read error (all-or-nothing per tx; later legs are not written, so the stored-count dedup cannot
+    // mistake the unwritten leg for stored). Bounded so a market that no longer exists cannot pin the cursor forever.
+    let lotReadFailed = false;
+    const holdForLotExp = (): boolean => {
+      if ((this.lotReadAttempts.get(signature) ?? 0) >= MAX_LOT_READ_HOLDS) return false;
+      retryNeeded = true; lotReadFailed = true;
+      return true;
+    };
 
     for (const [ixIdx, ix] of message.instructions.entries()) {
       // Skip parsed instructions (system, token, etc.)
@@ -893,14 +1150,16 @@ export class TradeIndexerPolling {
               continue;
             }
             if (r.kind === "fill") {
+              const lot = await this.lotExpForCpi(slabAddress, leg.assetIndex);
+              if (lot === null) { if (holdForLotExp()) continue; unverified.push("lot_exp unreadable: market account not read (retries exhausted)"); continue; }
               legSize = r.sizeValue;
               sizeProvenance = r.exact ? "matcher_exact" : "matcher_request_upper_bound";
-              price = Number(r.priceE6) / 1_000_000;
+              price = perTokenPrice(r.priceE6, lot);
               if (!r.exact) logger.debug("TradeCpi executed size unverified: wrote the matcher-requested size (upper bound)", { signature: signature.slice(0, 12) });
             } // "legacy": wire size + the existing price logic, exactly as before this parser
           }
           if (price === undefined) price = await resolvePrice(leg);
-          const fee = computeFeeUsd(legSize, price, leg.feeBps);
+          const fee = computeFeeUsd(legSize, perLotPrice(price, cachedLotExp(slabAddress, leg.assetIndex)), leg.feeBps);
 
           const legSizeStr = legSize.toString();
           await writeFill({
@@ -962,14 +1221,16 @@ export class TradeIndexerPolling {
           continue; // zero fill: no row (the leg number is already consumed)
         }
         if (r.kind === "fill") {
+          const lot = await this.lotExpForCpi(slabAddress, decoded.assetIndex);
+          if (lot === null) { if (holdForLotExp()) continue; unverified.push("lot_exp unreadable: market account not read (retries exhausted)"); continue; }
           sizeValue = r.sizeValue;
           sizeProvenance = r.exact ? "matcher_exact" : "matcher_request_upper_bound";
-          price = Number(r.priceE6) / 1_000_000;
+          price = perTokenPrice(r.priceE6, lot);
           if (!r.exact) logger.debug("TradeCpi executed size unverified: wrote the matcher-requested size (upper bound)", { signature: signature.slice(0, 12) });
         } // "legacy": wire size + the existing price logic, exactly as before this parser
       }
       if (price === undefined) price = await resolveFallbackPrice(decoded.assetIndex);
-      const fee = computeFeeUsd(sizeValue, price, decoded.feeBps);
+      const fee = computeFeeUsd(sizeValue, perLotPrice(price, cachedLotExp(slabAddress, decoded.assetIndex)), decoded.feeBps);
 
       // Validate inputs
       const base58PubkeyRegex = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -1017,10 +1278,12 @@ export class TradeIndexerPolling {
     if (retryNeeded) {
       // Transport failure reading the matcher context: do not write a size that can never be
       // corrected. Hold the cursor; the next pass re-reads (stored legs are skipped), then falls back.
-      this.ctxReadAttempts.set(signature, 1);
+      if (lotReadFailed) this.lotReadAttempts.set(signature, (this.lotReadAttempts.get(signature) ?? 0) + 1);
+      else this.ctxReadAttempts.set(signature, 1);
       throw new CtxReadRetry(signature);
     }
     this.ctxReadAttempts.delete(signature);
+    this.lotReadAttempts.delete(signature);
     return insertedAny;
   }
 
@@ -1045,10 +1308,21 @@ export class TradeIndexerPolling {
    * Fallback: read mark_price_e6 from the slab account's on-chain state.
    * This gives the current mark price (close to execution price for recent trades).
    *
-   * Desync fix (finding 9 / TradeIndexer path): v17 accounts use parseWrapperConfigV17
-   * to read markEwmaE6 at absolute offset 248 (WrapperConfigV17.mark_ewma_e6).
+   * Desync fix (finding 9 / TradeIndexer path): v17 accounts read the asset's own oracle-profile
+   * mark_ewma_e6 (readAssetMarkEwmaE6), not WrapperConfigV17.mark_ewma_e6 @248, which is asset 0's.
    * detectSlabLayout returns null for v17 account sizes — do not use it for v17.
    */
+  /** lot_exp for pricing a CPI fill: cache, else one slab read (primes the cache); null = unreadable, skip + retry. */
+  private lotExpForCpi(slabAddress: string, assetIndex: number): Promise<number | null> {
+    return resolveLotExp(slabAddress, assetIndex, async () => {
+      const info = await withRetry(
+        () => deadlineConnection(getConnection()).getAccountInfo(new PublicKey(slabAddress)),
+        { maxRetries: 3, baseDelayMs: 1000, label: `getAccountInfo(${slabAddress.slice(0, 8)})` },
+      );
+      return info?.data ? new Uint8Array(info.data) : null;
+    });
+  }
+
   private async readMarkPriceFromSlab(connection: Connection, slabAddress: string, assetIndex: number): Promise<number> {
     try {
       const info = await withRetry(
@@ -1065,14 +1339,19 @@ export class TradeIndexerPolling {
 
       // #221: the asset's booked effective_price (v18); the mark EWMA below is only the fallback.
       const effectiveE6 = readAssetEffectivePriceE6(rawData, assetIndex);
-      if (effectiveE6 !== null) return effectiveE6 / 1_000_000;
+      if (effectiveE6 !== null) {
+        noteLotExps(slabAddress, rawData);
+        return perTokenPrice(effectiveE6, lotExpOfSlabData(rawData, assetIndex)); // per-token: the engine price is per 10^lot_exp units
+      }
 
-      // v17 path: read mark_ewma_e6 from WrapperConfigV17
+      // v17 path: THIS asset's oracle-profile mark_ewma_e6 (the wrapper config one is asset 0's)
       if (hasWrapperMagic(rawData)) {
         try {
-          const markEwmaE6 = readMarkEwmaE6(rawData, "TradeIndexer.readMarkPriceFromSlab");
+          const markEwmaE6 = readAssetMarkEwmaE6(rawData, assetIndex, "TradeIndexer.readMarkPriceFromSlab") ?? 0n;
           if (markEwmaE6 > 0n && markEwmaE6 < 1_000_000_000_000n) {
-            return Number(markEwmaE6) / 1_000_000;
+            // The EWMA is per lot like effective_price: scale it the same way (lot 0: / 1e6, unchanged).
+            noteLotExps(slabAddress, rawData);
+            return perTokenPrice(markEwmaE6, lotExpOfSlabData(rawData, assetIndex));
           }
         } catch (err) {
           // Unknown VERSION is loud (per market); the fill is skipped, never guessed.

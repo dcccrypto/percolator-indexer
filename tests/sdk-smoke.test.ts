@@ -39,6 +39,10 @@ import {
   parseDexPool,
   discoverMarkets,
   SLAB_TIERS_V12_17,
+  LAYOUT_V21,
+  LAYOUT_V22,
+  LAYOUT_V22_VARIANT_B,
+  LAYOUTS_BY_VERSION,
 } from "@percolatorct/sdk";
 
 // Type-only imports — these exercise the .d.ts surface without runtime cost.
@@ -158,5 +162,51 @@ describe("@percolatorct/sdk exports — parse function shapes (indexer)", () => 
 
   it("parseAllAccounts is a function", () => {
     expect(typeof parseAllAccounts).toBe("function");
+  });
+});
+
+// ── 6. v2.2 layout pins (vendored SDK #752 / d0d490b3, engine 514e416d) ─
+//
+// Default LAYOUT_V22 is variant D (disc 20, group 790, vault +317, portfolio 10,607,
+// cap-1 market 4,107). Live pre-migrate devnet markets are still variant B (group 806,
+// vault +333, cap-1 4,059) and must stay available as LAYOUT_V22_VARIANT_B /
+// SAME_VERSION_MARKET_ROWS so length-tiling can decode them. Pre-#299 portfolios
+// (10,603 / disc 19) live on LAYOUT_V22_PRE299, not the default row.
+
+describe("@percolatorct/sdk layout pins — v2.2 default D (engine 514e416d) and live B", () => {
+  it("LAYOUT_V22 is wrapper VERSION 19 with engine discriminator 20", () => {
+    expect(LAYOUT_V22.version).toBe(19);
+    expect(LAYOUT_V22.engineDiscriminator).toBe(20);
+  });
+
+  it("LAYOUT_V22 market group is 790 B with vault at +317 (variant D)", () => {
+    expect(LAYOUT_V22.marketGroupLen).toBe(790);
+    expect(LAYOUT_V22.group.vault).toBe(317);
+    expect(LAYOUT_V22.assetSlotStride).toBe(2725);
+  });
+
+  it("LAYOUT_V22 portfolio account is 10,607 B", () => {
+    expect(LAYOUT_V22.portfolio.accountLen).toBe(10607);
+  });
+
+  it("LAYOUT_V22 and LAYOUT_V21 bond tranche body is 176 B in this vendored SDK", () => {
+    expect(LAYOUT_V22.accounts.bondTrancheBody).toBe(176);
+    expect(LAYOUT_V21.accounts.bondTrancheBody).toBe(176);
+  });
+
+  it("LAYOUTS_BY_VERSION[19] is the default D row", () => {
+    const v19 = LAYOUTS_BY_VERSION.get(19);
+    expect(v19).toBe(LAYOUT_V22);
+    expect(v19?.engineDiscriminator).toBe(20);
+    expect(v19?.marketGroupLen).toBe(790);
+    expect(v19?.group.vault).toBe(317);
+    expect(v19?.portfolio.accountLen).toBe(10607);
+  });
+
+  it("variant B (live 4059) stays a same-VERSION alt: group 806, vault +333, stride 2661", () => {
+    expect(LAYOUT_V22_VARIANT_B.version).toBe(19);
+    expect(LAYOUT_V22_VARIANT_B.marketGroupLen).toBe(806);
+    expect(LAYOUT_V22_VARIANT_B.group.vault).toBe(333);
+    expect(LAYOUT_V22_VARIANT_B.assetSlotStride).toBe(2661);
   });
 });

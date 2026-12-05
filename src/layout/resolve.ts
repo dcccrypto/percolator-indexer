@@ -18,6 +18,7 @@ import {
   ACCOUNT_KIND,
   UnknownLayoutError,
   WRAPPER_ACCOUNT_MAGIC,
+  parseAssetOracleProfileV17,
   parseWrapperConfigV17,
   readWrapperHeader,
   resolveLayout,
@@ -26,8 +27,10 @@ import {
   LAYOUT_V22_VARIANT_B,
   LAYOUT_V22_VARIANT_C,
   SAME_VERSION_MARKET_ROWS,
+  MARKET_MODE_V18,
   V17_ASSET_ORACLE_PROFILE_LEN,
   V17_HEADER_LEN,
+  V17_WRAPPER_CONFIG_LEN,
   type LayoutTable,
   type MarketGeometry,
 } from "@percolatorct/sdk";
@@ -89,6 +92,17 @@ export function readMarketGroupFields(data: Uint8Array, parser: string): MarketG
 }
 
 /**
+ * True when the market group's engine `mode` byte (group header, VERSION-keyed offset) is Resolved
+ * (`MARKET_MODE_V18.Resolved`). The byte sits inside the group header, so the light registration slice holds it.
+ *
+ * @throws UnknownLayoutError like {@link readMarketGroupFields}.
+ */
+export function isMarketResolved(data: Uint8Array, parser: string): boolean {
+  const geometry = resolveMarketGeometry(data, { parser, strictLength: false });
+  return data[geometry.groupOff + geometry.layout.group.mode] === MARKET_MODE_V18.Resolved;
+}
+
+/**
  * Where asset 0's oracle profile starts, or null when the buffer does not hold all of it. Deliberately NOT
  * "slot 0 is whole": the light registration pass fetches a dataSlice that ends right after the asset-0 oracle
  * profile (no whole slot), and registration still needs the oracle authority out of it. Counting whole slots
@@ -125,12 +139,6 @@ export function registrationSliceLen(): number {
   return max;
 }
 
-/**
- * `mark_ewma_e6` of a wrapper market account (the fill-price proxy), VERSION-guarded: the wrapper config block
- * is the same 576 B in v2.1 and v2.2, but it is only read once the VERSION is known. Returns the raw e6 value.
- *
- * @throws UnknownLayoutError for an unknown VERSION / wrong kind.
- */
 /** True when `len` is a whole number of slots under the default row or a same-VERSION alt (B/C/D). */
 export function marketRowFits(layout: LayoutTable, len: number): boolean {
   const body = len - layout.marketGroupOff - layout.marketGroupLen;
@@ -145,9 +153,34 @@ export function knownVersionedMarketLength(version: number, len: number): boolea
   return (alts.get(version) ?? []).some((row) => marketRowFits(row, len));
 }
 
+/**
+ * `mark_ewma_e6` of a wrapper market account (the fill-price proxy), VERSION-guarded: the wrapper config block
+ * is the same 576 B in v2.1 and v2.2, but it is only read once the VERSION is known. Returns the raw e6 value.
+ *
+ * @throws UnknownLayoutError for an unknown VERSION / wrong kind / buffer shorter than header + config.
+ */
 export function readMarkEwmaE6(data: Uint8Array, parser: string): bigint {
-  resolveLayout(data, { parser, kind: ACCOUNT_KIND.Market });
+  const layout = resolveLayout(data, { parser, kind: ACCOUNT_KIND.Market });
+  // resolveLayout only needs the 16 B header; the config block is another 576 B. Typed, so a truncated buffer is loud per market.
+  const need = V17_HEADER_LEN + V17_WRAPPER_CONFIG_LEN;
+  if (data.length < need) {
+    throw new UnknownLayoutError("TOO_SHORT", parser, `market too short for the wrapper config: ${data.length} < ${need}`, { version: layout.version, kind: ACCOUNT_KIND.Market });
+  }
   return parseWrapperConfigV17(data, V17_HEADER_LEN).markEwmaE6;
+}
+
+/**
+ * Asset `assetIndex`'s own oracle-profile `mark_ewma_e6` (raw e6), the per-asset fill-price proxy. The wrapper
+ * config `mark_ewma_e6` ({@link readMarkEwmaE6}, account offset 248) is per market and holds asset 0's value, so
+ * reading it for asset N > 0 prices that asset with asset 0's mark. Returns null when the index is not a whole slot
+ * of the buffer.
+ *
+ * @throws UnknownLayoutError for an unknown VERSION / wrong kind / buffer shorter than the group header.
+ */
+export function readAssetMarkEwmaE6(data: Uint8Array, assetIndex: number, parser: string): bigint | null {
+  const g = resolveMarketGeometry(data, { parser, strictLength: false });
+  if (!Number.isInteger(assetIndex) || assetIndex < 0 || assetIndex >= g.slotCount) return null;
+  return parseAssetOracleProfileV17(data, g.slotOff(assetIndex) + g.layout.wrapperSlot.oracleProfile).markEwmaE6;
 }
 
 let unknownLayoutTotal = 0;

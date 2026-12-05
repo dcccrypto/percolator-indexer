@@ -27,11 +27,15 @@ export function isRateLimitError(err: unknown): boolean {
   const code = typeof e?.code === "number" ? e.code : typeof e?.status === "number" ? e.status : undefined;
   if (code === 429 || code === -32429) return true;
   const msg = err instanceof Error ? err.message : typeof e?.message === "string" ? e.message : String(err);
-  return /\b429\b|too many requests|rate.?limit/i.test(msg);
+  // web3.js throws `${status} ${statusText}: ${body}` for an HTTP 429 (no code field; statusText is empty over HTTP/2), so
+  // a bare 429 only counts at the start of the message or after "responded with". A 429 elsewhere is just a number
+  // ("Slot 429 was skipped") and must reach the caller's hold-the-cursor path, not the backoff.
+  return /^\s*429\b|responded with 429\b|too many requests|rate.?limit/i.test(msg);
 }
 
 export class RpcLimiter {
   private nextSlot = 0;
+  private lastNow = -Infinity;
   /** Number of rate-limit errors seen (each retry counts). */
   rateLimited = 0;
   private readonly opts: Required<Omit<RpcLimiterOptions, "onRateLimited">> & Pick<RpcLimiterOptions, "onRateLimited">;
@@ -47,12 +51,23 @@ export class RpcLimiter {
     };
   }
 
+  /** Read the clock; if it stepped backwards (NTP), shift the reserved slot by the same amount so waits stay relative. */
+  private readNow(): number {
+    const now = this.opts.now();
+    if (now < this.lastNow) this.nextSlot = Math.max(0, this.nextSlot - (this.lastNow - now));
+    this.lastNow = now;
+    return now;
+  }
+
   /** Reserve the next slot (synchronously, so concurrent callers queue in order) and wait for it. */
   private async acquire(): Promise<void> {
-    const now = this.opts.now();
+    const now = this.readNow();
     const at = Math.max(now, this.nextSlot);
     this.nextSlot = at + this.opts.minIntervalMs;
-    if (at > now) await this.opts.sleep(at - now);
+    if (at > now) {
+      await this.opts.sleep(at - now);
+      this.lastNow = Math.max(this.lastNow, this.opts.now()); // keep the step detector current across the sleep
+    }
   }
 
   async run<T>(fn: () => Promise<T>, maxRetries = this.opts.maxRateLimitRetries): Promise<T> {
@@ -65,7 +80,8 @@ export class RpcLimiter {
         this.rateLimited++;
         const backoffMs = Math.min(this.opts.maxBackoffMs, this.opts.baseBackoffMs * 2 ** attempt);
         // Everyone waits, not just this call, including when this call gives up (the caller's own retry then starts late too).
-        this.nextSlot = Math.max(this.nextSlot, this.opts.now() + backoffMs);
+        const failedAt = this.readNow(); // read (and apply any clock step) before nextSlot is read
+        this.nextSlot = Math.max(this.nextSlot, failedAt + backoffMs);
         if (attempt >= maxRetries) throw err;
         this.opts.onRateLimited?.({ attempt: attempt + 1, backoffMs });
       }

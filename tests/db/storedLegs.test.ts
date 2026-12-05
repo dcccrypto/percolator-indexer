@@ -5,7 +5,9 @@ const state = {
   throws: null as null | unknown,
   warns: [] as unknown[][],
   inCalls: [] as string[][],
-  chunkResults: [] as Array<{ data: unknown; error: null | { message: string } }>,
+  ranges: [] as unknown[],
+  maxRows: 0, // 0 = unlimited
+  chunkResults: [] as Array<{ data: unknown; error: null | { message: string }; count?: number | null }>,
 };
 
 vi.mock("@percolatorct/shared", () => ({
@@ -13,25 +15,41 @@ vi.mock("@percolatorct/shared", () => ({
   getNetwork: () => "devnet",
   getSupabase: () => ({
     from: () => ({
-      select: () => {
-        const q: Record<string, unknown> = {};
+      select: (_cols: string, opts?: { count?: string }) => {
+        const q: Record<string, unknown> = { count: opts?.count === "exact" };
         q.eq = () => q;
+        q.order = () => q;
+        // PostgREST max_rows: a response never holds more than MAX_ROWS rows, whatever range is asked
+        q.gt = (_c: string, v: string) => {
+          q.after = v;
+          return q;
+        };
+        q.limit = (n: number) => {
+          state.ranges.push([q.after as never, n as never] as never);
+          q.lim = n;
+          return q;
+        };
         q.in = (_c: string, vals: string[]) => {
           state.inCalls.push(vals);
           return q;
         };
         // `.eq("network", ...)` is the last call; make the builder awaitable
-        q.then = (resolve: (v: unknown) => void, reject: (e: unknown) => void) => run().then(resolve, reject);
+        q.then = (resolve: (v: unknown) => void, reject: (e: unknown) => void) => run(q).then(resolve, reject);
         return q;
       },
     }),
   }),
 }));
 
-async function run() {
+async function run(q: Record<string, unknown>) {
   if (state.throws) throw state.throws;
   if (state.chunkResults.length) return state.chunkResults.shift()!;
-  return state.result;
+  if (!Array.isArray(state.result.data)) return state.result;
+  // PostgREST-like: keyset on id (rows are in id order), max_rows cap, count=exact when asked
+  const all = state.result.data as Array<{ id?: string }>;
+  const start = q.after === undefined ? 0 : all.findIndex((r) => r.id === q.after) + 1;
+  const n = Math.min(state.maxRows || Infinity, (q.lim as number | undefined) ?? Infinity);
+  return { data: all.slice(start, start + n), error: null, count: q.count ? all.length : null };
 }
 
 import {
@@ -54,14 +72,16 @@ beforeEach(() => {
   state.warns = [];
   state.inCalls = [];
   state.chunkResults = [];
+  state.ranges = [];
+  state.maxRows = 0;
 });
 
 describe("fetchStoredLegs", () => {
-  it("returns rows, and [] when data is null", async () => {
-    state.result = { data: [leg()], error: null };
-    expect(await fetchStoredLegs("sig")).toEqual([leg()]);
+  it("returns rows, and null (not []) when data is null with no error", async () => {
+    state.result = { data: [{ ...leg(), id: "1" }], error: null };
+    expect(await fetchStoredLegs("sig")).toEqual([{ ...leg(), id: "1" }]);
     state.result = { data: null, error: null };
-    expect(await fetchStoredLegs("sig")).toEqual([]);
+    expect(await fetchStoredLegs("sig")).toBeNull();
   });
 
   it("returns null and warns on a DB error", async () => {
@@ -79,7 +99,7 @@ describe("fetchStoredLegs", () => {
 
 describe("fetchStoredLegsMany", () => {
   it("gives every signature an entry, de-duplicated, and groups rows", async () => {
-    state.result = { data: [{ ...leg(), tx_signature: "a" }, { ...leg({ leg_index: 1 }), tx_signature: "a" }, { ...leg(), tx_signature: "zzz" }], error: null };
+    state.result = { data: [{ ...leg(), tx_signature: "a", id: "1" }, { ...leg({ leg_index: 1 }), tx_signature: "a", id: "2" }, { ...leg(), tx_signature: "zzz", id: "3" }], error: null };
     const m = await fetchStoredLegsMany(["a", "b", "a"]);
     expect(m).not.toBeNull();
     expect([...m!.keys()]).toEqual(["a", "b"]);
@@ -102,7 +122,7 @@ describe("fetchStoredLegsMany", () => {
 
   it("returns null if any chunk fails (error result)", async () => {
     const sigs = Array.from({ length: IN_CHUNK + 1 }, (_, i) => `s${i}`);
-    state.chunkResults = [{ data: [], error: null }, { data: null, error: { message: "nope" } }];
+    state.chunkResults = [{ data: [], error: null, count: 0 }, { data: null, error: { message: "nope" } }];
     expect(await fetchStoredLegsMany(sigs)).toBeNull();
     expect(state.warns).toHaveLength(1);
   });
@@ -112,9 +132,29 @@ describe("fetchStoredLegsMany", () => {
     expect(await fetchStoredLegsMany(["a"])).toBeNull();
   });
 
-  it("treats null data as no rows", async () => {
+  it("returns null for data:null with no error (an empty 2xx body is not 'no rows')", async () => {
     state.result = { data: null, error: null };
-    expect((await fetchStoredLegsMany(["a"]))!.get("a")).toEqual([]);
+    expect(await fetchStoredLegsMany(["a"])).toBeNull();
+  });
+
+  it("pages past PostgREST max_rows: a chunk with more rows than max_rows is not truncated", async () => {
+    // 100 split-order txs x 12 identical legs = 1200 rows > max_rows (1000)
+    const sigs = Array.from({ length: IN_CHUNK }, (_, i) => `s${i}`);
+    const rows = sigs.flatMap((sig) => Array.from({ length: 12 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: sig, id: `${sig}-${l}` })));
+    state.result = { data: rows, error: null };
+    state.maxRows = 1000;
+    const m = await fetchStoredLegsMany(sigs);
+    expect(m).not.toBeNull();
+    for (const sig of sigs) expect(m!.get(sig)).toHaveLength(12);
+  });
+
+  it("pages when a chunk returns exactly max_rows rows (a full page means more may follow)", async () => {
+    const rows = Array.from({ length: 1000 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: "a", id: `a-${l}` }));
+    state.result = { data: rows, error: null };
+    state.maxRows = 1000;
+    const m = await fetchStoredLegsMany(["a"]);
+    expect(m!.get("a")).toHaveLength(1000);
+    expect(state.ranges.length).toBe(2);
   });
 });
 
@@ -162,6 +202,22 @@ describe("fillAlreadyStored", () => {
     const stored = [leg({ leg_index: 2 })];
     expect(fillAlreadyStored(stored, f, new Set([2]))).toBe(false);
     expect(fillAlreadyStored(stored, f)).toBe(true);
+  });
+});
+
+describe("size identity", () => {
+  const f = (size: string) => ({ slab: "S", assetIndex: 0, legIndex: 5, trader: "T", side: "long" as const, size, ordinal: 1 });
+  it("matches a number size at or above 1e21 against its exact decimal string", () => {
+    expect(fillAlreadyStored([leg({ size: 1e21 })], f("1000000000000000000000"))).toBe(true);
+    expect(fillAlreadyStored([leg({ size: 2 ** 80 })], f("1208925819614629174706176"))).toBe(true);
+  });
+  it("matches bigint, string and fractional-string sizes", () => {
+    expect(fillAlreadyStored([leg({ size: 12345678901234567890n })], f("12345678901234567890"))).toBe(true);
+    expect(fillAlreadyStored([leg({ size: "12345678901234567890" })], f("12345678901234567890"))).toBe(true);
+    expect(fillAlreadyStored([leg({ size: "100.000" })], f("100"))).toBe(true);
+  });
+  it("reduceAlreadyStored accepts a number size >= 1e21", () => {
+    expect(reduceAlreadyStored([leg({ size: 1e21, leg_index: 2 })], { slab: "S", assetIndex: 0, legIndex: 2, trader: "T", reduceQ: 10n ** 22n })).toBe(true);
   });
 });
 

@@ -125,3 +125,106 @@ describe("createHealthChecker", () => {
     });
   });
 });
+
+describe("createHealthChecker edge paths", () => {
+  it("an entry exactly at ttl is expired (uses <), one ms earlier is cached", async () => {
+    const { check, probeRpc, advance } = makeChecker({ ttlMs: 100 });
+    await check();
+    advance(99);
+    expect((await check()).cached).toBe(true);
+    advance(1); // now 100 after first probe
+    expect((await check()).cached).toBe(false);
+    expect(probeRpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("ttlMs 0 disables caching", async () => {
+    const { check, probeDb } = makeChecker({ ttlMs: 0 });
+    await check();
+    await check();
+    expect(probeDb).toHaveBeenCalledTimes(2);
+  });
+
+  it("a rejected probe rejects every concurrent waiter, caches nothing, and the next call recovers", async () => {
+    let fail = true;
+    const probeRpc = vi.fn(async () => {
+      if (fail) throw new Error("rpc boom");
+      return true;
+    });
+    const probeDb = vi.fn(async () => true);
+    const check = createHealthChecker({ probeRpc, probeDb, now: () => 1 });
+    const results = await Promise.allSettled([check(), check()]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    fail = false;
+    const ok = await check();
+    expect(ok.status).toBe("ok");
+    expect(ok.cached).toBe(false);
+  });
+
+  it("concurrent waiters get cached:true while the leader gets cached:false", async () => {
+    const { check } = makeChecker();
+    const [a, b] = await Promise.all([check(), check()]);
+    expect(a.cached).toBe(false);
+    expect(b.cached).toBe(true);
+  });
+
+  describe("clock stepped backwards", () => {
+    it("does not serve a stale 'ok' as cached after the clock steps back", async () => {
+      let clock = 1_000_000;
+      let dbUp = true;
+      const probeDb = vi.fn(async () => dbUp);
+      const check = createHealthChecker({ probeRpc: async () => true, probeDb, ttlMs: 5000, now: () => clock });
+      expect((await check()).status).toBe("ok");
+      dbUp = false;
+      clock -= 60_000; // NTP step back
+      const res = await check();
+      expect(res.cached).toBe(false);
+      expect(res.status).toBe("degraded");
+      expect(probeDb).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+// ---- Hung-RPC liveness regression (J-20261121-IDX-REPORT-HUNGRPCSTALL draft, fixed by J-20261121-IDX-FIX-HUNGRPCLIVENESS) ----
+// Live finding: /health probes only getSlot (5 s timeout) and one DB count. With every other RPC method hung, the
+// trade poll, stats, discovery and LP-vault loops are all wedged while /health answers 200 {"status":"ok"} for the
+// whole 15-minute window, so a platform health check never restarts the process.
+// Proposed contract (one option): the checker takes a loop-liveness probe (each service records the end of its last
+// completed pass) and reports degraded when any loop is older than its budget.
+describe("HUNG-RPC: a wedged service loop", () => {
+  it("reports degraded when a loop has not completed a pass within its budget, even though RPC and DB probes pass", async () => {
+    const check = createHealthChecker({
+      probeRpc: async () => true,
+      probeDb: async () => true,
+      // e.g. { tradePoll: lastPassEndMs, stats: ..., discovery: ..., lpVault: ..., eventStream: lastNotificationMs }
+      probeLoops: async () => ({ tradePoll: false, stats: true }),
+      ttlMs: 0,
+    } as any);
+    const r = await check();
+    // Before the fix (e708fc5 / 3061d3e): probeLoops is ignored, status "ok" -> HTTP 200.
+    expect(r.status).not.toBe("ok");
+  });
+});
+
+describe("HUNG-RPC: loop liveness classification", () => {
+  it("is ok with every loop alive, and keeps 'down' for RPC + DB both failing even when loops are alive", async () => {
+    const ok = createHealthChecker({ probeRpc: async () => true, probeDb: async () => true, probeLoops: () => ({ tradePoll: true }), ttlMs: 0 });
+    expect((await ok()).status).toBe("ok");
+    expect((await ok()).checks).toEqual({ rpc: true, db: true, loops: true });
+    const down = createHealthChecker({ probeRpc: async () => false, probeDb: async () => false, probeLoops: () => ({ tradePoll: true }), ttlMs: 0 });
+    expect((await down()).status).toBe("down");
+  });
+
+  it("treats a throwing loop probe as degraded, not as a crashed /health", async () => {
+    const check = createHealthChecker({
+      probeRpc: async () => true, probeDb: async () => true, probeLoops: () => { throw new Error("FAKE"); }, ttlMs: 0,
+    });
+    expect((await check()).status).toBe("degraded");
+  });
+
+  it("without probeLoops behaves as before (no loops key)", async () => {
+    const check = createHealthChecker({ probeRpc: async () => true, probeDb: async () => true, ttlMs: 0 });
+    const r = await check();
+    expect(r.status).toBe("ok");
+    expect(r.checks).toEqual({ rpc: true, db: true });
+  });
+});
