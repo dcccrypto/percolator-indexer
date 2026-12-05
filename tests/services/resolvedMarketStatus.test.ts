@@ -74,6 +74,7 @@ beforeEach(() => {
         pubkey: a.pubkey,
         account: {
           data: Buffer.from(o?.dataSlice ? a.data.subarray(o.dataSlice.offset, o.dataSlice.offset + o.dataSlice.length) : a.data),
+          space: a.data.length,
           owner: PROGRAM_ID,
           lamports: 1,
           executable: false,

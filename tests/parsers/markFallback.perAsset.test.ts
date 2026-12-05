@@ -13,7 +13,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
-import { LAYOUT_V22 } from "@percolatorct/sdk";
+import { LAYOUT_V22, resolveMarketGeometry, type LayoutTable } from "@percolatorct/sdk";
 
 vi.mock("@percolatorct/shared", async (orig) => {
   const actual = await orig<typeof import("@percolatorct/shared")>();
@@ -29,11 +29,16 @@ import { resetLotExpCache } from "../../src/parsers/lotScale.js";
 import { buildMarket } from "../helpers/v22Fixtures.js";
 
 const L = LAYOUT_V22;
-const slotBase = (a: number) => L.marketGroupOff + L.marketGroupLen + a * L.assetSlotStride;
+const layoutOf = (data: Uint8Array): LayoutTable =>
+  resolveMarketGeometry(data, { parser: "markFallback.test", strictLength: false }).layout;
+const slotBase = (data: Uint8Array, a: number, row: LayoutTable = layoutOf(data)) =>
+  row.marketGroupOff + row.marketGroupLen + a * row.assetSlotStride;
 const CFG_EWMA_OFF = 16 + 232; // WrapperConfigV17.mark_ewma_e6, account offset 248
 const PROFILE_EWMA_OFF = 168; // AssetOracleProfileV17.mark_ewma_e6, offset in the slot's oracle profile
-const profileEwmaOff = (a: number) => slotBase(a) + L.wrapperSlot.oracleProfile + PROFILE_EWMA_OFF;
-const effOff = (a: number) => slotBase(a) + L.wrapperSlotLen + L.assetState.effectivePrice;
+const profileEwmaOff = (data: Uint8Array, a: number, row: LayoutTable = layoutOf(data)) =>
+  slotBase(data, a, row) + row.wrapperSlot.oracleProfile + PROFILE_EWMA_OFF;
+const effOff = (data: Uint8Array, a: number, row: LayoutTable = layoutOf(data)) =>
+  slotBase(data, a, row) + row.wrapperSlotLen + row.assetState.effectivePrice;
 const SYN = "11111111111111111111111111111111";
 
 /** All three fallback sites, in per-token dollars (lot 0 everywhere here, so e6 / 1e6). */
@@ -52,7 +57,7 @@ async function allPaths(data: Buffer, slab: string, asset: number): Promise<{ po
 function market(profileEwmaE6: bigint[], cfgEwmaE6: bigint): Buffer {
   const d = Buffer.from(buildMarket(L, { slots: profileEwmaE6.length }));
   d.writeBigUInt64LE(cfgEwmaE6, CFG_EWMA_OFF);
-  profileEwmaE6.forEach((v, a) => d.writeBigUInt64LE(v, profileEwmaOff(a)));
+  profileEwmaE6.forEach((v, a) => d.writeBigUInt64LE(v, profileEwmaOff(d, a, L)));
   return d;
 }
 
@@ -113,10 +118,10 @@ describe("mark fallback on real devnet 5-asset v2.2 markets (slot 525623852)", (
       const d = Buffer.from(m.data, "base64");
       expect(d.readUInt16LE(8)).toBe(19);
       for (const a of m.assets) {
-        expect(d.readBigUInt64LE(effOff(a.asset)).toString()).toBe(a.effective_price_e6);
-        expect(d.readBigUInt64LE(profileEwmaOff(a.asset)).toString()).toBe(a.profile_mark_ewma_e6);
+        expect(d.readBigUInt64LE(effOff(d, a.asset)).toString()).toBe(a.effective_price_e6);
+        expect(d.readBigUInt64LE(profileEwmaOff(d, a.asset)).toString()).toBe(a.profile_mark_ewma_e6);
         expect(d.readBigUInt64LE(CFG_EWMA_OFF).toString()).toBe(a.cfg_mark_ewma_248_e6);
-        expect(d[slotBase(a.asset) + L.wrapperSlot.profileLotExp]).toBe(a.lot_exp);
+        expect(d[slotBase(d, a.asset) + layoutOf(d).wrapperSlot.profileLotExp]).toBe(a.lot_exp);
       }
       // On chain the cfg mark is asset 0's profile mark.
       expect(m.assets[0].cfg_mark_ewma_248_e6).toBe(m.assets[0].profile_mark_ewma_e6);
@@ -129,7 +134,7 @@ describe("mark fallback on real devnet 5-asset v2.2 markets (slot 525623852)", (
   const cases = fx.markets.flatMap((m) => m.assets.map((a) => ({ slab: m.slab, data: m.data, ...a, label: `${m.slab.slice(0, 6)}#${a.asset}` })));
   it.each(cases)("$label: with effective_price zeroed, every path falls back to the asset's own profile mark", async (c) => {
     const d = Buffer.from(c.data, "base64");
-    d.writeBigUInt64LE(0n, effOff(c.asset));
+    d.writeBigUInt64LE(0n, effOff(d, c.asset));
     const want = Number(c.profile_mark_ewma_e6) / 1_000_000;
     expect(await allPaths(d, c.slab, c.asset)).toEqual({ poll: want, stream: want, webhook: want });
   });

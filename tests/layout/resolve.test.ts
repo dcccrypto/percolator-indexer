@@ -20,13 +20,13 @@ describe("readMarketGroupFields: VERSION-keyed", () => {
     expect(f.geometry.slotCount).toBe(14); // 33,900 = 1,350 + 14 x 2,325
   });
 
-  it("v2.2: header 806, slot 0 at 1,398, vault at +333 (LITERALS from the combination ledger, not the table)", () => {
+  it("v2.2 default D: header 790, slot 0 at 1,382, vault at +317 (engine 514e416d)", () => {
     const d = buildMarket(LAYOUT_V22, { vault: 777_000n, insurance: 55n, cTot: 9n, materialized: 3n, slots: 2 });
     const f = readMarketGroupFields(d, "t");
     expect(f.layout.version).toBe(19);
-    expect(f.asset0ProfileOff).toBe(1398);
-    expect(f.geometry.slotOff(1)).toBe(1398 + 2661);
-    expect(u128(d, 592 + 333)).toBe(777_000n); // the independent byte check
+    expect(f.asset0ProfileOff).toBe(1382);
+    expect(f.geometry.slotOff(1)).toBe(1382 + 2725);
+    expect(u128(d, 592 + 317)).toBe(777_000n); // the independent byte check
     expect([f.vault, f.insurance, f.cTot, f.materializedPortfolioCount]).toEqual([777_000n, 55n, 9n, 3n]);
   });
 
@@ -34,6 +34,17 @@ describe("readMarketGroupFields: VERSION-keyed", () => {
     const d = buildMarket(LAYOUT_V22, { vault: 777_000n });
     expect(u128(d, 592 + 285)).not.toBe(777_000n);
     expect(readMarketGroupFields(d, "t").vault).toBe(777_000n);
+  });
+
+  it("live 4059 B (variant B) still length-tiles: vault at +333, not the D +317", async () => {
+    const { LAYOUT_V22_VARIANT_B } = await import("@percolatorct/sdk");
+    const d = buildMarket(LAYOUT_V22_VARIANT_B, { vault: 777_000n, insurance: 55n, cTot: 9n, slots: 1 });
+    expect(d.length).toBe(4059);
+    const f = readMarketGroupFields(d, "t");
+    expect(f.asset0ProfileOff).toBe(1398);
+    expect(u128(d, 592 + 333)).toBe(777_000n);
+    expect(u128(d, 592 + 317)).not.toBe(777_000n);
+    expect(f.vault).toBe(777_000n);
   });
 
   it("an unknown VERSION is a typed error, never a guessed layout", () => {

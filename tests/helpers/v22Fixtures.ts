@@ -2,7 +2,7 @@
  * Real-shaped fixtures for the v2.2 tests.
  *
  *  - v2.1 (VERSION 18) accounts are REAL devnet captures (tests/fixtures/sdk/*.json, copied from the SDK repo).
- *  - v2.2 (VERSION 19) accounts are stamped from the SDK's LAYOUT_V22 table (no v2.2 account exists on any cluster yet).
+ *  - v2.2 (VERSION 19) accounts are stamped from the SDK's LAYOUT_V22 table (default: engine 514e416d / 4107 B).
  *  - Instructions are built by the SDK's own builders (`build*IxV22`) and converted to the two wire shapes the
  *    indexer ingests (jsonParsed / Atlas, and Helius enhanced).
  */
@@ -71,7 +71,7 @@ export interface LegSpec { index: number; assetIndex: number; marketId: bigint; 
 
 /** A portfolio of `layout` with the given active legs, stamped from the SDK table (exact PORTFOLIO_ACCOUNT_LEN). */
 export function buildPortfolio(layout: LayoutTable = LAYOUT_V22, legs: LegSpec[] = [], owner: PublicKey = pk()): Uint8Array {
-  const d = stampHeader(new Uint8Array(layout.portfolio.accountLen), 2, layout.version);
+  const d = stampHeader(new Uint8Array(layout.portfolio.accountLen), 2, layout.version, layout.engineDiscriminator);
   d.set(owner.toBytes(), 116);
   const g = layout.portfolio;
   const dv = new DataView(d.buffer);

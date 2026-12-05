@@ -7,11 +7,17 @@ import { LAYOUT_V21, LAYOUT_V22, REAL_MARKET_V21, REAL_PORTFOLIO_V21, buildMarke
 const PROGRAM = new PublicKey("11111111111111111111111111111111");
 const u128 = (d: Uint8Array, o: number): bigint => { const v = new DataView(d.buffer, d.byteOffset); return v.getBigUint64(o, true) | (v.getBigUint64(o + 8, true) << 64n); };
 
-function conn(accts: Array<{ key: PublicKey; data: Uint8Array }>) {
+function conn(accts: Array<{ key: PublicKey; data: Uint8Array; space?: number }>) {
   return {
     getMultipleAccountsInfo: vi.fn(async (keys: PublicKey[]) =>
-      keys.map((k) => { const a = accts.find((x) => x.key.equals(k)); return a ? { data: Buffer.from(a.data), owner: PROGRAM } : null; })),
-    getProgramAccounts: vi.fn(async () => accts.map((a) => ({ pubkey: a.key, account: { data: Buffer.from(a.data) } }))),
+      keys.map((k) => {
+        const a = accts.find((x) => x.key.equals(k));
+        return a ? { data: Buffer.from(a.data), owner: PROGRAM, space: a.space ?? a.data.length } : null;
+      })),
+    getProgramAccounts: vi.fn(async () => accts.map((a) => ({
+      pubkey: a.key,
+      account: { data: Buffer.from(a.data), space: a.space ?? a.data.length },
+    }))),
   } as never;
 }
 
@@ -61,7 +67,7 @@ describe("discoverV17Markets: v2.1 and v2.2 side by side, an unknown VERSION ski
     const data = buildMarket(LAYOUT_V22, { slots: 1, initialMarginBps: 2000n });
     new DataView(data.buffer, data.byteOffset).setBigUint64(16 + 128, 5n, true); // WrapperConfigV17 trade_fee_base_bps
     const full = { key: pk(), data };
-    const sliced = { key: pk(), data: data.slice(0, V17_REGISTRATION_SLICE_LEN) };
+    const sliced = { key: pk(), data: data.slice(0, V17_REGISTRATION_SLICE_LEN), space: data.length };
     const out = await discoverV17Markets(conn([full, sliced]), PROGRAM);
     expect(out).toHaveLength(2);
     for (const d of out) {

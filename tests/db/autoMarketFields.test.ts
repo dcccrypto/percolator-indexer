@@ -461,7 +461,7 @@ describe("creatorFromCreationTx malformed / non-touching instructions", () => {
 // (WrapperConfigV16 / AssetOracleProfileV16); the asset-0 profile is at 592 + 806.
 describe("auto market fields: discovery -> resolver pins", () => {
   const CFG = 16;
-  const P0 = 592 + 806;
+  const P0 = LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen; // 1,382 on default D
   const conn = (data: Uint8Array) =>
     ({ getMultipleAccountsInfo: vi.fn(async () => [{ data: Buffer.from(data), owner: SYSTEM }]) }) as never;
   function v22Bytes(o: {

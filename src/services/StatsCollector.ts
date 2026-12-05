@@ -31,7 +31,7 @@ import {
 /*
  * Market group geometry is NOT hard-coded here. vault / insurance / c_tot offsets, the group header length and the
  * slot-0 start come from the SDK layout table of the account's wrapper VERSION (layout/resolve.ts):
- * v2.1 (VERSION 18) header 758 B, v2.2 (VERSION 19) header 806 B (vault at +333, not +285).
+ * v2.1 (VERSION 18) header 758 B, v2.2 default header 790 B (vault at +317). Live 4059 B markets still use the 806 B header (vault at +333).
  */
 
 /**

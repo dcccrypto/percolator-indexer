@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
-import { LAYOUT_V22 } from "@percolatorct/sdk";
+import { LAYOUT_V22, resolveMarketGeometry } from "@percolatorct/sdk";
 
 vi.mock("@percolatorct/shared", async (orig) => {
   const actual = await orig<typeof import("@percolatorct/shared")>();
@@ -32,6 +32,11 @@ import { buildMarket } from "../helpers/v22Fixtures.js";
 
 const L = LAYOUT_V22;
 const slotBase = (a: number) => L.marketGroupOff + L.marketGroupLen + a * L.assetSlotStride;
+const slotBaseOf = (data: Uint8Array, a: number) => {
+  const row = resolveMarketGeometry(data, { parser: "readMarkPrice.realslab.test", strictLength: false }).layout;
+  return row.marketGroupOff + row.marketGroupLen + a * row.assetSlotStride;
+};
+
 const EWMA_OFF = 16 + 232; // WrapperConfigV17.mark_ewma_e6 (account offset 248)
 
 /** A real devnet market account from a checked-in capture, as a fresh copy. */
@@ -69,7 +74,7 @@ describe("readMarkPriceFromSlab over real devnet v2.2 captures", () => {
   it("scales a captured lot_exp 4 market's booked effective_price to per-token", async () => {
     const d = realLot4();
     expect(d.readUInt16LE(8)).toBe(19);
-    expect(d[slotBase(0) + L.wrapperSlot.profileLotExp]).toBe(4);
+    expect(d[slotBaseOf(d, 0) + resolveMarketGeometry(d, { parser: "readMarkPrice.realslab.test", strictLength: false }).layout.wrapperSlot.profileLotExp]).toBe(4);
     expect(await read(d, DZF, 0)).toBeCloseTo(0.001629, 15);
   });
 
