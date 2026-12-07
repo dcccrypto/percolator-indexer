@@ -17,7 +17,9 @@ export interface DasTokenMetadata {
 }
 
 /** Max lengths mirror the markets table columns (symbol TEXT/32, name TEXT/128). */
-export const MAX_SYMBOL_LEN = 32;
+export /** Matches the StatsCollector guard (0..18); anything higher would be reset to 6 downstream, clobbering the on-chain value. */
+const MAX_DECIMALS = 18;
+const MAX_SYMBOL_LEN = 32;
 export const MAX_NAME_LEN = 128;
 const MAX_LOGO_URL_LEN = 512;
 
@@ -121,7 +123,7 @@ export async function fetchDasTokenMetadata(
     return {
       symbol: sanitizeText(metadata?.symbol ?? tokenInfo?.symbol, MAX_SYMBOL_LEN),
       name: sanitizeText(metadata?.name, MAX_NAME_LEN),
-      decimals: Number.isInteger(decimalsRaw) && decimalsRaw >= 0 && decimalsRaw <= 255 ? decimalsRaw : null,
+      decimals: Number.isInteger(decimalsRaw) && decimalsRaw >= 0 && decimalsRaw <= MAX_DECIMALS ? decimalsRaw : null,
       logoUrl: extractLogoUrl(content),
     };
   } catch (err) {
