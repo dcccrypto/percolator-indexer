@@ -17,11 +17,11 @@ export interface DasTokenMetadata {
 }
 
 /** Max lengths mirror the markets table columns (symbol TEXT/32, name TEXT/128). */
-export /** Matches the StatsCollector guard (0..18); anything higher would be reset to 6 downstream, clobbering the on-chain value. */
-const MAX_DECIMALS = 18;
-const MAX_SYMBOL_LEN = 32;
+export const MAX_SYMBOL_LEN = 32;
 export const MAX_NAME_LEN = 128;
 const MAX_LOGO_URL_LEN = 512;
+/** Matches the StatsCollector guard (0..18); higher values would be reset to 6 downstream, clobbering the on-chain value. */
+const MAX_DECIMALS = 18;
 
 /**
  * Strip control characters and angle brackets from external metadata.
