@@ -16,7 +16,6 @@ import { decodeV22LogEvents, getLogEventStats, type EventGate, type UnknownReaso
 import type { RawInstruction, V22EventRow } from "../parsers/v22Events.js";
 import { insertV22Events, V22EventWriteError } from "../db/insertV22Events.js";
 import { insertTradeRows, type IndexerTradeRow } from "../db/insertTradeRow.js";
-import type { V22EventRow } from "../parsers/v22Events.js";
 
 /** REDUCE reason 3 (`REDUCE_REASONS` in parsers/v22FillEvents.ts): the crank's forced close. */
 const REDUCE_REASON_LIQUIDATION = 3;
