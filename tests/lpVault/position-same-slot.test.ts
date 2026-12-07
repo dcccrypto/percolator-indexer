@@ -49,13 +49,33 @@ describe("same-slot events from different signatures (no tx index in source rows
     expect(g.eventsConsistent).toBe(true);
   });
 
-  it("execute_redeem sorting before its request in one slot is flagged (pending would be wrong)", () => {
+  it("request_redeem / cancel_redeem from another signature in the same slot as an execute_redeem do not clear basis_known", () => {
     const f = foldPosition([
       e("deposit", "s0", 1, 100n, 100n),
-      e("execute_redeem", "a-exe", 10, 100n, 100n),
-      e("request_redeem", "b-req", 10, 0n, 100n),
+      e("request_redeem", "a-req", 10, 0n, 100n),
+      e("execute_redeem", "b-exe", 10, 50n, 50n), // keeper executes a partial redeem in the same slot
+      e("cancel_redeem", "c-can", 10, 0n, 10n),
     ]);
-    expect(f.eventsConsistent).toBe(false);
+    expect(f.eventsConsistent).toBe(true);
+    expect(f.inconsistency).toBeNull();
+    expect(basisKnown(f, null)).toBe(true);
+    expect(f.lpShares).toBe(50n);
+    expect(f.costBasisAtoms).toBe(50n);
+  });
+
+  it("a deposit-only or request-only second signature next to an execute: only deposit/execute moves basis", () => {
+    const withDeposit = foldPosition([
+      e("deposit", "s0", 1, 100n, 100n),
+      e("execute_redeem", "a-exe", 10, 50n, 50n),
+      e("deposit", "b-dep", 10, 10n, 10n),
+    ]);
+    expect(withDeposit.eventsConsistent).toBe(false);
+    const requestOnly = foldPosition([
+      e("deposit", "s0", 1, 100n, 100n),
+      e("execute_redeem", "b-exe", 10, 50n, 50n),
+      e("request_redeem", "a-req", 10, 0n, 50n),
+    ]);
+    expect(requestOnly.eventsConsistent).toBe(true);
   });
 
   it("over-burn is not re-marked consistent by a same-slot deposit (same signature)", () => {

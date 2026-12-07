@@ -86,11 +86,14 @@ export function foldPosition(events: readonly FoldEvent[]): FoldedPosition {
   // slot are ordered by signature text, not execution order. Where that order changes
   // the result (a redemption next to a deposit/redemption of another signature) the
   // fold cannot be exact: flag it, and never let a same-slot "fresh start" undo it.
+  // Only deposit / execute_redeem count (they move basis); request/cancel do not.
   const ambiguousSlots = new Set<number>();
   for (let i = 0; i < sorted.length; ) {
     let j = i;
     while (j < sorted.length && sorted[j]!.slot === sorted[i]!.slot) j++;
-    const grp = sorted.slice(i, j);
+    // Only events that move basis/shares (deposit, execute_redeem) make the cross-signature
+    // order matter; request/cancel only touch `pending` and can never make basis wrong.
+    const grp = sorted.slice(i, j).filter((g) => g.kind === "deposit" || g.kind === "execute_redeem");
     const sigs = new Set(grp.map((g) => g.signature));
     if (sigs.size > 1 && grp.some((g) => g.kind === "execute_redeem")) {
       ambiguousSlots.add(sorted[i]!.slot);
@@ -113,8 +116,8 @@ export function foldPosition(events: readonly FoldEvent[]): FoldedPosition {
         if (lpShares === 0n && pending === 0n && basis === 0n) {
           // Fully exited before this deposit: earlier inconsistencies concern
           // shares that no longer exist in the indexed position.
-          freshStartSlot = e.slot;
           if (e.slot > hardTaintSlot) {
+            freshStartSlot = e.slot;
             consistent = true;
             inconsistency = null;
           }
