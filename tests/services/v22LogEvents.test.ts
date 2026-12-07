@@ -129,6 +129,6 @@ describe("recordV22LogEvents", () => {
   it("a failed DB write (V22EventWriteError) is reported as write_failed with the market of the lost rows", async () => {
     insertV22Events.mockRejectedValueOnce(new V22EventWriteError("connection reset"));
     const r = await recordV22LogEvents({ ...base, logMessages: logs(EX.fill_clipped_tradecpi.b64), wrapperInstructions: [ix(10)] });
-    expect(r).toEqual({ status: "write_failed", rows: 1, slab: M });
+    expect(r).toEqual({ status: "write_failed", rows: 1, slab: M, fillEvents: [expect.objectContaining({ kind: "fill_event" })] });
   });
 });
