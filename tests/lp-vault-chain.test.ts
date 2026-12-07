@@ -12,6 +12,7 @@ import {
   LP_REDEMPTION_LEN,
   LP_VAULT_REGISTRY_LEN,
   RpcLpVaultChain,
+  ClaimSlotSkewError,
   deriveRedemptionPda,
   parseRedemptionShares,
   parseRegistry,
@@ -199,12 +200,12 @@ describe("RpcLpVaultChain.getClaim", () => {
     return { getParsedTokenAccountsByOwner, getAccountInfoAndContext };
   }
 
-  it("sums every token account, adds the live redemption, and stamps the earlier slot", async () => {
+  it("sums every token account, adds the live redemption, and uses the shared slot", async () => {
     const c = conn(
       [tokenAcct("1000"), tokenAcct((1n << 70n).toString())],
       { data: redemptionData(REGISTRY, USER, 250n) },
       100,
-      105,
+      100,
     );
 
     const claim = await new RpcLpVaultChain(asConn(c)).getClaim(USER, MINT, REGISTRY, PROGRAM);
@@ -212,11 +213,6 @@ describe("RpcLpVaultChain.getClaim", () => {
     expect(claim).toEqual({ heldShares: 1000n + (1n << 70n), pendingShares: 250n, contextSlot: 100 });
     expect(c.getParsedTokenAccountsByOwner).toHaveBeenCalledWith(new PublicKey(USER), { mint: new PublicKey(MINT) }, "confirmed");
     expect(c.getAccountInfoAndContext).toHaveBeenCalledWith(deriveRedemptionPda(PROGRAM, REGISTRY, USER), "confirmed");
-  });
-
-  it("takes the redemption-read slot when it is the earlier one", async () => {
-    const claim = await new RpcLpVaultChain(asConn(conn([], null, 300, 200))).getClaim(USER, MINT, REGISTRY, PROGRAM);
-    expect(claim).toEqual({ heldShares: 0n, pendingShares: 0n, contextSlot: 200 });
   });
 
   it("re-reads when the two reads land on different slots, and returns the same-slot pair", async () => {
@@ -229,10 +225,9 @@ describe("RpcLpVaultChain.getClaim", () => {
     expect(getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(2);
   });
 
-  it("never stamps a skewed pair with the later slot: falls back to the minimum after retries", async () => {
+  it("fails closed with ClaimSlotSkewError when the pair never lands on one slot", async () => {
     const c = conn([], null, 100, 109);
-    const claim = await new RpcLpVaultChain(asConn(c)).getClaim(USER, MINT, REGISTRY, PROGRAM);
-    expect(claim.contextSlot).toBe(100);
+    await expect(new RpcLpVaultChain(asConn(c)).getClaim(USER, MINT, REGISTRY, PROGRAM)).rejects.toBeInstanceOf(ClaimSlotSkewError);
     expect(c.getParsedTokenAccountsByOwner).toHaveBeenCalledTimes(3);
   });
 

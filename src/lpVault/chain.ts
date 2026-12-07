@@ -72,8 +72,19 @@ export function deriveRedemptionPda(programId: string, registry: string, user: s
   )[0];
 }
 
-/** Max paired reads per getClaim before settling for the earlier slot. */
+/** Max paired reads per getClaim before giving up on a consistent pair. */
 const CLAIM_READ_ATTEMPTS = 3;
+
+/**
+ * The held-balance and redemption reads never landed on the same slot. The pair is not a
+ * consistent snapshot, so it must not be reconciled (fail closed; the next reconcile retries).
+ */
+export class ClaimSlotSkewError extends Error {
+  constructor(user: string, heldSlot: number, redemptionSlot: number) {
+    super(`lp_vault getClaim: held (slot ${heldSlot}) and redemption (slot ${redemptionSlot}) reads never converged for ${user}`);
+    this.name = "ClaimSlotSkewError";
+  }
+}
 
 export class RpcLpVaultChain implements LpVaultChain {
   constructor(private readonly conn: Connection) {}
@@ -116,8 +127,8 @@ export class RpcLpVaultChain implements LpVaultChain {
     const pda = deriveRedemptionPda(programId, registry, user);
     // The two reads can land on different slots (load-balanced RPC). A redeem request moves shares
     // held -> escrow, so a skewed pair can double count or drop them. Re-read until both agree on a
-    // slot; if they never do, stamp the EARLIER slot so the stamp never claims fresher state than
-    // the stalest read.
+    // slot; if they never do, throw (ClaimSlotSkewError) rather than hand back a skewed pair, which
+    // would trip the sticky transfer flag in recomputePosition.
     let held!: Awaited<ReturnType<Connection["getParsedTokenAccountsByOwner"]>>;
     let redemption!: Awaited<ReturnType<Connection["getAccountInfoAndContext"]>>;
     for (let attempt = 0; attempt < CLAIM_READ_ATTEMPTS; attempt++) {
@@ -126,6 +137,9 @@ export class RpcLpVaultChain implements LpVaultChain {
         this.conn.getAccountInfoAndContext(pda, "confirmed"),
       ]);
       if (held.context.slot === redemption.context.slot) break;
+    }
+    if (held.context.slot !== redemption.context.slot) {
+      throw new ClaimSlotSkewError(user, held.context.slot, redemption.context.slot);
     }
     let heldShares = 0n;
     for (const { account } of held.value) {
@@ -136,7 +150,7 @@ export class RpcLpVaultChain implements LpVaultChain {
     return {
       heldShares,
       pendingShares: parseRedemptionShares(redemption.value?.data ?? null, registry, user),
-      contextSlot: Math.min(held.context.slot, redemption.context.slot),
+      contextSlot: held.context.slot,
     };
   }
 }

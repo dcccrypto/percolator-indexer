@@ -26,7 +26,7 @@ vi.mock("@percolatorct/shared", async (orig) => {
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { LpVaultIndexer } from "../src/services/LpVaultIndexer.js";
 import { SupabaseLpVaultStore, type LpVaultStore } from "../src/lpVault/store.js";
-import type { LpVaultChain, OnchainClaim, RegistryInfo, SigInfo } from "../src/lpVault/chain.js";
+import { ClaimSlotSkewError, type LpVaultChain, type OnchainClaim, type RegistryInfo, type SigInfo } from "../src/lpVault/chain.js";
 
 type Row = Record<string, unknown>;
 interface Req {
@@ -419,6 +419,23 @@ describe("LP-vault full reconcile: read and chain failures", () => {
     expect(reconciled(row(pg, "REG001", "user01"))).toBe(false);
     for (const r of snapshot(pg).filter((x) => x.registry !== "REG001")) expect(reconciled(r)).toBe(true);
     expect(captured).toHaveBeenCalledWith(expect.objectContaining({ message: "rpc 503" }), expect.objectContaining({ extra: expect.objectContaining({ registry: "REG001" }) }));
+  });
+
+  // A claim whose held/redemption reads never shared a slot is skipped for that user only (fail closed: no row
+  // change, no sticky transfer flag); the vault's other users and every other vault are still reconciled.
+  it("a claim read with a never-converging slot skew skips that user only and sets no transfer flag", async () => {
+    const pg = fakePostgrest();
+    const regs = seed(pg, 3, 3);
+    const { tick, chain } = await reconcileTick(pg, regs);
+    const before = { ...row(pg, "REG001", "user01") };
+    chain.claimErr.set("REG001|user01", new ClaimSlotSkewError("user01", 100, 109));
+    await tick();
+    expect(row(pg, "REG001", "user01")).toEqual(before);
+    expect(row(pg, "REG001", "user01").transfer_detected_slot).toBeNull();
+    expect(reconciled(row(pg, "REG001", "user00"))).toBe(true);
+    expect(reconciled(row(pg, "REG001", "user02"))).toBe(true);
+    for (const r of snapshot(pg).filter((x) => x.registry !== "REG001")) expect(reconciled(r)).toBe(true);
+    expect(captured).not.toHaveBeenCalled();
   });
 });
 
