@@ -15,6 +15,7 @@ import { resolveCpiLeg } from "../parsers/matcherFill.js";
 import { makeMatcherContextReader } from "../lib/matcherCtx.js";
 import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
 import { DEFAULT_WS_SILENCE_MS } from "../lib/loopLiveness.js";
+import { indexLag } from "../lib/indexLag.js";
 
 const log = createLogger("indexer:event-stream");
 
@@ -256,6 +257,12 @@ export class EventStreamService {
       }
       throw new Error(`${error} for ${signature.slice(0, 16)}`);
     }
+    // Lag metric (GET /health/lag): fills and v2.2 events of this tx are written.
+    indexLag.record({
+      source: "stream",
+      slot: typeof tx.slot === "number" ? tx.slot : null,
+      blockTimeSec: typeof tx.blockTime === "number" ? tx.blockTime : null,
+    });
   }
 
   private async indexFills(tx: any, signature: string): Promise<void> {
