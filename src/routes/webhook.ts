@@ -31,6 +31,7 @@ import { BoundedTtlMap } from "../lib/boundedTtlMap.js";
 import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
 import { fetchStoredLegs, fetchStoredLegsMany, fillAlreadyStored, cpiFillAlreadyStored, reduceAlreadyStored, type StoredLeg } from "../db/storedLegs.js";
 import { CURRENT_NETWORK } from "../network.js";
+import { indexLag } from "../lib/indexLag.js";
 import { txsFromChain } from "../lib/webhookChainTx.js";
 
 const logger = createLogger("indexer:webhook");
@@ -734,6 +735,16 @@ async function processTransactions(payload: ValidatedTransaction[], discovery: a
   // Surface persistent DB failures to the caller so Helius can retry
   if (insertFailures > 0) {
     throw new Error(`${insertFailures} trade insert(s) failed after retries`);
+  }
+
+  // Lag metric (GET /health/lag): every tx of a delivery that was written without a retryable failure.
+  for (const tx of transactions) {
+    if (!tx.signature || tx.transactionError != null) continue;
+    indexLag.record({
+      source: "webhook",
+      slot: typeof (tx as { slot?: unknown }).slot === "number" ? (tx as { slot: number }).slot : null,
+      blockTimeSec: typeof (tx as { timestamp?: unknown }).timestamp === "number" ? (tx as { timestamp: number }).timestamp : null,
+    });
   }
 
   // #160: and extraction failures, for the same reason.

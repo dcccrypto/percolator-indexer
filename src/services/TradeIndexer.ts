@@ -32,6 +32,7 @@ import { BoundedTtlMap } from "../lib/boundedTtlMap.js";
 import { RpcLimiter, paceConnection } from "../lib/rpcLimiter.js";
 import { deadlineConnection } from "../lib/rpcDeadline.js";
 import { loopLiveness, staleBudgetMs } from "../lib/loopLiveness.js";
+import { indexLag } from "../lib/indexLag.js";
 import { loadTradeCursors, saveTradeCursor } from "../db/tradeCursor.js";
 
 const logger = createLogger("indexer:trade-indexer");
@@ -851,6 +852,9 @@ export class TradeIndexerPolling {
         // keepComplete: the trade path of this tx is unaffected, so later tag 44 closes stay resolvable.
         markFailed(pass, signature, { keepComplete: true });
         logger.warn("v22 log event write failed; holding the cursor so the signature is retried", { signature: signature.slice(0, 12) });
+      } else {
+        // Lag metric (GET /health/lag): this tx's v2.2 log events are written (or there were none).
+        indexLag.record({ source: "poll", slot: typeof tx.slot === "number" ? tx.slot : null, blockTimeSec: typeof tx.blockTime === "number" ? tx.blockTime : null });
       }
     } catch (err) {
       logger.warn("v22 log events skipped for a transaction (trades unaffected)", { signature: signature.slice(0, 12), err: String(err) });

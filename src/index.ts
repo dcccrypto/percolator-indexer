@@ -13,6 +13,7 @@ import { HeliusWebhookManager } from "./services/HeliusWebhookManager.js";
 import { EventStreamService } from "./services/EventStreamService.js";
 import { webhookRoutes } from "./routes/webhook.js";
 import { createHealthChecker } from "./lib/healthCache.js";
+import { indexLag, createChainSlotCache } from "./lib/indexLag.js";
 import { createDbMonitor } from "./lib/dbMonitor.js";
 import { installUnhandledRejectionPolicy } from "./lib/unhandledRejection.js";
 import { assertSkippedSignatureSinkReady } from "./lib/skippedSignatures.js";
@@ -226,6 +227,18 @@ app.get("/health", async (c) => {
   // I-3: Mask checks and service name from unauthenticated callers
   // Counters only (no checks / no service detail): how TradeCpi fills were resolved since boot.
   return c.json({ status, tradecpi: getTradecpiCounters() }, statusCode);
+});
+
+// Public lag metric: slots, counts and milliseconds only. The chain slot is single-flight and TTL-cached (one RPC call per window,
+// however many GETs), so this route cannot burn RPC credits the way an uncached probe would (#163).
+const chainSlotOnce = createChainSlotCache({
+  getSlot: () => withTimeout(getConnection().getSlot(), HEALTH_CHECK_TIMEOUT_MS, "lag chain slot"),
+  ttlMs: HEALTH_CACHE_TTL_MS,
+});
+app.get("/health/lag", async (c) => {
+  if (startupState !== "ready") return c.json({ status: "starting" }, 503);
+  c.header("Cache-Control", "public, max-age=0, s-maxage=5");
+  return c.json(indexLag.snapshot(await chainSlotOnce()));
 });
 
 app.route("/", webhookRoutes(discovery));
