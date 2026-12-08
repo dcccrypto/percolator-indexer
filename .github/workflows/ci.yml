@@ -1,9 +1,12 @@
 name: CI
+# 2026-12-08 (v22dev/dev-prog, readiness item 6): the v2.2 base feat/v22-indexer had no CI
+# (push/PR on main only). It now gets the same jobs; workflow_dispatch re-checks a tip by hand.
 on:
   push:
-    branches: [main]
+    branches: [main, feat/v22-indexer]
   pull_request:
-    branches: [main]
+    branches: [main, feat/v22-indexer]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
