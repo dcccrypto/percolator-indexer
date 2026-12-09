@@ -1,0 +1,64 @@
+ total  | pending | heap  | pending_idx | uniq_idx 
+--------+---------+-------+-------------+----------
+ 100000 |  100000 | 20 MB | 3952 kB     | 17 MB
+(1 row)
+
+--- Q1 oldest 100 pending (operator re-index list)
+                                                                           QUERY PLAN                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..6.46 rows=100 width=160) (actual time=0.017..0.071 rows=100 loops=1)
+   Buffers: shared hit=7
+   ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.42..6044.42 rows=100000 width=160) (actual time=0.015..0.055 rows=100 loops=1)
+         Buffers: shared hit=7
+ Planning:
+   Buffers: shared hit=38
+ Planning Time: 0.243 ms
+ Execution Time: 0.107 ms
+(8 rows)
+
+--- Q2 pending count (alert)
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=3815.00..3815.01 rows=1 width=8) (actual time=239.509..239.509 rows=1 loops=1)
+   Buffers: shared hit=2565
+   ->  Seq Scan on skipped_signatures  (cost=0.00..3565.00 rows=100000 width=0) (actual time=0.017..208.146 rows=100000 loops=1)
+         Filter: (reindexed_at IS NULL)
+         Buffers: shared hit=2565
+ Planning Time: 0.114 ms
+ Execution Time: 239.531 ms
+(7 rows)
+
+--- Q3 all pending, oldest first (full re-index pass)
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.42..6044.42 rows=100000 width=115) (actual time=0.015..144.049 rows=100000 loops=1)
+   Buffers: shared hit=3057
+ Planning Time: 0.062 ms
+ Execution Time: 170.151 ms
+(4 rows)
+
+--- Q4 pending for one source, oldest 100
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..12.98 rows=100 width=103) (actual time=0.011..0.051 rows=100 loops=1)
+   Buffers: shared hit=10
+   ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.42..6294.42 rows=50103 width=103) (actual time=0.010..0.044 rows=100 loops=1)
+         Filter: (source = 'trade-indexer'::text)
+         Rows Removed by Filter: 101
+         Buffers: shared hit=10
+ Planning Time: 0.072 ms
+ Execution Time: 0.076 ms
+(8 rows)
+
+--- Q5 mark one re-indexed (by unique key)
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Update on skipped_signatures  (cost=0.42..8.44 rows=0 width=0) (actual time=0.229..0.229 rows=0 loops=1)
+   Buffers: shared hit=15
+   ->  Index Scan using skipped_signatures_signature_source_key on skipped_signatures  (cost=0.42..8.44 rows=1 width=14) (actual time=0.021..0.022 rows=1 loops=1)
+         Index Cond: ((signature = 'cee631121c2ec9232f3a2f028ad5c89be2065cb56f5533494522c46a72f1dfb01e0f65eb20acbfb27ee05ddc'::text) AND (source = 'trade-indexer'::text))
+         Buffers: shared hit=4
+ Planning Time: 0.119 ms
+ Execution Time: 2.373 ms
+(7 rows)
+

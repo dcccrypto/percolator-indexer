@@ -1,0 +1,162 @@
+[
+ {
+  "case": "D1 dup in-process",
+  "call1": "resolved",
+  "call2": "resolved",
+  "http_call1": [
+   {
+    "method": "POST",
+    "url": "/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+    "prefer": "resolution=ignore-duplicates",
+    "status": 201,
+    "body": ""
+   }
+  ],
+  "http_call2": 0,
+  "error_logs_call1": 1,
+  "error_logs_call2": 0,
+  "sentry_call1": 1,
+  "sentry_call2": 0,
+  "stored": "1|trade-indexer|SlabSsr|devnet|first|2026-12-09 22:01:49.448781+00|NULL"
+ },
+ {
+  "case": "D2 dup after restart",
+  "call2": "resolved",
+  "http_call2": [
+   {
+    "method": "POST",
+    "url": "/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+    "prefer": "resolution=ignore-duplicates",
+    "status": 201,
+    "body": ""
+   }
+  ],
+  "rows": 1,
+  "row_unchanged": true,
+  "before": "2|trade-indexer|SlabSsr|devnet|first|2026-12-09 22:01:49.737204+00|NULL",
+  "after": "2|trade-indexer|SlabSsr|devnet|first|2026-12-09 22:01:49.737204+00|NULL",
+  "refusals": [],
+  "sentry_call2": 1,
+  "pg_log_new_errors": []
+ },
+ {
+  "case": "D3 plain insert contrast",
+  "status": 409,
+  "body": "{\"code\":\"23505\",\"details\":\"Key (signature, source)=(d2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, trade-indexer) already exists.\",\"hint\":null,\"message\":\"dup"
+ },
+ {
+  "case": "D4 mixed batch",
+  "call": "resolved",
+  "http": [
+   {
+    "method": "POST",
+    "url": "/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+    "prefer": "resolution=ignore-duplicates",
+    "status": 201
+   }
+  ],
+  "old": "2|trade-indexer|SlabSsr|devnet|first|2026-12-09 22:01:49.737204+00|NULL",
+  "fresh": "6|trade-indexer|SlabSsr|devnet|getParsedTransactions returned null 3+ polls|2026-12-09 22:01:50.354437+00|NULL",
+  "refusals": []
+ },
+ {
+  "case": "D5 re-skip after reindexed",
+  "call2": "resolved",
+  "stored": "7|trade-indexer|SlabSsr|devnet|first skip|2026-12-09 22:01:50.508042+00|2026-12-09 22:01:50.58771+00",
+  "pending": 0,
+  "refusals": []
+ },
+ {
+  "case": "M1 absent, no file",
+  "call": "resolved",
+  "http": [
+   {
+    "method": "POST",
+    "url": "/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+    "prefer": "resolution=ignore-duplicates",
+    "status": 404,
+    "body": "{\"code\":\"PGRST205\",\"details\":null,\"hint\":null,\"message\":\"Could not find the table 'public.skipped_signatures' in the schema cache\"}"
+   }
+  ],
+  "logs": [
+   {
+    "level": "error",
+    "msg": "SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed",
+    "error": "getParsedTransactions returned null 3+ polls",
+    "signature": "m1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "level": "error",
+    "msg": "SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed",
+    "error": "getParsedTransactions returned null 3+ polls",
+    "signature": "m1bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "level": "error",
+    "msg": "skipped_signatures table write failed and no SKIPPED_SIGNATURES_FILE is set: the error log + Sentry event above are the record",
+    "error": "Could not find the table 'public.skipped_signatures' in the schema cache",
+    "signatures": [
+     "m1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "m1bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+   }
+  ],
+  "sentry": [
+   {
+    "msg": "indexer skipped 2 transaction(s) (unreadable, or their v2.2 events unwritten)",
+    "extra": {
+     "signatures": [
+      "m1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "m1bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     ],
+     "slabs": [
+      "SlabSsr"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "case": "M2 absent, file set",
+  "call": "resolved",
+  "logs": [
+   {
+    "level": "warn",
+    "msg": "skipped_signatures table write failed; appended to file instead",
+    "error": "Could not find the table 'public.skipped_signatures' in the schema cache"
+   }
+  ],
+  "sentry": 1,
+  "jsonl": [
+   "{\"source\":\"trade-indexer\",\"slab\":\"SlabSsr\",\"error\":\"getParsedTransactions returned null 3+ polls\",\"signature\":\"m2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"network\":\"devnet\",\"at\":\"2026-12-09T22:01:52.785Z\"}",
+   "{\"source\":\"creator-lookup\",\"slab\":\"\",\"error\":\"getParsedTransactions returned null 3+ polls\",\"signature\":\"m2bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"network\":\"devnet\",\"at\":\"2026-12-09T22:01:52.833Z\"}"
+  ]
+ },
+ {
+  "case": "M3 absent, file unwritable at runtime",
+  "call": "resolved",
+  "logs": [
+   {
+    "level": "error",
+    "msg": "could not persist skipped signatures anywhere (they are in this log line stream only)",
+    "error": "ENOENT: no such file or directory, open '/tmp/ssr/does-not-exist-dir/x.jsonl'",
+    "signatures": [
+     "m3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+   }
+  ],
+  "sentry": 1
+ },
+ {
+  "case": "M4 absent, restart re-skip of M1 sig (no file)",
+  "call": "resolved",
+  "http": 1,
+  "logs": 1
+ },
+ {
+  "case": "M5 table back, m1 sigs in DB?",
+  "call": "resolved",
+  "m1_rows": 0,
+  "m5_rows": 1
+ }
+]

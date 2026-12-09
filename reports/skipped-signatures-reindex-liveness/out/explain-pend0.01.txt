@@ -1,0 +1,64 @@
+ total  | pending | heap  | pending_idx | uniq_idx 
+--------+---------+-------+-------------+----------
+ 100000 |    1036 | 21 MB | 56 kB       | 17 MB
+(1 row)
+
+--- Q1 oldest 100 pending (operator re-index list)
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.28..7.62 rows=100 width=160) (actual time=0.008..0.117 rows=100 loops=1)
+   Buffers: shared hit=91
+   ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..73.17 rows=993 width=160) (actual time=0.007..0.111 rows=100 loops=1)
+         Buffers: shared hit=91
+ Planning:
+   Buffers: shared hit=42
+ Planning Time: 0.139 ms
+ Execution Time: 0.132 ms
+(8 rows)
+
+--- Q2 pending count (alert)
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=75.65..75.66 rows=1 width=8) (actual time=0.856..0.857 rows=1 loops=1)
+   Buffers: shared hit=881
+   ->  Index Only Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..73.17 rows=993 width=0) (actual time=0.017..0.805 rows=1036 loops=1)
+         Heap Fetches: 1036
+         Buffers: shared hit=881
+ Planning Time: 0.033 ms
+ Execution Time: 0.867 ms
+(7 rows)
+
+--- Q3 all pending, oldest first (full re-index pass)
+                                                                      QUERY PLAN                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..73.17 rows=993 width=115) (actual time=0.013..0.691 rows=1036 loops=1)
+   Buffers: shared hit=881
+ Planning Time: 0.035 ms
+ Execution Time: 0.751 ms
+(4 rows)
+
+--- Q4 pending for one source, oldest 100
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.28..15.38 rows=100 width=103) (actual time=0.007..0.141 rows=100 loops=1)
+   Buffers: shared hit=186
+   ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..75.65 rows=499 width=103) (actual time=0.006..0.135 rows=100 loops=1)
+         Filter: (source = 'trade-indexer'::text)
+         Rows Removed by Filter: 112
+         Buffers: shared hit=186
+ Planning Time: 0.083 ms
+ Execution Time: 0.158 ms
+(8 rows)
+
+--- Q5 mark one re-indexed (by unique key)
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Update on skipped_signatures  (cost=0.42..8.44 rows=0 width=0) (actual time=0.156..0.156 rows=0 loops=1)
+   Buffers: shared hit=15
+   ->  Index Scan using skipped_signatures_signature_source_key on skipped_signatures  (cost=0.42..8.44 rows=1 width=14) (actual time=0.015..0.016 rows=1 loops=1)
+         Index Cond: ((signature = 'cee631121c2ec9232f3a2f028ad5c89be2065cb56f5533494522c46a72f1dfb01e0f65eb20acbfb27ee05ddc'::text) AND (source = 'trade-indexer'::text))
+         Buffers: shared hit=4
+ Planning Time: 0.067 ms
+ Execution Time: 5.409 ms
+(7 rows)
+
