@@ -1,0 +1,4 @@
+8702c8702
+<   const v = data[g.slotOff(assetIndex) + g.layout.wrapperSlot.profileLotExp];
+---
+>   const v = data[g.slotOff(assetIndex) + g.layout.wrapperSlot.profileLotExp + 1];
