@@ -86,10 +86,20 @@ function flags() {
   p(`### Automatic flags`);
   const all = [...rd("sql-supa.txt").map((l) => ["sql-supa", ...l.split("|")]), ...rd("sql-plain.txt").map((l) => ["sql-plain", ...l.split("|")]),
     ...rd("http-supa.txt").map((l) => ["http", ...l.split("|")])];
-  const writes = all.filter((r) => r[0] !== "http" ? (r[5] !== "SELECT" && r[1] !== "f" && r[6]?.startsWith("ALLOWED")) : (r[1] === "rel" && r[4] !== "service_role" && r[5] !== "SELECT" && r[7]?.startsWith("ALLOWED")));
-  const rpcs = all.filter((r) => (r[0] === "http" && r[1] === "rpc" && r[4] !== "service_role" && r[7]?.startsWith("ALLOWED")) || (r[0] !== "http" && r[1] === "f" && r[6]?.startsWith("ALLOWED")));
-  p(`- anon/authenticated/no-header WRITE that ran (rows may be 0 under RLS): ${writes.length}${writes.length ? "\n" + writes.map((r) => "  - " + r.join("|")).join("\n") : ""}`);
-  p(`- anon/authenticated/no-header function call that ran: ${rpcs.length}${rpcs.length ? "\n" + rpcs.map((r) => "  - " + r.join("|")).join("\n") : ""}`);
+  // a write counts when it ran OR when the privilege check passed and it failed later for a data reason
+  // (NOT NULL etc.); 55000 non-updatable view, 42809 TRUNCATE on a view and 0A000 trigger fn are not reachable writes
+  const wrote = (res) => res?.startsWith("ALLOWED") || (res?.startsWith("PASSED-PRIV") && !/^PASSED-PRIV (55000|42809|0A000|PGRST202|25006) /.test(res));
+  const writes = all.filter((r) => r[0] !== "http" ? (r[5] !== "SELECT" && r[1] !== "f" && wrote(r[6])) : (r[1] === "rel" && r[4] !== "service_role" && r[5] !== "SELECT" && wrote(r[7])));
+  const rpcs = all.filter((r) => (r[0] === "http" && r[1] === "rpc" && r[4] !== "service_role" && wrote(r[7])) || (r[0] !== "http" && r[1] === "f" && wrote(r[6])));
+  p(`- anon/authenticated/no-header WRITE that passed the privilege check (ran, or failed only on data): ${writes.length}${writes.length ? "\n" + writes.map((r) => "  - " + r.join("|")).join("\n") : ""}`);
+  p(`- anon/authenticated/no-header function call that passed the privilege check: ${rpcs.length}${rpcs.length ? "\n" + rpcs.map((r) => "  - " + r.join("|")).join("\n") : ""}`);
+  // reads beyond what the launch app is meant to read with the anon key (markets, market_stats, oracle_markets,
+  // markets_with_stats, and trades.{trader,size,created_at,size_provenance} per 20261119120000:16-20)
+  const PUB = new Set(["markets", "market_stats", "oracle_markets", "markets_with_stats"]);
+  const TRADES_OK = new Set(["trader", "size", "created_at", "size_provenance", "*"]);
+  const reads = all.filter((r) => (r[0] !== "http" ? (r[1] !== "f" && r[5] === "SELECT" && /rows=[1-9]/.test(r[6] ?? "")) : (r[1] === "rel" && r[4] !== "service_role" && r[5] === "SELECT" && /n=[1-9]/.test(r[7] ?? "")))
+    && !PUB.has(r[2]) && !(r[2] === "trades" && TRADES_OK.has(r[3])));
+  p(`- client reads of rows outside the intended public set: ${reads.length}${reads.length ? "\n" + reads.map((r) => "  - " + r.join("|")).join("\n") : ""}`);
   const cat = existsSync(`${O}/catalog-supa.txt`) ? readFileSync(`${O}/catalog-supa.txt`, "utf8") : "";
   const sd = cat.split("### SECURITY DEFINER")[1]?.split("###")[0].split("\n").filter((l) => l.includes("|") && !/nspname|---/.test(l)) ?? [];
   p(`- SECURITY DEFINER functions outside pg_catalog/information_schema: ${sd.length}${sd.length ? " " + sd.join("; ") : ""}`);
