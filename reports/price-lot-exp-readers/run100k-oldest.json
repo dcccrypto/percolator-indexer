@@ -1,0 +1,345 @@
+{
+ "mode": "oldest",
+ "seedMix": [
+  {
+   "k": 0,
+   "n": 40000,
+   "legacy": 4105,
+   "truth": 75566831.65404984,
+   "truth_legacy": 7612609.870510015
+  },
+  {
+   "k": 2,
+   "n": 20000,
+   "legacy": 1989,
+   "truth": 24924243.542409427,
+   "truth_legacy": 2478501.781268396
+  },
+  {
+   "k": 4,
+   "n": 20000,
+   "legacy": 1942,
+   "truth": 50060718.40710424,
+   "truth_legacy": 4782157.17751678
+  },
+  {
+   "k": 6,
+   "n": 20000,
+   "legacy": 1964,
+   "truth": 1003855.135453321,
+   "truth_legacy": 100485.029567506
+  }
+ ],
+ "naiveNotionalByK": [
+  {
+   "win": "24h",
+   "k": 0,
+   "got": 7384426.48,
+   "truth": 7384426.48,
+   "err_pct": 0,
+   "null_rows": 0,
+   "rows": 3912
+  },
+  {
+   "win": "24h",
+   "k": 2,
+   "got": 24881.61,
+   "truth": 2488160.92,
+   "err_pct": -99,
+   "null_rows": 0,
+   "rows": 1948
+  },
+  {
+   "win": "24h",
+   "k": 4,
+   "got": 485.5,
+   "truth": 4854982.4,
+   "err_pct": -99.99,
+   "null_rows": 0,
+   "rows": 1955
+  },
+  {
+   "win": "24h",
+   "k": 6,
+   "got": 0.11,
+   "truth": 105150.26,
+   "err_pct": -99.9999,
+   "null_rows": 0,
+   "rows": 2056
+  },
+  {
+   "win": "7d",
+   "k": 0,
+   "got": 52737654.11,
+   "truth": 52737654.11,
+   "err_pct": 0,
+   "null_rows": 0,
+   "rows": 27979
+  },
+  {
+   "win": "7d",
+   "k": 2,
+   "got": 174998.36,
+   "truth": 17499836.28,
+   "err_pct": -99,
+   "null_rows": 0,
+   "rows": 13989
+  },
+  {
+   "win": "7d",
+   "k": 4,
+   "got": 3511.4,
+   "truth": 35114015.26,
+   "err_pct": -99.99,
+   "null_rows": 0,
+   "rows": 13959
+  },
+  {
+   "win": "7d",
+   "k": 6,
+   "got": 0.7,
+   "truth": 698676.26,
+   "err_pct": -99.9999,
+   "null_rows": 0,
+   "rows": 13932
+  },
+  {
+   "win": "alltime",
+   "k": 0,
+   "got": 75566831.65,
+   "truth": 75566831.65,
+   "err_pct": 0,
+   "null_rows": 4105,
+   "rows": 40000
+  },
+  {
+   "win": "alltime",
+   "k": 2,
+   "got": 2702959.2,
+   "truth": 24924243.54,
+   "err_pct": -89.1553,
+   "null_rows": 1989,
+   "rows": 20000
+  },
+  {
+   "win": "alltime",
+   "k": 4,
+   "got": 4786685.03,
+   "truth": 50060718.41,
+   "err_pct": -90.4382,
+   "null_rows": 1942,
+   "rows": 20000
+  },
+  {
+   "win": "alltime",
+   "k": 6,
+   "got": 100485.93,
+   "truth": 1003855.14,
+   "err_pct": -89.99,
+   "null_rows": 1964,
+   "rows": 20000
+  }
+ ],
+ "queryStatsAggregate": {
+  "file": "app/lib/indexer-db.ts:576",
+  "got": 7409793,
+  "truth": 14832720.06,
+  "errPct": -50.0443,
+  "trades24h": 9871
+ },
+ "queryLeaderboard": {
+  "24h": {
+   "file": "app/lib/indexer-db.ts:651/667/683",
+   "traders": 200,
+   "got": 7409793.69,
+   "truth": 14832720.06,
+   "errPct": -50.0443,
+   "perTraderErrPct": {
+    "min": -82.7922,
+    "p50": -50.66,
+    "max": -22.8877
+   },
+   "top10Overlap": 6,
+   "no1": {
+    "got": "PLXTrader193",
+    "truthRankOfGotNo1": 7,
+    "truthNo1": "PLXTrader128"
+   }
+  },
+  "7d": {
+   "file": "app/lib/indexer-db.ts:651/667/683",
+   "traders": 200,
+   "got": 52916164.58,
+   "truth": 106050181.91,
+   "errPct": -50.1027,
+   "perTraderErrPct": {
+    "min": -60.9663,
+    "p50": -50.1517,
+    "max": -40.3655
+   },
+   "top10Overlap": 7,
+   "no1": {
+    "got": "PLXTrader189",
+    "truthRankOfGotNo1": 2,
+    "truthNo1": "PLXTrader030"
+   }
+  },
+  "alltime": {
+   "file": "app/lib/indexer-db.ts:651/667/683",
+   "traders": 200,
+   "got": 83156961.82,
+   "truth": 151555648.74,
+   "errPct": -45.1311,
+   "perTraderErrPct": {
+    "min": -55.5085,
+    "p50": -45.2073,
+    "max": -35.7692
+   },
+   "top10Overlap": 6,
+   "no1": {
+    "got": "PLXTrader189",
+    "truthRankOfGotNo1": 3,
+    "truthNo1": "PLXTrader030"
+   }
+  }
+ },
+ "queryTraderStatsAggregate": {
+  "file": "app/lib/indexer-db.ts:805",
+  "traders": 200,
+  "got": 83156961.77,
+  "truth": 151555648.74,
+  "errPct": -45.1311,
+  "perTraderErrPct": {
+   "min": -55.5085,
+   "p50": -45.2073,
+   "max": -35.7692
+  },
+  "tradesMissingPriceReported": 0
+ },
+ "traderStatsFallbackPostgREST": {
+  "file": "app/app/api/trader/[wallet]/stats/route.ts:79-84 (+ :169 select)",
+  "traders": 50,
+  "got": 20653988.12,
+  "truth": 37931315.7,
+  "errPct": -45.549,
+  "perTraderErrPct": {
+   "min": -55.0518,
+   "p50": -45.6647,
+   "max": -35.7692
+  },
+  "tradersTruncatedByMaxRows": 0,
+  "maxRowsPerTrader": 553
+ },
+ "marketTradeList": {
+  "file": "app/lib/indexer-db.ts:112 -> components/trade/TradeHistory.tsx:189 tokenUsdOfLotUsd(price, k)",
+  "byK": {
+   "k0 PLXk0a": {
+    "rows": 500,
+    "wrong": 0,
+    "factors": []
+   },
+   "k0 PLXk0b": {
+    "rows": 500,
+    "wrong": 0,
+    "factors": []
+   },
+   "k2 PLXk2a": {
+    "rows": 500,
+    "wrong": 500,
+    "factors": [
+     "1e-2"
+    ]
+   },
+   "k4 PLXk4a": {
+    "rows": 500,
+    "wrong": 500,
+    "factors": [
+     "1e-4"
+    ]
+   },
+   "k6 PLXk6a": {
+    "rows": 500,
+    "wrong": 500,
+    "factors": [
+     "1e-6"
+    ]
+   }
+  }
+ },
+ "dashboardTradeHistory": {
+  "file": "app/lib/indexer-db.ts:923/935 -> components/dashboard/TradeHistory.tsx:270 (+CSV :111) raw price",
+  "rows": 4000,
+  "wrong": 0,
+  "factors": {}
+ },
+ "candles": {
+  "file": "app/lib/indexer-db.ts:280-303 candleAggSql (reads ple)",
+  "byK": {
+   "k0 PLXk0a": {
+    "anchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    },
+    "noAnchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    }
+   },
+   "k0 PLXk0b": {
+    "anchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    },
+    "noAnchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    }
+   },
+   "k2 PLXk2a": {
+    "anchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    },
+    "noAnchor": {
+     "bars": 241,
+     "badBars": 25,
+     "worstFactor": 100
+    }
+   },
+   "k4 PLXk4a": {
+    "anchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    },
+    "noAnchor": {
+     "bars": 241,
+     "badBars": 25,
+     "worstFactor": 10000
+    }
+   },
+   "k6 PLXk6a": {
+    "anchor": {
+     "bars": 241,
+     "badBars": 0,
+     "worstFactor": 1
+    },
+    "noAnchor": {
+     "bars": 241,
+     "badBars": 25,
+     "worstFactor": 1000000
+    }
+   }
+  }
+ },
+ "indexerVolume24hBySlab": {
+  "file": "supabase/migrations/20260726180000_volume_rollup_fn.sql:31-39",
+  "slabs": 5,
+  "mismatches": 0
+ }
+}

@@ -1,0 +1,48 @@
+== mode oldest
+naive SUM(|size|*price/1e6) by window x lot_exp:
+  24h     k0 got 7384426.48 truth 7384426.48 err% 0 null 0/3912
+  24h     k2 got 24881.61 truth 2488160.92 err% -99 null 0/1948
+  24h     k4 got 485.5 truth 4854982.4 err% -99.99 null 0/1955
+  24h     k6 got 0.11 truth 105150.26 err% -99.9999 null 0/2056
+  7d      k0 got 52737654.11 truth 52737654.11 err% 0 null 0/27979
+  7d      k2 got 174998.36 truth 17499836.28 err% -99 null 0/13989
+  7d      k4 got 3511.4 truth 35114015.26 err% -99.99 null 0/13959
+  7d      k6 got 0.7 truth 698676.26 err% -99.9999 null 0/13932
+  alltime k0 got 75566831.65 truth 75566831.65 err% 0 null 4105/40000
+  alltime k2 got 2702959.2 truth 24924243.54 err% -89.1553 null 1989/20000
+  alltime k4 got 4786685.03 truth 50060718.41 err% -90.4382 null 1942/20000
+  alltime k6 got 100485.93 truth 1003855.14 err% -89.99 null 1964/20000
+queryStatsAggregate 24h err% -50.0443 (got 7409793 truth 14832720.06)
+queryLeaderboard 24h err% -50.0443 perTrader {"min":-82.7922,"p50":-50.66,"max":-22.8877} top10 overlap 6/10 no1 {"got":"PLXTrader193","truthRankOfGotNo1":7,"truthNo1":"PLXTrader128"}
+queryLeaderboard 7d err% -50.1027 perTrader {"min":-60.9663,"p50":-50.1517,"max":-40.3655} top10 overlap 7/10 no1 {"got":"PLXTrader189","truthRankOfGotNo1":2,"truthNo1":"PLXTrader030"}
+queryLeaderboard alltime err% -45.1311 perTrader {"min":-55.5085,"p50":-45.2073,"max":-35.7692} top10 overlap 6/10 no1 {"got":"PLXTrader189","truthRankOfGotNo1":3,"truthNo1":"PLXTrader030"}
+queryTraderStatsAggregate err% -45.1311 perTrader {"min":-55.5085,"p50":-45.2073,"max":-35.7692} missingPrice 0
+trader stats PostgREST fallback err% -45.549 perTrader {"min":-55.0518,"p50":-45.6647,"max":-35.7692} truncated 0/50 (max 553 rows/trader)
+market trade list {"k0 PLXk0a":{"rows":500,"wrong":0,"factors":[]},"k0 PLXk0b":{"rows":500,"wrong":0,"factors":[]},"k2 PLXk2a":{"rows":500,"wrong":500,"factors":["1e-2"]},"k4 PLXk4a":{"rows":500,"wrong":500,"factors":["1e-4"]},"k6 PLXk6a":{"rows":500,"wrong":500,"factors":["1e-6"]}}
+dashboard trade history rows 4000 wrong 0 {}
+candles {"k0 PLXk0a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":0,"worstFactor":1}},"k0 PLXk0b":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":0,"worstFactor":1}},"k2 PLXk2a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":25,"worstFactor":100}},"k4 PLXk4a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":25,"worstFactor":10000}},"k6 PLXk6a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":25,"worstFactor":1000000}}}
+indexer volume_24h_by_slab {"file":"supabase/migrations/20260726180000_volume_rollup_fn.sql:31-39","slabs":5,"mismatches":0}
+== mode random
+naive SUM(|size|*price/1e6) by window x lot_exp:
+  24h     k0 got 7384426.48 truth 7384426.48 err% 0 null 402/3912
+  24h     k2 got 240508.87 truth 2487157.54 err% -90.33 null 178/1947
+  24h     k4 got 413654.6 truth 4854982.4 err% -91.4798 null 167/1955
+  24h     k6 got 11400.11 truth 105062.99 err% -89.1493 null 216/2055
+  7d      k0 got 52737654.11 truth 52737654.11 err% 0 null 2779/27979
+  7d      k2 got 1894037.35 truth 17499719.17 err% -89.1768 null 1406/13988
+  7d      k4 got 3561017.46 truth 35114015.26 err% -89.8587 null 1389/13959
+  7d      k6 got 70172.9 truth 698676.26 err% -89.9563 null 1380/13932
+  alltime k0 got 75566831.65 truth 75566831.65 err% 0 null 4014/40000
+  alltime k2 got 2692956.45 truth 24924243.54 err% -89.1954 null 1994/20000
+  alltime k4 got 5072240.15 truth 50060718.41 err% -89.8678 null 2001/20000
+  alltime k6 got 101464.7 truth 1003855.14 err% -89.8925 null 1991/20000
+queryStatsAggregate 24h err% -45.7278 (got 8049990 truth 14832632.79)
+queryLeaderboard 24h err% -45.7185 perTrader {"min":-74.4508,"p50":-47.095,"max":-20.27} top10 overlap 6/10 no1 {"got":"PLXTrader193","truthRankOfGotNo1":7,"truthNo1":"PLXTrader128"}
+queryLeaderboard 7d err% -45.061 perTrader {"min":-55.3494,"p50":-45.3541,"max":-35.9625} top10 overlap 6/10 no1 {"got":"PLXTrader189","truthRankOfGotNo1":2,"truthNo1":"PLXTrader030"}
+queryLeaderboard alltime err% -44.9486 perTrader {"min":-55.0683,"p50":-44.7901,"max":-35.7049} top10 overlap 7/10 no1 {"got":"PLXTrader193","truthRankOfGotNo1":7,"truthNo1":"PLXTrader030"}
+queryTraderStatsAggregate err% -44.9486 perTrader {"min":-55.0683,"p50":-44.7901,"max":-35.7049} missingPrice 0
+trader stats PostgREST fallback err% -45.4187 perTrader {"min":-54.2724,"p50":-45.2992,"max":-35.7049} truncated 0/50 (max 553 rows/trader)
+market trade list {"k0 PLXk0a":{"rows":500,"wrong":0,"factors":[]},"k0 PLXk0b":{"rows":500,"wrong":0,"factors":[]},"k2 PLXk2a":{"rows":500,"wrong":456,"factors":["1e-2"]},"k4 PLXk4a":{"rows":500,"wrong":456,"factors":["1e-4"]},"k6 PLXk6a":{"rows":500,"wrong":453,"factors":["1e-6"]}}
+dashboard trade history rows 4000 wrong 213 {"k6 x1e+6":82,"k2 x1e+2":76,"k4 x1e+4":55}
+candles {"k0 PLXk0a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":0,"worstFactor":1}},"k0 PLXk0b":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":0,"worstFactor":1}},"k2 PLXk2a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":241,"worstFactor":100}},"k4 PLXk4a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":241,"worstFactor":10000}},"k6 PLXk6a":{"anchor":{"bars":241,"badBars":0,"worstFactor":1},"noAnchor":{"bars":241,"badBars":241,"worstFactor":1000000}}}
+indexer volume_24h_by_slab {"file":"supabase/migrations/20260726180000_volume_rollup_fn.sql:31-39","slabs":5,"mismatches":0}
