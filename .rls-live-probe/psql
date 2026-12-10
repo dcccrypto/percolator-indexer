@@ -1,0 +1,3 @@
+#!/bin/bash
+export LC_ALL=en_US.UTF-8
+exec /opt/homebrew/opt/postgresql@16/bin/psql -h "${RLP_D:-/tmp/idx-rlslive-20261210}" -p "${RLP_PGPORT:-55641}" -U postgres -X "$@"
