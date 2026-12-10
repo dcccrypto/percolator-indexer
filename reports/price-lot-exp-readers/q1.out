@@ -1,0 +1,368 @@
+== writes (POST /trades as service_role, toDbRow body shape; lot_exp 6 market, true per-token price 0.000002)
+q1_ple0 price=0.000002 ple=0 -> HTTP 201 
+q1_marker price=null ple=null -> HTTP 201 
+q1_omit price=0.000002 ple=OMIT -> HTTP 201 
+q1_ple6 price=2 ple=6 -> HTTP 201 
+q1_ple16 price=2 ple=16 -> HTTP 201 
+q1_pleneg price=2 ple=-1 -> HTTP 201 
+== read back as service_role
+[{"tx_signature":"q1_marker","price":null,"price_lot_exp":null}, 
+ {"tx_signature":"q1_omit","price":0.000002,"price_lot_exp":null}, 
+ {"tx_signature":"q1_ple0","price":0.000002,"price_lot_exp":0}, 
+ {"tx_signature":"q1_ple16","price":2,"price_lot_exp":16}, 
+ {"tx_signature":"q1_ple6","price":2,"price_lot_exp":6}, 
+ {"tx_signature":"q1_pleneg","price":2,"price_lot_exp":-1}]
+== read as authenticated / anon (expect denied: no client SELECT on trades since 20261119)
+{"code":"42501","details":null,"hint":null,"message":"permission denied for table trades"} HTTP 403
+{"code":"42501","details":null,"hint":null,"message":"permission denied for table trades"} HTTP 401
+== POST /rpc/volume_24h_by_slab as service_role
+[{"slab_address":"PLXq1Market11111111111111111111111111111111","volume_24h":6000000,"trade_count_24h":6}]
+== typed reads a reader can make: raw price, price/10^ple (NULL -> NULL), price/10^COALESCE(ple,0) (NULL as 0)
+ tx_signature |  price   | price_lot_exp |          per_token_strict          |             null_as_0              |      lot_notional_naive      
+--------------+----------+---------------+------------------------------------+------------------------------------+------------------------------
+ q1_marker    |          |               |                                    |                                    |                             
+ q1_omit      | 0.000002 |               |                                    |         0.000002000000000000000000 | 0.00000200000000000000000000
+ q1_ple0      | 0.000002 |             0 |         0.000002000000000000000000 |         0.000002000000000000000000 | 0.00000200000000000000000000
+ q1_ple16     |        2 |            16 | 0.00000000000000020000000000000000 | 0.00000000000000020000000000000000 |       2.00000000000000000000
+ q1_ple6      |        2 |             6 |         0.000002000000000000000000 |         0.000002000000000000000000 |       2.00000000000000000000
+ q1_pleneg    |        2 |            -1 |               20.00000000000000000 |               20.00000000000000000 |       2.00000000000000000000
+(6 rows)
+
+== launch readers (run.mjs) on seed3.sql at this schema
+{
+  "queryTrades": [
+    {
+      "id": "00000000-0000-0000-0000-0000000000a3",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tx_signature": "sigE",
+      "side": "long",
+      "size": "1000000",
+      "price": "2",
+      "fee": "0",
+      "created_at": "2026-12-10T13:20:30.000Z",
+      "asset_index": 0
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000a2",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tx_signature": "sigT",
+      "side": "short",
+      "size": "1000000",
+      "price": "0.000002",
+      "fee": "0",
+      "created_at": "2026-12-10T13:20:20.000Z",
+      "asset_index": 0
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000a1",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tx_signature": "sigL",
+      "side": "long",
+      "size": "1000000",
+      "price": "2",
+      "fee": "0",
+      "created_at": "2026-12-10T13:20:10.000Z",
+      "asset_index": 0
+    }
+  ],
+  "queryTradesForCandles": [
+    {
+      "price": "2",
+      "size": "1000000",
+      "created_at": "2026-12-10T13:20:10.000Z"
+    },
+    {
+      "price": "0.000002",
+      "size": "1000000",
+      "created_at": "2026-12-10T13:20:20.000Z"
+    },
+    {
+      "price": "2",
+      "size": "1000000",
+      "created_at": "2026-12-10T13:20:30.000Z"
+    }
+  ],
+  "bucketCandles(queryTradesForCandles rows, 60s)": {
+    "s": "ok",
+    "t": [
+      1796908800
+    ],
+    "o": [
+      2
+    ],
+    "h": [
+      2
+    ],
+    "l": [
+      0.000002
+    ],
+    "c": [
+      2
+    ],
+    "v": [
+      "3000000"
+    ]
+  },
+  "queryCandlesAggregated 60s lot{6,anchor 2e-6}": {
+    "udf": {
+      "s": "ok",
+      "t": [
+        1796908800
+      ],
+      "o": [
+        0.000002
+      ],
+      "h": [
+        0.000002
+      ],
+      "l": [
+        0.000002
+      ],
+      "c": [
+        0.000002
+      ],
+      "v": [
+        "3000000"
+      ]
+    },
+    "truncated": false,
+    "anchorDependent": true
+  },
+  "queryCandlesAggregated 60s lot{6,anchor null}": {
+    "udf": {
+      "s": "ok",
+      "t": [
+        1796908800
+      ],
+      "o": [
+        2
+      ],
+      "h": [
+        2
+      ],
+      "l": [
+        0.000002
+      ],
+      "c": [
+        0.000002
+      ],
+      "v": [
+        "3000000"
+      ]
+    },
+    "truncated": false,
+    "anchorDependent": false
+  },
+  "queryCandlesAggregated 60s lot undefined": {
+    "udf": {
+      "s": "ok",
+      "t": [
+        1796908800
+      ],
+      "o": [
+        2
+      ],
+      "h": [
+        2
+      ],
+      "l": [
+        0.000002
+      ],
+      "c": [
+        0.000002
+      ],
+      "v": [
+        "3000000"
+      ]
+    },
+    "truncated": false,
+    "anchorDependent": false
+  },
+  "queryLastTradeSeed lot{6,anchor 2e-6}": {
+    "price": 0.000002,
+    "anchorDependent": false
+  },
+  "queryLastTradeSeed lot{6,anchor null}": {
+    "price": 0.000002,
+    "anchorDependent": false
+  },
+  "queryStatsAggregate": {
+    "marketCount": 1,
+    "uniqueTraders": 1,
+    "trades24h": 3,
+    "volume24hRaw": "4"
+  },
+  "queryLeaderboard 24h": [
+    {
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tradeCount": 3,
+      "totalVolume": 4.000002,
+      "lastTradeAt": "2026-12-10T13:20:30.000Z"
+    }
+  ],
+  "queryLeaderboard 7d": [
+    {
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tradeCount": 3,
+      "totalVolume": 4.000002,
+      "lastTradeAt": "2026-12-10T13:20:30.000Z"
+    }
+  ],
+  "queryLeaderboard alltime": [
+    {
+      "trader": "PLXTrader1111111111111111111111111111111111",
+      "tradeCount": 3,
+      "totalVolume": 4.000002,
+      "lastTradeAt": "2026-12-10T13:20:30.000Z"
+    }
+  ],
+  "queryTraderStatsAggregate": {
+    "totalTrades": 3,
+    "longTrades": 2,
+    "shortTrades": 1,
+    "totalVolume": "4000002",
+    "totalFees": "0",
+    "feesRecorded": 0,
+    "tradesMissingPrice": 0,
+    "uniqueMarkets": 1,
+    "firstTradeAt": "2026-12-10T13:20:10.000Z",
+    "lastTradeAt": "2026-12-10T13:20:30.000Z"
+  },
+  "queryTraderStatsRows": [
+    {
+      "side": "long",
+      "size": "1000000",
+      "price": "2",
+      "fee": "0",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "created_at": "2026-12-10T13:20:10.000Z"
+    },
+    {
+      "side": "short",
+      "size": "1000000",
+      "price": "0.000002",
+      "fee": "0",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "created_at": "2026-12-10T13:20:20.000Z"
+    },
+    {
+      "side": "long",
+      "size": "1000000",
+      "price": "2",
+      "fee": "0",
+      "slab_address": "PLXLot6Market1111111111111111111111111111111",
+      "created_at": "2026-12-10T13:20:30.000Z"
+    }
+  ],
+  "queryTraderTradesPage": {
+    "trades": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000a3",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigE",
+        "side": "long",
+        "size": "1000000",
+        "price": "2",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:30.000Z",
+        "asset_index": 0
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a2",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigT",
+        "side": "short",
+        "size": "1000000",
+        "price": "0.000002",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:20.000Z",
+        "asset_index": 0
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigL",
+        "side": "long",
+        "size": "1000000",
+        "price": "2",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:10.000Z",
+        "asset_index": 0
+      }
+    ],
+    "total": 3
+  },
+  "queryTraderTradesPage slab": {
+    "trades": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000a3",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigE",
+        "side": "long",
+        "size": "1000000",
+        "price": "2",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:30.000Z",
+        "asset_index": 0
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a2",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigT",
+        "side": "short",
+        "size": "1000000",
+        "price": "0.000002",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:20.000Z",
+        "asset_index": 0
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "slab_address": "PLXLot6Market1111111111111111111111111111111",
+        "trader": "PLXTrader1111111111111111111111111111111111",
+        "tx_signature": "sigL",
+        "side": "long",
+        "size": "1000000",
+        "price": "2",
+        "fee": "0",
+        "created_at": "2026-12-10T13:20:10.000Z",
+        "asset_index": 0
+      }
+    ],
+    "total": 3
+  },
+  "tradeFeed poll#1 (cursor = now-15s)": {
+    "n": 3
+  },
+  "tradeFeed emitted": [
+    {
+      "id": "00000000-0000-0000-0000-0000000000a1",
+      "price": 2,
+      "priceLotExp": null,
+      "size": 1000000,
+      "side": "long"
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000a2",
+      "price": 0.000002,
+      "priceLotExp": 0,
+      "size": 1000000,
+      "side": "short"
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000a3",
+      "price": 0.000002,
+      "priceLotExp": 0,
+      "size": 1000000,
+      "side": "long"
+    }
+  ]
+}

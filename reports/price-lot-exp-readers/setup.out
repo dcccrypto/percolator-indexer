@@ -1,0 +1,10 @@
+NOTICE:  database "plx" does not exist, skipping
+migrations applied: 26 files (25 supabase/migrations + 1 migrations/) at 9d8a905e2dbc704842ce5756ee68ae35901a5c3d, 0 failed
+PostgreSQL 16.14 (Homebrew) on aarch64-a
+price numeric nullable=YES default=none
+price_lot_exp smallint nullable=YES default=none
+size numeric nullable=YES default=none
+/Library/Developer/CommandLineTools/usr/bin/install_name_tool: warning: changes being made to the file will invalidate the code signature in: /tmp/idx-ple-20261210/prest/postgrest/16.6/bin/postgrest
+/Library/Developer/CommandLineTools/usr/bin/install_name_tool: warning: changes being made to the file will invalidate the code signature in: /tmp/idx-ple-20261210/prest/postgrest/16.6/bin/postgrest
+postgrest root HTTP 200
+PostgREST 16.6
