@@ -1,0 +1,145 @@
+[
+  {
+    "case": "U1 syncVolumeForAllDBMarkets, 1500 markets traded in 24h",
+    "site": "src/services/StatsCollector.ts:592",
+    "seeded": 1500,
+    "realRollupRows": 1500,
+    "rpcRowsSeenByClient": 1000,
+    "rpcError": null,
+    "marketsUpdated": 1000,
+    "marketsLeftStale": 500,
+    "staleVolSum": "499500",
+    "realTotalVolume24h": 9000,
+    "storedTotalVolume24h": 505500,
+    "requests": 2,
+    "pages": [
+      "POST 200 rows=1000 cr=0-999/* /rpc/volume_24h_by_slab",
+      "POST 200 rows=null cr=*/* /market_stats?on_conflict=slab_address&columns=\"slab_address\",\"volume_24h\",\"trade_count_24"
+    ]
+  },
+  {
+    "case": "U1 syncVolumeForAllDBMarkets, 900 markets traded in 24h",
+    "site": "src/services/StatsCollector.ts:592",
+    "seeded": 900,
+    "realRollupRows": 900,
+    "rpcRowsSeenByClient": 900,
+    "rpcError": null,
+    "marketsUpdated": 900,
+    "marketsLeftStale": 0,
+    "staleVolSum": "0",
+    "realTotalVolume24h": 5400,
+    "storedTotalVolume24h": 5400,
+    "requests": 2,
+    "pages": [
+      "POST 200 rows=900 cr=0-899/* /rpc/volume_24h_by_slab",
+      "POST 200 rows=null cr=*/* /market_stats?on_conflict=slab_address&columns=\"slab_address\",\"volume_24h\",\"trade_count_24"
+    ]
+  },
+  {
+    "case": "U1b syncVolumeForAllDBMarkets, 1500 markets, no prior market_stats",
+    "site": "src/services/StatsCollector.ts:592",
+    "seeded": 1500,
+    "realMarketsWithVolume": 1500,
+    "marketStatsRowsAfterCycle1to3": [
+      1000,
+      1000,
+      1000
+    ],
+    "requests": 6,
+    "pages": [
+      "POST 200 rows=1000 cr=0-999/* /rpc/volume_24h_by_slab",
+      "POST 201 rows=null cr=*/* /market_stats?on_conflict=slab_address&columns=\"slab_address\",\"volume_24h\",\"trade_count_24",
+      "POST 200 rows=1000 cr=0-999/* /rpc/volume_24h_by_slab",
+      "POST 200 rows=null cr=*/* /market_stats?on_conflict=slab_address&columns=\"slab_address\",\"volume_24h\",\"trade_count_24",
+      "POST 200 rows=1000 cr=0-999/* /rpc/volume_24h_by_slab",
+      "POST 200 rows=null cr=*/* /market_stats?on_conflict=slab_address&columns=\"slab_address\",\"volume_24h\",\"trade_count_24"
+    ]
+  },
+  {
+    "case": "U2 insertTradeRows upsert ... select(), 1500 new rows in one call",
+    "site": "src/db/insertTradeRow.ts:219",
+    "seeded": 1500,
+    "returnedKeys": 1500,
+    "rowsInDb": 1500,
+    "requests": 1,
+    "pages": [
+      "POST 201 rows=1500 cr=*/* /trades?on_conflict=tx_signature,asset_index,leg_index&columns=\"slab_address\",\"trader\",\"si"
+    ]
+  },
+  {
+    "case": "P1 getMarketRows, 1500 markets",
+    "site": "src/db/marketRows.ts:76",
+    "seeded": 1500,
+    "returned": 1500,
+    "distinct": 1500,
+    "requests": 3,
+    "pages": [
+      "GET 200 rows=1000 cr=0-999/* /markets?select=slab_address,indexer_excluded,keeper_status&network=eq.devnet&order=slab_a",
+      "GET 200 rows=500 cr=0-499/* /markets?select=slab_address,indexer_excluded,keeper_status&network=eq.devnet&slab_address",
+      "GET 200 rows=0 cr=*/* /markets?select=slab_address,indexer_excluded,keeper_status&network=eq.devnet&slab_address"
+    ]
+  },
+  {
+    "case": "P2 fetchStoredLegsMany, 1 tx with 1500 legs",
+    "site": "src/db/storedLegs.ts:65",
+    "seeded": 1500,
+    "returnedMany": 1500,
+    "returnedSingle": 1500,
+    "requests": 6,
+    "pages": [
+      "GET 206 rows=1000 cr=0-999/1500 /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu",
+      "GET 200 rows=500 cr=0-499/* /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu",
+      "GET 200 rows=0 cr=*/* /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu",
+      "GET 206 rows=1000 cr=0-999/1500 /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu",
+      "GET 200 rows=500 cr=0-499/* /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu",
+      "GET 200 rows=0 cr=*/* /trades?select=id,tx_signature,slab_address,asset_index,leg_index,trader,side,size,is_liqu"
+    ]
+  },
+  {
+    "case": "P3 lp loadEvents, 1 user with 1500 events",
+    "site": "src/lpVault/store.ts:318",
+    "seeded": 1500,
+    "returned": 1500,
+    "requests": 3,
+    "pages": [
+      "GET 200 rows=1000 cr=0-999/* /lp_vault_events?select=signature,ix_index,kind,slot,market_slab,lp_mint,collateral_atoms:",
+      "GET 200 rows=500 cr=1000-1499/* /lp_vault_events?select=signature,ix_index,kind,slot,market_slab,lp_mint,collateral_atoms:",
+      "GET 200 rows=0 cr=*/* /lp_vault_events?select=signature,ix_index,kind,slot,market_slab,lp_mint,collateral_atoms:"
+    ]
+  },
+  {
+    "case": "P4 lp loadEventsMany, 20 users x 100 events",
+    "site": "src/lpVault/store.ts:423",
+    "seeded": 2000,
+    "returned": 2000,
+    "requests": 3,
+    "pages": [
+      "GET 200 rows=1000 cr=0-999/* /lp_vault_events?select=registry,user_wallet,signature,ix_index,kind,slot,market_slab,lp_m",
+      "GET 200 rows=1000 cr=1000-1999/* /lp_vault_events?select=registry,user_wallet,signature,ix_index,kind,slot,market_slab,lp_m",
+      "GET 200 rows=0 cr=*/* /lp_vault_events?select=registry,user_wallet,signature,ix_index,kind,slot,market_slab,lp_m"
+    ]
+  },
+  {
+    "case": "P5 cleanup-corrupted-stats fetchAll, 1500 bad-decimal markets",
+    "site": "src/scripts/cleanup-corrupted-stats.ts:38",
+    "seeded": 1500,
+    "found": "Found 1500 markets with invalid decimals",
+    "stillBad": 0,
+    "last": "THREW [object Object]",
+    "requests": 1504,
+    "pages": [
+      "GET 200 rows=1000 cr=0-999/* /markets?select=slab_address,decimals,mint_address&network=eq.devnet&or=(decimals.gt.18,de",
+      "GET 200 rows=500 cr=0-499/* /markets?select=slab_address,decimals,mint_address&network=eq.devnet&or=(decimals.gt.18,de",
+      "GET 200 rows=0 cr=*/* /markets?select=slab_address,decimals,mint_address&network=eq.devnet&or=(decimals.gt.18,de",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000001&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000002&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000003&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000004&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000005&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000006&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000007&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000008&network=eq.devnet",
+      "PATCH 204 rows=null cr=0-0/* /markets?slab_address=eq.Slab0000000000000000000000000000000000000009&network=eq.devnet"
+    ]
+  }
+]
