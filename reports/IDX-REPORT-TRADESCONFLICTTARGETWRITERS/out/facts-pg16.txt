@@ -1,0 +1,34 @@
+Null display is "<NULL>".
+  server_version  
+------------------
+ 16.14 (Homebrew)
+
+### unique indexes / constraints on public.trades after all migrations
+          index          | uniq | pk | nulls_not_distinct | valid | predicate |                                                                def                                                                 
+-------------------------+------+----+--------------------+-------+-----------+------------------------------------------------------------------------------------------------------------------------------------
+ trades_pkey             | t    | t  | f                  | t     | <NULL>    | CREATE UNIQUE INDEX trades_pkey ON public.trades USING btree (id)
+ uq_trades_sig_asset_leg | t    | f  | t                  | t     | <NULL>    | CREATE UNIQUE INDEX uq_trades_sig_asset_leg ON public.trades USING btree (tx_signature, asset_index, leg_index) NULLS NOT DISTINCT
+
+### all indexes on trades (for completeness)
+            indexname             |                                                                                          indexdef                                                                                          
+----------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ brin_trades_created_at           | CREATE INDEX brin_trades_created_at ON public.trades USING brin (created_at)
+ idx_trades_network               | CREATE INDEX idx_trades_network ON public.trades USING btree (network, slab_address, created_at DESC)
+ idx_trades_position_lookup_cover | CREATE INDEX idx_trades_position_lookup_cover ON public.trades USING btree (trader, slab_address, asset_index, network, id) INCLUDE (side, size, is_liquidation, created_at, tx_signature)
+ idx_trades_slab                  | CREATE INDEX idx_trades_slab ON public.trades USING btree (slab_address, created_at DESC)
+ idx_trades_trader_created        | CREATE INDEX idx_trades_trader_created ON public.trades USING btree (trader, created_at DESC)
+ idx_trades_volume_24h            | CREATE INDEX idx_trades_volume_24h ON public.trades USING btree (network, created_at) INCLUDE (slab_address, size) WHERE ((is_liquidation = false) AND (size IS NOT NULL))
+ trades_pkey                      | CREATE UNIQUE INDEX trades_pkey ON public.trades USING btree (id)
+ uq_trades_sig_asset_leg          | CREATE UNIQUE INDEX uq_trades_sig_asset_leg ON public.trades USING btree (tx_signature, asset_index, leg_index) NULLS NOT DISTINCT
+
+### key columns
+   attname    |           type           | not_null |       dflt        
+--------------+--------------------------+----------+-------------------
+ id           | uuid                     | t        | gen_random_uuid()
+ slab_address | text                     | t        | <NULL>
+ tx_signature | text                     | f        | <NULL>
+ asset_index  | integer                  | t        | 0
+ leg_index    | smallint                 | t        | 0
+ network      | text                     | t        | 'devnet'::text
+ created_at   | timestamp with time zone | f        | now()
+

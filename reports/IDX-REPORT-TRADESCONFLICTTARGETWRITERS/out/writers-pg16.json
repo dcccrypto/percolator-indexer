@@ -1,0 +1,432 @@
+{
+  "pg": "16.14 (Homebrew)",
+  "results": [
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C1 new row",
+      "calls": [
+        "ok [{\"tx_signature\":\"PsNYh9qJqUVQ2USYniGSLufhvb4ZHwi5uYCLqksuCcAhatRXTAruh2H2KkkT8emGrtoYoAWn7CEqDdqgnstCHMhZ\",\"asset_index\":0,\"leg_index\":0}]"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C2 exact duplicate",
+      "calls": [
+        "ok [{\"tx_signature\":\"vzfAQXzZ16rU6cd7RK9FyPVhj14RBRcStpyEW1EWWjRDJtiM4Uee6SqaUijFb6GwTKwJudmEGwJnJP5poiMyWnop\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok []"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C2b same key diff payload",
+      "calls": [
+        "ok [{\"tx_signature\":\"TEYhTCaqBLse7Ryexozvh9qdQBFSRgr21Bf4ayWZTVZ5KTh8FA4TsLPf3BoL9ZpmxpSsrEcHkvFotigu5NsCKgnc\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok []"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted",
+      "note": "first write kept"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C2c dup inside one batch",
+      "calls": [
+        "ok [{\"tx_signature\":\"zUiUhTfXEMEkYAyF3hGgVMhWJyHGfC529LtuNJSLXeMdwCcznqF9rS6sGUPjXrxvPjNzRpHcifM3Dkof4edWrRcK\",\"asset_index\":0,\"leg_index\":0}]"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C3 same sig diff leg",
+      "calls": [
+        "ok [{\"tx_signature\":\"XbZE1en26FiSd6GRE41XRwzykDTFQzV1h1HABLzbjwd8kWo1Q2qgfrRrRwnfYVmZhoVNcosMJLVngUWtRaeYZLS4\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok [{\"tx_signature\":\"XbZE1en26FiSd6GRE41XRwzykDTFQzV1h1HABLzbjwd8kWo1Q2qgfrRrRwnfYVmZhoVNcosMJLVngUWtRaeYZLS4\",\"asset_index\":0,\"leg_index\":1}]"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 0/1:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C3b same sig diff asset",
+      "calls": [
+        "ok [{\"tx_signature\":\"4q6Y1BsiMxYjW6LHTXk7MUbzm3eAC1TRAqCk8VQURabnEVeke6mSKXuFM1jujJ44zq744gAXX4bme93yUS8BLekJ\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok [{\"tx_signature\":\"4q6Y1BsiMxYjW6LHTXk7MUbzm3eAC1TRAqCk8VQURabnEVeke6mSKXuFM1jujJ44zq744gAXX4bme93yUS8BLekJ\",\"asset_index\":1,\"leg_index\":0}]"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 1/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C3c batch known+new leg",
+      "calls": [
+        "ok [{\"tx_signature\":\"b54WC25xtrCgVJ1DZYv3PGy9E6duw9FATsDFc8u9tUFJhgo841YHYNGWqVemERgb6uynoBFLa9VV2yMXgNDgWfdb\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok [{\"tx_signature\":\"b54WC25xtrCgVJ1DZYv3PGy9E6duw9FATsDFc8u9tUFJhgo841YHYNGWqVemERgb6uynoBFLa9VV2yMXgNDgWfdb\",\"asset_index\":0,\"leg_index\":1}]"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 0/1:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4 NULL leg_index",
+      "calls": [
+        "throw insertTradeRows failed: null value in column \"leg_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4b NULL asset_index",
+      "calls": [
+        "throw insertTradeRows failed: null value in column \"asset_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4c undefined leg_index in batch",
+      "calls": [
+        "throw insertTradeRows failed: null value in column \"leg_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud",
+      "note": "whole batch: valid leg 0 rides with it"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4d NULL leg + valid row, one batch",
+      "calls": [
+        "throw insertTradeRows failed: null value in column \"leg_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 1,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud (lost if caller drops)",
+      "note": "expected=1 valid row"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4e NULL tx_signature",
+      "calls": [
+        "throw trade row is missing tx_signature — it is part of the dedupe key, so a row without one cannot be deduplicated against anything and would col"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C1 new row",
+      "calls": [
+        "ok true"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C2 exact duplicate",
+      "calls": [
+        "ok true",
+        "ok false"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C2b same key diff payload",
+      "calls": [
+        "ok true",
+        "ok false"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted",
+      "note": "first write kept"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C3 same sig diff leg",
+      "calls": [
+        "ok true",
+        "ok true"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 0/1:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C3b same sig diff asset",
+      "calls": [
+        "ok true",
+        "ok true"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 1/0:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C4 NULL leg_index",
+      "calls": [
+        "throw insertTradeRow failed: null value in column \"leg_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C4b NULL asset_index",
+      "calls": [
+        "throw insertTradeRow failed: null value in column \"asset_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C4c undefined leg_index",
+      "calls": [
+        "ok true",
+        "ok false"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted",
+      "note": "key omitted -> DB DEFAULT leg_index 0; a 2nd distinct leg also missing it would dedupe onto (sig,a,0). Unreachable: IndexerTradeRow.leg_index is `number`, every producer sets it"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select)",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "C4f undefined leg_index, 1-row batch",
+      "calls": [
+        "throw insertTradeRows failed: null value in column \"leg_index\" of relation \"trades\" violates not-null constraint"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud",
+      "note": "array body: PostgREST fills a missing key with NULL (no Prefer missing=default) -> 23502, unlike W2's object body"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61)",
+      "onConflict": null,
+      "kase": "C4e NULL tx_signature",
+      "calls": [
+        "throw trade row is missing tx_signature — it is part of the dedupe key, so a row without one cannot be deduplicated against anything and would col"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "refused-loud"
+    },
+    {
+      "writer": "W1+W2",
+      "site": "both",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "RACE 12 concurrent same key",
+      "calls": [
+        "ok true",
+        "ok []",
+        "ok false",
+        "ok []",
+        "ok false",
+        "ok []",
+        "ok false",
+        "ok []",
+        "ok false",
+        "ok []",
+        "ok false",
+        "ok []"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1.5",
+      "outcome": "accepted",
+      "note": "calls reporting new=1"
+    },
+    {
+      "writer": "backfill-price-zero-trades update",
+      "site": "src/scripts/backfill-price-zero-trades.ts:321-327 (.update by id)",
+      "onConflict": null,
+      "kase": "update price 0->7 x2 (C1-C4 n/a: update only)",
+      "calls": [
+        "ok 1",
+        "ok 0"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:7",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRows",
+      "site": "src/db/insertTradeRow.ts:212-219 (.upsert ignoreDuplicates + select) retry",
+      "onConflict": "tx_signature,asset_index,leg_index",
+      "kase": "R1 new+dup+diff leg, column missing",
+      "calls": [
+        "ok [{\"tx_signature\":\"DpFjqyqEVqig1Yys7SnPj3cn1yKnmysagP6SQUyEi43wdxJsb5MyySvjnG9hAh6ggwij82WjcvePhHdrhbue8bFp\",\"asset_index\":0,\"leg_index\":0}]",
+        "ok []",
+        "ok [{\"tx_signature\":\"DpFjqyqEVqig1Yys7SnPj3cn1yKnmysagP6SQUyEi43wdxJsb5MyySvjnG9hAh6ggwij82WjcvePhHdrhbue8bFp\",\"asset_index\":0,\"leg_index\":1}]"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 0/1:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "insertTradeRow",
+      "site": "src/db/insertTradeRow.ts:57,59 (.insert, 23505 swallowed at :61) retry",
+      "onConflict": null,
+      "kase": "R1 new+dup+diff leg, column missing",
+      "calls": [
+        "ok true",
+        "ok false",
+        "ok true"
+      ],
+      "expected": 2,
+      "stored": 2,
+      "keys": "0/0:1.5 0/1:1.5",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "control",
+      "site": "raw upsert",
+      "onConflict": "leg_index,asset_index,tx_signature",
+      "kase": "new + exact dup",
+      "calls": [
+        "ok 1",
+        "ok 0"
+      ],
+      "expected": 1,
+      "stored": 1,
+      "keys": "0/0:1",
+      "outcome": "accepted"
+    },
+    {
+      "writer": "control",
+      "site": "raw upsert",
+      "onConflict": "tx_signature,leg_index",
+      "kase": "new + exact dup",
+      "calls": [
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "42P10"
+    },
+    {
+      "writer": "control",
+      "site": "raw upsert",
+      "onConflict": "tx_signature,asset_index,leg_index,network",
+      "kase": "new + exact dup",
+      "calls": [
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "42P10"
+    },
+    {
+      "writer": "control",
+      "site": "raw upsert",
+      "onConflict": "tx_signature",
+      "kase": "new + exact dup",
+      "calls": [
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        "throw 42P10 there is no unique or exclusion constraint matching the ON CONFLICT specification"
+      ],
+      "expected": 0,
+      "stored": 0,
+      "keys": "",
+      "outcome": "42P10"
+    }
+  ]
+}
