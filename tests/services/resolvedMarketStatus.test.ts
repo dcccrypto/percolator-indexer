@@ -10,7 +10,7 @@
  * Resolved market got an `active` row. markets.status allows active|closed|paused; a Resolved market is `paused`
  * (still listed, so users can close and withdraw; `closed` would hide it).
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -62,12 +62,8 @@ const LIVE = FIXTURE.markets.find((m) => m.mode === 0)!;
 const accounts = FIXTURE.markets.map((m) => ({ pubkey: new PublicKey(m.slab), data: new Uint8Array(Buffer.from(m.data, "base64")) }));
 const parsedByMint = new Map(FIXTURE.markets.map((m) => [m.mint, m.mintParsed]));
 
-beforeEach(() => {
-  H.rows.length = 0;
-  H.dbRows = [];
-  H.writes = [];
-  H.db = false;
-  H.conn = {
+function makeConn(): any {
+  return {
     rpcEndpoint: "http://127.0.0.1:0", // not helius -> DAS lookup returns null without a request
     getProgramAccounts: async (_p: unknown, o: any) =>
       accounts.map((a) => ({
@@ -90,6 +86,27 @@ beforeEach(() => {
         return a ? { data: Buffer.from(a.data), owner: PROGRAM_ID, lamports: 1, executable: false } : null;
       }),
   };
+}
+
+// The test bodies use only in-memory fakes (no timers, no network) and take ~10 ms each. The one outlier in the gate logs
+// (131 s, over the 60 s test timeout) was the FIRST test: it paid the cold first-call cost of discovery + registration while
+// the host was starved (full suite at background priority). Pay that cost once here, under the hook timeout, so no test
+// body is charged for it. The assertions below are unchanged.
+beforeAll(async () => {
+  H.conn = makeConn();
+  const discovered = await discoverV17Markets(H.conn, PROGRAM_ID);
+  await discoverV17Markets(H.conn, PROGRAM_ID, undefined, { light: true });
+  const provider = { getMarkets: () => new Map(discovered.map((m) => [m.slabAddress.toBase58(), { market: m }])) };
+  await (new StatsCollector(provider as any) as any).doSyncMarkets();
+  H.rows.length = 0;
+}, 300_000);
+
+beforeEach(() => {
+  H.rows.length = 0;
+  H.dbRows = [];
+  H.writes = [];
+  H.db = false;
+  H.conn = makeConn();
 });
 
 /**
