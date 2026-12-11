@@ -6,6 +6,14 @@ import { describe, it, expect, afterAll } from "vitest";
 import http from "node:http";
 import { gunzipSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
+// Loaded at collection, outside every test's timeout: under the agent host's Background throttle the
+// Sentry SDK (+OTel) and web3.js imports alone take 10-70 s, which timed out the first test at 60 s.
+// sentry.js is the module shared's barrel re-exports (dist/index.js `export * from "./sentry.js"`),
+// so initSentry/captureException are shared's real ones; the barrel would also load supabase and the
+// Solana send stack, which this file never uses. Nothing here runs Sentry.init until the first test.
+import * as Sentry from "@sentry/node";
+import { Connection } from "@solana/web3.js";
+import { initSentry, captureException } from "@percolatorct/shared/dist/sentry.js";
 
 // Variable path: on the old code the module does not exist, so the end-to-end test runs without
 // the scrubber and fails on the leak instead of on a missing import.
@@ -29,15 +37,9 @@ const WH_KEY = fake("HELIUSWH2");
 const DISCORD_TOKEN = fake("DISCORD8");
 const FILTERED_ = "[Filtered]";
 
-// shared's real initSentry/captureException, from the module its barrel re-exports (dist/index.js:
-// `export * from "./sentry.js"`). The barrel also loads web3.js, supabase and the Solana send stack,
-// which under gate load took most of this file's 18-73 s; sentry.js imports only @sentry/node.
-const loadSharedSentry = () => import("@percolatorct/shared/dist/sentry.js");
-
-// Explicit drain instead of polling: resolves once every captured event has been processed and the
-// transport has delivered it to the stub ingest, so `envelopes` is complete when it returns.
+// Explicit drain instead of polling every 100 ms: resolves once every captured event has been
+// processed and the transport has delivered it to the stub ingest, so `envelopes` is complete.
 async function flushSentry(): Promise<void> {
-  const Sentry = await import("@sentry/node");
   expect(await Sentry.flush(30_000)).toBe(true);
 }
 
@@ -67,7 +69,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     servers.push(sentry, ok);
 
     process.env.SENTRY_DSN = `http://FAKESENTRYPUB7@127.0.0.1:${port(sentry)}/1`;
-    const { initSentry, captureException } = await loadSharedSentry();
     initSentry("indexer");
     const scrub = await loadScrub();
     // Empty env: the patterns alone must catch these, without knowing the configured values.
@@ -98,7 +99,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
   }, 60_000);
 
   it("a sampled transaction is still sent, and carries no api-key", async () => {
-    const Sentry = await import("@sentry/node");
     // shared samples 10% of transactions; force this one. The event holds live scopes in
     // sdkProcessingMetadata, which the scrubber must leave alone (walking them threw and dropped it).
     Sentry.getClient()!.getOptions().tracesSampleRate = 1;
@@ -115,8 +115,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
   // J-20261122-IDX-BUG-SENTRYSCRUBNONPLAINLEAK: scrubDeep returned class instances untouched, but
   // Sentry serialises them (toJSON(), else own enumerable props), so a key inside one was sent as is.
   it("class instances in extra and console breadcrumbs ship scrubbed (web3 Connection, toJSON, bytes)", async () => {
-    const { captureException } = await loadSharedSentry();
-    const { Connection } = await import("@solana/web3.js");
     const k = (n: string) => fake(`NP${n}KEY`);
     const keys = ["CLASS", "TOJSON", "CONN", "CONSOLE", "BYTES", "MAP", "HDRS", "CAUSE", "ERRPROP"].map(k);
     const u = (n: string) => `${base}/?api-key=${k(n)}`;
@@ -155,7 +153,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     expect.soft(ev()!).toContain(`"href":"${base}/?api-key=[Filtered]"`);
     expect.soft(conn.rpcEndpoint).toBe(u("CONN"));
     // The console breadcrumb hook scrubs a copy of the args, not the array the console then prints.
-    const Sentry = await import("@sentry/node");
     const args: unknown[] = ["rpc client", new Holder(u("CONSOLE"))];
     Sentry.addBreadcrumb({ category: "console", data: { arguments: args } });
     expect.soft(args[1]).toBeInstanceOf(Holder);
