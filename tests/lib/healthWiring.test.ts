@@ -30,10 +30,15 @@ beforeAll(async () => {
 
   const start = source.indexOf('app.get("/health"');
   expect(start, "/health route not found in src/index.ts").toBeGreaterThan(-1);
-  // Up to the next top-level route/mount registration.
+  // Up to the handler's own closing "\n});" (top level, column 0) or the next
+  // top-level route/mount registration, whichever comes first. Stopping only at
+  // the next route let top-level code between the two (e.g. the chain-slot cache
+  // added with /health/lag, #478) be scanned as if it were the handler.
   const rest = source.slice(start + 1);
-  const end = rest.search(/\napp\.(get|post|use|route|all)\(/);
-  handler = end === -1 ? rest : rest.slice(0, end);
+  const close = rest.indexOf("\n});");
+  const next = rest.search(/\napp\.(get|post|use|route|all)\(/);
+  const ends = [close === -1 ? -1 : close + "\n});".length, next].filter((n) => n > -1);
+  handler = ends.length === 0 ? rest : rest.slice(0, Math.min(...ends));
 });
 
 describe("#163: /health wiring", () => {
