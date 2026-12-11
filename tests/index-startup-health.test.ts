@@ -138,7 +138,7 @@ beforeAll(async () => {
 beforeEach(setup);
 afterEach(teardown);
 
-// The first test pays the real index.ts import (~10 s at load 30), so the default 10 s is too tight here.
+// The cold index.ts import is paid once in beforeAll above; the 60 s timeout is only a safety margin.
 describe("HUNG-RPC: /health before the first discovery finishes", { timeout: 60_000 }, () => {
   it("listens while discovery is held: /health 503 starting, webhook 503 + Retry-After; then 200 ok once started", async () => {
     let release!: () => void;
