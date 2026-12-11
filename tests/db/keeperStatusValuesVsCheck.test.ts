@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = join(__dirname, "..", "..");
 const MIGRATIONS = join(ROOT, "supabase", "migrations");
@@ -84,7 +84,8 @@ function parseKeeperStatusSchema(files: { name: string; sql: string }[]): Schema
       for (; i < sql.length && depth > 0; i++) {
         if (sql[i] === "'") {
           i = sql.indexOf("'", i + 1);
-          while (sql[i + 1] === "'") i = sql.indexOf("'", i + 2);
+          while (i !== -1 && sql[i + 1] === "'") i = sql.indexOf("'", i + 2);
+          if (i === -1) throw new Error(`${name}: unterminated string in CHECK`);
           continue;
         }
         if (sql[i] === "(") depth++;
@@ -152,12 +153,27 @@ function textValues(s: string): string[] {
 }
 
 /**
- * Type-check `files` (path -> source) in memory, no lib and no node_modules. Writes typed
+ * Minimal lib: the real one costs seconds to parse, but without a global Array the checker
+ * types `T[]` as `{}`, and a batch `.insert(rows)` would lose its element type.
+ */
+const LIB = `interface Array<T> { length: number; [n: number]: T; slice(s?: number, e?: number): T[];
+  map<U>(f: (v: T, i: number) => U): U[]; filter(f: (v: T, i: number) => unknown): T[]; concat(...x: (T | T[])[]): T[] }
+interface ReadonlyArray<T> { readonly length: number; readonly [n: number]: T; slice(s?: number, e?: number): T[];
+  map<U>(f: (v: T, i: number) => U): U[]; filter(f: (v: T, i: number) => unknown): T[]; concat(...x: (T | T[])[]): T[] }
+type Partial<T> = { [P in keyof T]?: T[P] }; type Required<T> = { [P in keyof T]-?: T[P] };
+type Readonly<T> = { readonly [P in keyof T]: T[P] }; type Pick<T, K extends keyof T> = { [P in K]: T[P] };
+type Exclude<T, U> = T extends U ? never : T; type Omit<T, K extends keyof any> = Pick<T, Exclude<keyof T, K>>;
+type Record<K extends keyof any, T> = { [P in K]: T };
+interface Boolean {} interface Function {} interface CallableFunction {} interface NewableFunction {}
+interface IArguments {} interface Number {} interface Object {} interface RegExp {} interface String {}
+interface Promise<T> {} interface TemplateStringsArray extends ReadonlyArray<string> {}`;
+
+/**
+ * Type-check `files` (path -> source) in memory with LIB and no node_modules. Writes typed
  * `any` are unresolvable.
  */
 function scanSources(files: Map<string, string>): Scan {
   const options: ts.CompilerOptions = {
-    noLib: true,
     noEmit: true,
     strict: true,
     allowJs: true,
@@ -168,10 +184,12 @@ function scanSources(files: Map<string, string>): Scan {
   };
   // Roots: files that name the column (or a KeeperStatus type) or call insert/upsert/update;
   // only they can carry a keeper_status value. Their direct relative imports load too, so an
-  // imported constant or type resolves; anything further away is `any` (a write of it fails
-  // as unresolvable, never silently passes).
+  // imported constant or type resolves. Anything further away, or a lib method LIB lacks, is
+  // `any`: an explicit `keeper_status: X` of it fails as unresolvable; an `any` payload row is
+  // skipped (the object literal that set its keeper_status is checked where it is built).
   const roots = [...files].filter(([, text]) => CANDIDATE.test(text)).map(([name]) => name);
-  const loaded = new Set(roots);
+  files = new Map(files).set("/lib.d.ts", LIB);
+  const loaded = new Set([...roots, "/lib.d.ts"]);
   for (const r of roots) {
     for (const { fileName: spec } of ts.preProcessFile(files.get(r)!, true, true).importedFiles) {
       if (!spec.startsWith(".")) continue;
@@ -246,15 +264,21 @@ function scanSources(files: Map<string, string>): Scan {
       for (const part of t.isUnion() ? t.types : [t]) {
         if (part.flags & ts.TypeFlags.Any) continue;
         const el = checker.getIndexTypeOfType(part, ts.IndexKind.Number) ?? part;
-        const sym = checker.getPropertyOfType(el, COLUMN);
-        if (sym) fromType("write", n, checker.getTypeOfSymbolAtLocation(sym, n), true);
+        // A union element type ((A | B)[]) has no keeper_status unless every member does.
+        for (const row of el.isUnion() ? el.types : [el]) {
+          const sym = checker.getPropertyOfType(row, COLUMN);
+          if (sym) fromType("write", n, checker.getTypeOfSymbolAtLocation(sym, n), true);
+        }
       }
     };
 
     const visit = (n: ts.Node): void => {
       // { keeper_status: X } / { keeper_status } in any object literal.
+      // .match({ keeper_status: X }) is a filter: a read.
       if (ts.isPropertyAssignment(n) && propName(n.name) === COLUMN) {
-        fromType("write", n, checker.getTypeAtLocation(n.initializer), true);
+        const call = n.parent.parent;
+        const isMatch = ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "match";
+        fromType(isMatch ? "read" : "write", n, checker.getTypeAtLocation(n.initializer), !isMatch);
       } else if (ts.isShorthandPropertyAssignment(n) && n.name.text === COLUMN) {
         const sym = checker.getShorthandAssignmentValueSymbol(n);
         if (sym) fromType("write", n, checker.getTypeOfSymbolAtLocation(sym, n), true);
@@ -327,9 +351,15 @@ for (const rel of tracked) {
 const fmt = (s: Site) => `${s.file}:${s.line} ${s.kind} '${s.value}'`;
 
 describe("markets.keeper_status: src values vs the migrations CHECK", () => {
-  const schema = parseKeeperStatusSchema(migrationFiles);
-  const scan = scanSources(srcFiles);
-  const check = schema.check ?? new Set<string>();
+  // In beforeAll, so a parse error is a named failure and the scan time shows in the test time.
+  let schema: SchemaState;
+  let scan: Scan;
+  let check: Set<string>;
+  beforeAll(() => {
+    schema = parseKeeperStatusSchema(migrationFiles);
+    scan = scanSources(srcFiles);
+    check = schema.check ?? new Set<string>();
+  });
 
   it("the migrations end with a keeper_status CHECK and a DEFAULT inside it", () => {
     expect(schema.check, "no markets_keeper_status_check after the last migration").not.toBeNull();
@@ -409,16 +439,21 @@ describe("keeper_status guard self-checks", () => {
           `export function g(k: KeeperStatus) { const keeper_status = k; return { keeper_status }; }`,
           `export function h(s: string) { return db.from("markets").insert({ keeper_status: s }); }`,
           `export function i() { return db.from("markets").insert({ keeper_status: null }); }`,
+          `export function j(rows: { keeper_status: string }[]) { return db.from("markets").upsert(rows); }`,
+          `export function k(rows: readonly { keeper_status: "batch1" }[]) { return db.from("markets").insert(rows); }`,
+          `export function l() { return db.from("markets").select("*").match({ keeper_status: "matched" }); }`,
+          `export function m(rows: { keeper_status: string }[]) { return db.from("markets").upsert(rows.slice(0, 500)); }`,
+          `export function n(r: Partial<{ keeper_status: string }>, u: ({ keeper_status: "u1" } | { slab: string })[]) { db.from("markets").update(r); return db.from("markets").upsert(u); }`,
         ].join("\n"),
       ],
     ]);
     const { sites, unresolved } = scanSources(files);
     const by = (k: Kind) => sites.filter((s) => s.kind === k).map((s) => s.value).sort();
-    expect(by("write")).toEqual(["active", "assigned", "frozen", "paused", "spread1", "x1", "x2"]);
-    expect(by("read")).toEqual(["filtered", "readme"]);
+    expect(by("write")).toEqual(["active", "assigned", "batch1", "frozen", "paused", "spread1", "u1", "x1", "x2"]);
+    expect(by("read")).toEqual(["filtered", "matched", "readme"]);
     expect(by("text")).toEqual(["texted"]);
-    expect(by("typed")).toEqual(["active", "paused", "spread1"]);
-    expect(unresolved.map((u) => `${u.line} ${u.why}`)).toEqual(["10 write of type string", "11 write of type null"]);
+    expect(by("typed")).toEqual(["active", "batch1", "paused", "spread1", "u1"]);
+    expect(unresolved.map((u) => `${u.line} ${u.why}`)).toEqual(["10 write of type string", "11 write of type null", "12 write of type string", "15 write of type string", "16 write of type string"]);
     expect(sites.find((s) => s.value === "frozen")).toMatchObject({ file: "src/w.ts", line: 3 });
   });
 });
