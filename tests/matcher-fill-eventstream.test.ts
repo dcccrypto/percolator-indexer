@@ -36,16 +36,20 @@ import { EventStreamService } from "../src/services/EventStreamService.js";
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/tradecpi/${n}.json`, import.meta.url), "utf8"));
 
-// `wait` is a real-time ms delay, or (fake-timer tests) a function that drives the clock.
-async function run(f: any, getAccountInfo: any, wait: number | (() => Promise<void>) = 50) {
+// Settles on the service's own handle() promise (the ws callback swallows it), not on a sleep. `drive` (fake-timer tests)
+// advances the clock while handle() is waiting on its retry backoff.
+async function run(f: any, getAccountInfo: any, drive?: () => Promise<unknown>) {
   let cb: (m: any) => void = () => {};
   const ws: any = { sub: () => {}, onNotification: (c: any) => { cb = c; }, close: () => {}, isOpen: true };
   const wrapperIx = f.tx.transaction.message.instructions.find((i: any) => i.programId === PROGRAM && i.data.length > 100);
   const svc = new EventStreamService({ ws, programId: PROGRAM, connection: { getAccountInfo } as any, autoIndex: true, knownSlabs: [wrapperIx.accounts[1]] });
+  const handled: Promise<unknown>[] = [];
+  const handle = (svc as any).handle.bind(svc);
+  (svc as any).handle = (m: any) => { const p = handle(m); handled.push(p.catch(() => undefined)); return p; };
   await svc.start();
   cb({ method: "transactionNotification", params: { result: f.tx } });
-  if (typeof wait === "function") await wait();
-  else await new Promise((r) => setTimeout(r, wait));
+  expect(handled).toHaveLength(1);
+  await Promise.all([drive?.(), ...handled]);
   return rowsOut.splice(0);
 }
 
