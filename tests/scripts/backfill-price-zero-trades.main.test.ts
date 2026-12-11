@@ -132,6 +132,26 @@ async function loadMain(argv: string[] = []) {
   return (await import("../../src/scripts/backfill-price-zero-trades.js")) as any;
 }
 
+/**
+ * Run main() on fake timers: the script sleeps 200 ms between groups of Helius
+ * batches (backfill-price-zero-trades.ts:268-270), which cost ~3 s of real
+ * waiting across the paging tests. Each pause is advanced instead of waited.
+ */
+async function runMainFast(main: () => Promise<any>) {
+  vi.useFakeTimers();
+  try {
+    let settled = false;
+    const p = main().finally(() => {
+      settled = true;
+    });
+    p.catch(() => {});
+    while (!settled) await vi.advanceTimersByTimeAsync(200);
+    await p;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const origArgv = process.argv;
 
 beforeEach(() => {
@@ -387,10 +407,11 @@ describe("backfill main()", () => {
       return jsonResponse(sigs.map((s) => enhanced(s, blob(2048, 1040, 1_000_000n))));
     });
     const { main } = await loadMain();
-    await main();
+    await runMainFast(main);
     const out = logs.join("\n");
     expect(out).toContain("Found 2500 price=0 trade(s)");
     expect(updateCalls).toHaveLength(2500);
+    expect(updateCalls.every((c) => c.patch.price === 1)).toBe(true);
     expect(new Set(updateCalls.map((c) => c.filters.find(([k]) => k === "id")![1])).size).toBe(2500);
     expect(out).toContain("2500 updated");
   }, 60_000);
@@ -403,10 +424,11 @@ describe("backfill main()", () => {
       return jsonResponse(sigs.map((s) => enhanced(s, blob(2048, 1040, 1_000_000n))));
     });
     const { main } = await loadMain();
-    await main();
+    await runMainFast(main);
     const out = logs.join("\n");
     expect(out).toContain("Found 1800 price=0 trade(s)");
     expect(updateCalls).toHaveLength(1800);
+    expect(updateCalls.every((c) => c.patch.price === 1)).toBe(true);
     expect(new Set(updateCalls.map((c) => c.filters.find(([k]) => k === "id")![1])).size).toBe(1800);
     // offsets advance by rows actually returned; no write happens before the last read
     expect(selectRanges.map(([f]) => f)).toEqual([0, 500, 1000, 1500, 1800]);
@@ -419,10 +441,11 @@ describe("backfill main()", () => {
       return jsonResponse(sigs.map((s) => enhanced(s, blob(2048, 1040, 1_000_000n))));
     });
     const { main } = await loadMain();
-    await main();
+    await runMainFast(main);
     // exactly one full page, then an empty page proves there is no more
     expect(selectRanges).toEqual([[0, 999], [1000, 1999]]);
     expect(updateCalls).toHaveLength(1000);
+    expect(updateCalls.every((c) => c.patch.price === 1)).toBe(true);
   }, 60_000);
 
   it("does not count an update that matched no row as fixed", async () => {
