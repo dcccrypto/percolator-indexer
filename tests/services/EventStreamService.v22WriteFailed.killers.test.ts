@@ -7,7 +7,7 @@
  *  - E14: if recordSkippedSignatures ever throws, the handler must still reject (never resolve on a v22 write failure).
  *  - E03: the stream retries the instruction write exactly 3 times (bounded; the pinned test only says >= 3).
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Keypair } from "@solana/web3.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
@@ -67,17 +67,34 @@ function run(sig: string): Promise<unknown> {
   return (svc as any).handle({ jsonrpc: "2.0", method: "transactionNotification", params: { result: parsed, subscription: 1 } });
 }
 
+// insertV22EventsWithRetry backs off 250 ms + 500 ms between its 3 attempts (a real 750 ms per test, ~3 s for the file).
+// Fake only setTimeout and drive it, so the same ordering is proven without the wait.
+async function settle<T>(p: Promise<T>): Promise<PromiseSettledResult<T>> {
+  let out: PromiseSettledResult<T> | undefined;
+  const done = p.then((value) => { out = { status: "fulfilled", value }; }, (reason) => { out = { status: "rejected", reason }; });
+  for (let i = 0; i < 200 && !out; i++) await vi.advanceTimersByTimeAsync(100);
+  await done;
+  return out!;
+}
+async function rejection(p: Promise<unknown>): Promise<unknown> {
+  const r = await settle(p);
+  if (r.status === "fulfilled") throw new Error("expected the handler to reject");
+  return r.reason;
+}
+
 describe("stream v22 write-failed killers", { timeout: 60_000 }, () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => { st.logStatus = "ok"; st.v22Calls = 0; st.recordDone = false; st.recordMode = "ok"; recordSkipped.mockClear(); });
 
   it("E03: the instruction-event write is tried exactly 3 times", async () => {
-    await expect(run("SIGRETRY")).rejects.toThrow();
+    expect(await rejection(run("SIGRETRY"))).toBeInstanceOf(Error);
     expect(st.v22Calls).toBe(3);
   });
 
   it("E20/E22: instruction AND log writes fail -> one record naming both, slab = the instruction events' slab", async () => {
     st.logStatus = "write_failed";
-    await expect(run("SIGTWO")).rejects.toThrow(
+    expect(((await rejection(run("SIGTWO"))) as Error).message).toContain(
       "v22 instruction events (1) write failed after retries; v22 log events (2) write failed (not retried) for SIGTWO",
     );
     expect(recordSkipped).toHaveBeenCalledTimes(1);
@@ -89,14 +106,14 @@ describe("stream v22 write-failed killers", { timeout: 60_000 }, () => {
 
   it("E13: the record is durable before the handler rejects", async () => {
     st.recordMode = "slow";
-    const err = await run("SIGSLOW").then(() => null, (e: unknown) => e);
+    const err = await rejection(run("SIGSLOW"));
     expect(err).toBeInstanceOf(Error);
     expect(st.recordDone).toBe(true);
   });
 
   it("E14: a throwing record sink still leaves the handler rejecting", async () => {
     st.recordMode = "throw";
-    await expect(run("SIGSINK")).rejects.toThrow(/v22 instruction events \(1\) write failed after retries for SIGSINK/);
+    expect(((await rejection(run("SIGSINK"))) as Error).message).toMatch(/v22 instruction events \(1\) write failed after retries for SIGSINK/);
     expect(recordSkipped).toHaveBeenCalledTimes(1);
   });
 });
