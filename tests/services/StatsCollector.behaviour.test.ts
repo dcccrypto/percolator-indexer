@@ -7,7 +7,7 @@
  * the janitorial sweep and the env-driven intervals. DB, RPC and timers are all fakes.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Keypair, PublicKey } from '@solana/web3.js';
+import { PublicKey } from '@solana/web3.js';
 
 const h = vi.hoisted(() => {
   const state = {
@@ -140,7 +140,16 @@ import {
   PLACEHOLDER_REGISTRATION_GRACE_MS,
 } from '../../src/services/StatsCollector.js';
 
-const newKey = () => Keypair.generate().publicKey;
+// Unique, cheap 32-byte keys (counter-based, never all-zero). Keypair.generate() does an ed25519
+// scalar-mult per key; registered(130) built ~520 of them and took 1.1 s under load. Nothing here
+// needs a key on the curve: the sweep only base58-encodes / decodes them.
+let keySeq = 0;
+const newKey = () => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, ++keySeq);
+  b[31] = 0xa5;
+  return new PublicKey(b);
+};
 const slab = () => newKey().toBase58();
 const MINT = newKey();
 
