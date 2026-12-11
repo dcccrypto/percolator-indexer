@@ -15,6 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -77,11 +78,11 @@ vi.mock("@percolatorct/shared", () => {
 
 import { insertTradeRow, insertTradeRows, tradeKey, type IndexerTradeRow } from "../src/db/insertTradeRow.js";
 
-let data = "", sock = "", port = 0;
+let data = "", cluster = "", sock = "", port = 0;
 const run = (cmd: string, args: string[], input?: string) =>
   spawnSync(path.join(BIN, cmd), args, { input, encoding: "utf8", env: { ...process.env, LC_ALL: "C", LANG: "C" } });
 const psql = (q: string) => {
-  const r = run("psql", ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "td", "-d", "td", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"],
+  const r = run("psql", ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "td", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"],
     "\\set VERBOSITY verbose\n" + q + ";\n");
   return { out: r.stdout ?? "", err: r.stderr ?? "", ok: r.status === 0 };
 };
@@ -118,26 +119,44 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     data = fs.mkdtempSync(path.join(os.tmpdir(), "td195pg-"));
     sock = fs.mkdtempSync("/tmp/td195s-");
     port = await new Promise<number>((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); }); });
+    // initdb is ~all of this file's wall time (8-14 s under load). Keep one EMPTY initdb'd cluster per PG install
+    // as a template (built to a private dir, then renamed into place, so a half-built one is never seen) and
+    // clone it for each run. The cluster is never started in the template; every table, row, the migration
+    // and the writer calls below are still created fresh in the per-run clone. 1 MB WAL segments keep it small.
+    const tmpl = path.join(os.tmpdir(), `td195-template-${process.getuid?.() ?? 0}-${createHash("sha1").update(BIN + run("pg_ctl", ["--version"]).stdout).digest("hex").slice(0, 8)}`);
+    if (!fs.existsSync(path.join(tmpl, "PG_VERSION"))) {
+      const build = `${tmpl}.${process.pid}`;
+      const r = run("initdb", ["-D", build, "-U", "td", "-A", "trust", "--wal-segsize=1"]); // synced: built once, then reused
+      if (r.status !== 0) throw new Error(`initdb: ${r.stderr}`);
+      try { fs.renameSync(build, tmpl); } catch {
+        // Another worker won the race (tmpl now has PG_VERSION: use theirs), or a broken dir blocks the name: replace it.
+        if (!fs.existsSync(path.join(tmpl, "PG_VERSION"))) { fs.rmSync(tmpl, { recursive: true, force: true }); fs.renameSync(build, tmpl); }
+      }
+      fs.rmSync(build, { recursive: true, force: true });
+    }
+    cluster = path.join(data, "pg");
+    // APFS clone on macOS (near-free); plain recursive copy elsewhere or if the clone is refused.
+    const cp = spawnSync("cp", [process.platform === "darwin" ? "-cR" : "-R", tmpl, cluster]);
+    if (cp.status !== 0) { fs.rmSync(cluster, { recursive: true, force: true }); fs.cpSync(tmpl, cluster, { recursive: true }); fs.chmodSync(cluster, 0o700); }
     for (const [c, a] of [
-      ["initdb", ["-D", data, "-U", "td", "-A", "trust", "--no-sync"]],
-      ["pg_ctl", ["-D", data, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses=''`, "start"]],
-      ["createdb", ["-h", sock, "-p", String(port), "-U", "td", "td"]],
+      ["pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses=''`, "start"]],
     ] as [string, string[]][]) { const r = run(c, a); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); }
     pg.sql = psql;
     // Baseline trades + later columns.
+    // One psql round trip for all three statements (each spawn costs ~1 s under load).
     must(`CREATE TABLE trades (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), slab_address TEXT NOT NULL, trader TEXT NOT NULL,
       side TEXT CHECK (side IS NULL OR side IN ('long','short')), size NUMERIC, price NUMERIC, fee NUMERIC DEFAULT 0,
       tx_signature TEXT, asset_index INTEGER NOT NULL DEFAULT 0, leg_index SMALLINT NOT NULL DEFAULT 0,
       is_liquidation BOOLEAN NOT NULL DEFAULT false, network TEXT NOT NULL DEFAULT 'devnet' CHECK (network IN ('devnet','mainnet')),
-      size_provenance TEXT, price_lot_exp SMALLINT, created_at TIMESTAMPTZ DEFAULT now())`);
+      size_provenance TEXT, price_lot_exp SMALLINT, created_at TIMESTAMPTZ DEFAULT now());\n`
     // Seed BEFORE any unique key exists: production reached #195 holding such rows (NULL-sig dups under the
     // NULLS DISTINCT key, older rows from before the composite key); the migration must clean them up.
     // An index named uq_trades_sig_asset_leg already exists in production (20260726181000), so the migration
     // must DROP it before re-creating it. It is non-unique here only because the seeded duplicates exist.
-    must(`INSERT INTO trades (id, slab_address, trader, tx_signature, asset_index, leg_index) VALUES ` +
-      SEED.map(([id, s, a, l, t]) => `('${id}', '${t === "slab2" ? "Slab2222" : "Slab1111"}', '${t}', ${s === null ? "NULL" : `'${s}'`}, ${a}, ${l})`).join(", "));
-    must(`CREATE INDEX uq_trades_sig_asset_leg ON trades (tx_signature, asset_index, leg_index)`);
+      + `INSERT INTO trades (id, slab_address, trader, tx_signature, asset_index, leg_index) VALUES ` +
+      SEED.map(([id, s, a, l, t]) => `('${id}', '${t === "slab2" ? "Slab2222" : "Slab1111"}', '${t}', ${s === null ? "NULL" : `'${s}'`}, ${a}, ${l})`).join(", ") + ";\n"
+      + `CREATE INDEX uq_trades_sig_asset_leg ON trades (tx_signature, asset_index, leg_index)`);
     const m = psql(fs.readFileSync(MIG, "utf8").replace(/;\s*$/, ""));
     migErr = m.ok ? "" : m.err;
   }, 60_000);
@@ -145,7 +164,7 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
   // load). The hook timeout matches beforeAll, and the temp dirs are removed even if the stop throws or fails.
   afterAll(() => {
     try {
-      if (data) run("pg_ctl", ["-D", data, "-w", "-t", "50", "-m", "immediate", "stop"]);
+      if (cluster) run("pg_ctl", ["-D", cluster, "-w", "-t", "50", "-m", "immediate", "stop"]);
     } finally {
       for (const d of [data, sock]) if (d) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
     }
