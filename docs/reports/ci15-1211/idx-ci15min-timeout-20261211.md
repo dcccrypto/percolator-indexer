@@ -58,7 +58,22 @@ passed, 1 skipped). Runner: ubuntu-latest, 4 vCPU (public repo), default vitest 
 
 ## Local wall time, CI command, clean checkout of e20008f
 
-LOCAL_PLACEHOLDER
+Scripts: `ci-local.sh`, `ci-local-pre.sh` and `ci-local-test.sh` in this folder. The source is the same as e20008f; the
+worktree head is the report commit. Mac mini (14 cores), shared with other jobs.
+
+| step (ci.yml order) | local wall | load avg (1m) | GitHub median / max |
+|---|---|---|---|
+| pnpm install --frozen-lockfile (node_modules removed first) | 50 s | 21–29 | 1 s / 7 s (cache hit) |
+| pnpm audit --audit-level=high | 38 s, exit 0 (1 low, 5 moderate) | 21–29 | 1 s / 1 s |
+| pnpm build | 69 s, exit 0 | 21–29 | 3 s / 5 s |
+| pnpm test (--maxWorkers=4 and =3) | **not run: full-suite lock blocked** | — | 45 s / 63 s |
+
+The `pnpm test` step was not measured. The job rules require the full suite to run under `with-lock both`, and both attempts
+exited 75: 40 min wait at 03:21–04:01 and 25 min wait at 04:03–04:28. Both times the lock was held by merge-gate
+percolator-launch#3865 head-suite, which had held it since 02:16 UTC. The 1-minute load average reached 137 during the wait,
+so even an unlocked run would only have measured contention again, as the gate numbers do. This step is left to the merge gate
+or a later quiet run. The GitHub step times above are the authoritative CI number. With the local setup steps 10–30x slower
+than GitHub under this load, the gate's 714–1,367 s suite is consistent with GitHub's 45–63 s times a similar factor.
 
 ## Why the gate numbers are so large
 

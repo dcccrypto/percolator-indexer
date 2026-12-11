@@ -1,0 +1,3 @@
+[with-lock] waiting for /tmp/agent-full-suite.lock (held by merge-gate dcccrypto/percolator-launch#3865)
+[with-lock] /tmp/agent-full-suite.lock still held after 40 min by merge-gate dcccrypto/percolator-launch#3865 head-suite
+with-lock rc=75
