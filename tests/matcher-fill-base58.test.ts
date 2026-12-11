@@ -69,7 +69,7 @@ describe("decodeBase58Fast == shared decodeBase58", () => {
     }
   });
 
-  it("edge lengths 0..4 and 31/32/33 bytes (keys, signatures-1) with 0..3 leading zeros, 0x00/0xff fill", () => {
+  it("edge lengths 0..4, 31/32/33 (key size) and 64/65 (signature size) bytes with 0..3 leading zeros, 0x00/0xff fill", () => {
     let seed = 777;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >>> 0) / 0x7fffffff;
     for (const len of [0, 1, 2, 3, 4, 31, 32, 33, 64, 65]) {
@@ -79,6 +79,7 @@ describe("decodeBase58Fast == shared decodeBase58", () => {
           for (let z = 0; z < Math.min(zeros, len); z++) b[z] = 0;
           if (len > zeros && fill === 0) b[len - 1] = 1;
           check(b);
+          if (fill === 0) check(new Uint8Array(len)); // all-zero value of this length
         }
       }
     }
