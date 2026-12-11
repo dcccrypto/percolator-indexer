@@ -5,9 +5,19 @@ import { discoverV17Markets, V17_REGISTRATION_SLICE_LEN } from "../../src/v17/di
 import { readMarketGroupFields, registrationSliceLenFor, resetUnknownLayoutState } from "../../src/layout/resolve.js";
 import { assetGenerationOf, noteMarketLayout, resetMarketLayoutNotes } from "../../src/layout/marketVersions.js";
 import { ASSET_STATE_MARKET_ID_OFF } from "../../src/layout/marketVersions.js";
-import { LAYOUT_V21, LAYOUT_V22, buildMarket, pk, stampHeader } from "../helpers/v22Fixtures.js";
+import { LAYOUT_V21, LAYOUT_V22, buildMarket, stampHeader } from "../helpers/v22Fixtures.js";
 
 const PROGRAM = new PublicKey("11111111111111111111111111111111");
+
+// Distinct 32-byte keys from a counter: these tests only need unique, base58-round-trippable
+// keys, and Keypair.generate() (ed25519) cost 3-18 ms each under load, ~25 of them per run.
+let keySeq = 0;
+const pk = (): PublicKey => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, ++keySeq, true);
+  b[31] = 0xa5;
+  return new PublicKey(b);
+};
 
 /** getProgramAccounts that honours dataSlice exactly like an RPC node does. */
 function slicingConn(accts: Array<{ key: PublicKey; data: Uint8Array }>, forceLen?: number) {
