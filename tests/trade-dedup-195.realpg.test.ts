@@ -141,11 +141,15 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     const m = psql(fs.readFileSync(MIG, "utf8").replace(/;\s*$/, ""));
     migErr = m.ok ? "" : m.err;
   }, 60_000);
+  // Throwaway cluster: -m immediate skips the shutdown checkpoint (which blew the default 10 s hook timeout under
+  // load). The hook timeout matches beforeAll, and the temp dirs are removed even if the stop throws or fails.
   afterAll(() => {
-    if (data) run("pg_ctl", ["-D", data, "-w", "-m", "fast", "stop"]);
-    fs.rmSync(data, { recursive: true, force: true });
-    fs.rmSync(sock, { recursive: true, force: true });
-  });
+    try {
+      if (data) run("pg_ctl", ["-D", data, "-w", "-t", "50", "-m", "immediate", "stop"]);
+    } finally {
+      for (const d of [data, sock]) if (d) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+  }, 60_000);
 
   it("the migration applies over pre-existing duplicates", () => {
     expect(migErr).toBe("");
