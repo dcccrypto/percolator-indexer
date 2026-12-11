@@ -4,7 +4,7 @@
  * The second block pins the flush threshold, the final flush on a read hold, the cursor order around the final flush,
  * the per-row fallback, event order, and that a batched write counts as "DB up" for the poison-row hold.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import { signedAs } from "../helpers/signedTx.js";
 import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
@@ -53,11 +53,10 @@ import { encodeBase58 } from "../../src/lib/base58.js";
 const pk = (s: string) => new PublicKey(s);
 const full = JSON.parse(readFileSync(new URL("../fixtures/tradecpi/full.json", import.meta.url), "utf8"));
 const hydrate = (i: any) => (i.parsed ? i : { ...i, programId: pk(i.programId), accounts: (i.accounts ?? []).map(pk) });
-const mkTx = (n: number) => ({
-  slot: 1 + n, blockTime: 1 + n,
-  meta: { err: null, logMessages: [], innerInstructions: full.tx.meta.innerInstructions.map((g: any) => ({ index: g.index, instructions: g.instructions.map(hydrate) })) },
-  transaction: { message: { instructions: full.tx.transaction.message.instructions.map(hydrate) } },
-});
+// Hydrated once: building ~15 PublicKeys per tx x 201 txs was pure setup CPU that grows with machine load.
+const hydratedMeta = { err: null, logMessages: [], innerInstructions: full.tx.meta.innerInstructions.map((g: any) => ({ index: g.index, instructions: g.instructions.map(hydrate) })) };
+const hydratedTransaction = { message: { instructions: full.tx.transaction.message.instructions.map(hydrate) } };
+const mkTx = (n: number) => ({ slot: 1 + n, blockTime: 1 + n, meta: hydratedMeta, transaction: hydratedTransaction });
 const MARKET: string = full.tx.transaction.message.instructions.find((i: any) => i.programId === PROGRAM && i.data.length > 100).accounts[1];
 // 2-byte counter so more than 255 distinct signatures are possible (the 200-row flush threshold needs 201)
 const sigOf = (n: number) => encodeBase58(Uint8Array.from({ length: 64 }, (_, k) => (k === 0 ? 2 : k === 1 ? (n & 0xff) + 1 : k === 2 ? (n >> 8) + 1 : (k * 13) % 255 + 1)));
@@ -80,6 +79,13 @@ async function run(n: number) {
   return { idx, sigs };
 }
 const eventSigs = () => published.map((p: any) => p[2].signature);
+
+// The first indexTradesForSlab pays the cold lazy-load of the parser/decoder; do it once here (generous hook timeout)
+// so no timed test absorbs it when the machine is loaded.
+beforeAll(async () => {
+  const sigs = load(1); list(sigs);
+  await newIndexer().indexTradesForSlab(MARKET, 100);
+}, 120_000);
 
 beforeEach(() => {
   txBySig.clear(); sigLists.clear(); published.length = 0;
@@ -124,7 +130,7 @@ describe("poll path batched writes: threshold, final flush, cursor, fallback", (
     expect(calls.flat()).toEqual(sigs);
     expect(published).toHaveLength(201);
     expect(idx.lastSignature.get(MARKET)).toBe(sigs[200]);
-  });
+  }, 60_000); // 201 real parses: CPU-bound, ~0.13 s idle but ~1 s+ under a loaded suite
 
   it("a null-tx read hold still writes the fills processed before it, and holds the cursor", async () => {
     const sigs = load(3); txBySig.delete(sigs[2]); list(sigs); // newest reads as null (confirmed) -> hold
