@@ -19,14 +19,22 @@ const m = vi.hoisted(() => ({
   stored: { rows: [] as unknown[] | null },
 }));
 
-vi.mock('@percolatorct/shared', async (orig) => {
-  const actual = await orig<typeof import('@percolatorct/shared')>();
+// Factory mock (no importOriginal): loading the real shared package pulls Sentry, supabase and the RPC stack
+// (seconds of import under load) and none of it is exercised here. Only the names the src graph reads are stubbed.
+vi.mock('@percolatorct/shared', async () => {
+  // decodeBase58 / parseTradeSize are dependency-free, so take the real ones from its own file instead of the barrel.
+  const { decodeBase58, parseTradeSize } = await import('@percolatorct/shared/dist/utils/binary.js');
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ['ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB'] },
+    config: { allProgramIds: ['ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB'] },
     getConnection: vi.fn(() => ({ getAccountInfo: vi.fn(async () => ({ data: Buffer.alloc(64) })) })),
     withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     eventBus: { on: vi.fn(), off: vi.fn(), publish: m.publish },
+    createLogger: vi.fn(() => log),
+    captureException: vi.fn(),
+    decodeBase58,
+    parseTradeSize,
+    getSupabase: vi.fn(),
   };
 });
 vi.mock('../../src/db/insertTradeRow.js', () => ({ insertTradeRow: m.insertTradeRow, insertTradeRows: vi.fn(), tradeKey: vi.fn() }));
