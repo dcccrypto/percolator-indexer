@@ -104,7 +104,15 @@ async function runScript(argv: string[], done: (s: Spies) => boolean) {
   try {
     vi.resetModules();
     await import("../../src/scripts/backfill-lp-vault.js");
-    await settled;
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        settled,
+        new Promise<never>((_, rej) => (bound = setTimeout(() => rej(new Error("main() not settled")), 30_000))),
+      ]);
+    } finally {
+      clearTimeout(bound);
+    }
     // main()'s tail after the end signal is only microtasks (position logs, exit check): one
     // macrotask turn lets it finish
     await new Promise<void>((r) => setImmediate(r));
