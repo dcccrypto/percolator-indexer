@@ -11,7 +11,6 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import {
-  Keypair,
   PublicKey,
   TransactionInstruction,
   TransactionMessage,
@@ -31,7 +30,17 @@ import {
   type CreatorLookupRpc,
 } from "../../src/db/autoMarketFields.js";
 import { discoverV17Markets } from "../../src/v17/discovery.js";
-import { buildMarket, pk } from "../helpers/v22Fixtures.js";
+import { buildMarket } from "../helpers/v22Fixtures.js";
+
+// Distinct, deterministic 32-byte keys from a counter: these cases only need unique
+// addresses, so skip ed25519 keygen (slow under load).
+let keyCounter = 0;
+const pk = (): PublicKey => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, 0xa07f1e1d, false);
+  new DataView(b.buffer).setUint32(28, ++keyCounter, false);
+  return new PublicKey(b);
+};
 
 const WRAPPER = new PublicKey("ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB");
 const SLAB = new PublicKey("9EPm8nB8Fs7WcEZgE1WGFPTGc6rAzD6GhFJyMm4dEFHn");
@@ -81,8 +90,8 @@ describe("resolveAutoMarketFields (9EPm8nB8 real case)", () => {
   });
 
   it("v12: header.admin, config.oracleAuthority, params.tradingFeeBps", () => {
-    const admin = Keypair.generate().publicKey;
-    const oracle = Keypair.generate().publicKey;
+    const admin = pk();
+    const oracle = pk();
     const f = resolveAutoMarketFields(
       {
         header: { admin },
@@ -156,7 +165,7 @@ describe("creatorFromCreationTx", () => {
   });
 
   it("falls back to the fee payer when the ix's first account did not sign", () => {
-    const payer = Keypair.generate().publicKey;
+    const payer = pk();
     const tx = txResponse(payer, [
       new TransactionInstruction({
         programId: WRAPPER,
@@ -294,7 +303,7 @@ describe("v17InitialMarginBps (max_leverage source), VERSION-keyed", () => {
 });
 
 describe("resolveAutoMarketFields fallbacks", () => {
-  const key = () => Keypair.generate().publicKey;
+  const key = pk;
 
   it("a null/absent header, config, params and configV17 yields all-null fields and the default fee", () => {
     for (const m of [{}, { header: null, config: null, params: null, configV17: null }]) {
@@ -527,7 +536,7 @@ describe("auto market fields: discovery -> resolver pins", () => {
   });
 
   it("creator is the signing FIRST ix account even when the fee payer is someone else and the mint is third", () => {
-    const payer = Keypair.generate().publicKey;
+    const payer = pk();
     const message = new TransactionMessage({
       payerKey: payer,
       recentBlockhash: SYSTEM.toBase58(),
