@@ -4,7 +4,6 @@
  * re-entrancy) and the window paths that skip or hold the cursor.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { Keypair } from "@solana/web3.js";
 
 const captureSpy = vi.hoisted(() => vi.fn());
 const markets = vi.hoisted(() => ({ rows: [] as any[], fail: null as Error | null }));
@@ -24,19 +23,12 @@ const connection = {
   getAccountInfo: vi.fn(async () => null),
 };
 
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
-  const noop = () => undefined;
-  return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ["5NGgnU2j315Ci2tso8VJDEthaVExuiKG3tn4xnur28xe"] },
+vi.mock("@percolatorct/shared", async () =>
+  (await import("../helpers/sharedStub.js")).sharedStub({
+    config: { allProgramIds: ["5NGgnU2j315Ci2tso8VJDEthaVExuiKG3tn4xnur28xe"] },
     getConnection: () => connection,
-    withRetry: async (fn: () => Promise<unknown>) => fn(),
-    createLogger: () => ({ info: noop, warn: noop, error: noop, debug: noop }),
     captureException: captureSpy,
-    eventBus: { on: noop, off: noop, publish: noop },
-  };
-});
+  }));
 vi.mock("../../src/db/marketRows.js", () => ({
   getMarketRowsCached: vi.fn(async () => { if (markets.fail) throw markets.fail; return markets.rows; }),
 }));
@@ -61,8 +53,9 @@ vi.mock("../../src/db/tradeCursor.js", () => ({
 import { TradeIndexerPolling } from "../../src/services/TradeIndexer.js";
 import { saveTradeCursor } from "../../src/db/tradeCursor.js";
 
-const slabA = Keypair.generate().publicKey.toBase58();
-const slabB = Keypair.generate().publicKey.toBase58();
+// fixed keys (were Keypair.generate())
+const slabA = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+const slabB = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const mk = (): any => { const i: any = new TradeIndexerPolling(); i._running = true; return i; };
 
 beforeEach(() => {
@@ -199,7 +192,7 @@ describe("poll loop", () => {
     markets.rows = [
       { slab_address: slabA },
       { slab_address: slabB },
-      { slab_address: Keypair.generate().publicKey.toBase58(), indexer_excluded: true },
+      { slab_address: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", indexer_excluded: true },
       { slab_address: "blockedslab", indexer_excluded: false },
     ];
     blocked.add("blockedslab");
