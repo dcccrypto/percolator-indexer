@@ -1,9 +1,20 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ASSET_STATE_MARKET_ID_OFF, MAX_MARKET_NOTES, assetGenerationOf, marketNotesEvicted, marketVersionOf, noteMarketLayout, resetMarketLayoutNotes } from "../../src/layout/marketVersions.js";
 import { registrationSliceLen } from "../../src/layout/resolve.js";
 import { LAYOUT_V21, LAYOUT_V22, REAL_MARKET_V21, buildMarket, stampHeader } from "../helpers/v22Fixtures.js";
 
 beforeEach(() => resetMarketLayoutNotes());
+
+/** One read-only v2.2 1-slot market, built once for the file: noteMarketLayout never mutates its input, and the cap loops reuse it. */
+let V22_ONE: Uint8Array;
+beforeAll(() => {
+  V22_ONE = buildMarket(LAYOUT_V22, { slots: 1 });
+});
+
+/** Fill the note map to MAX_MARKET_NOTES distinct slabs `${prefix}${first..MAX-1}` (the only way in: the cap is a module constant, there is no seam). */
+function fillTo(prefix: string, first: number, count: number, d: Uint8Array): void {
+  for (let i = first; i < count; i++) noteMarketLayout(`${prefix}${i}`, d);
+}
 
 /** Stamp asset `i`'s generation (`market_id`, u64 at the start of its engine slot). */
 function withGeneration(d: Uint8Array, layout: typeof LAYOUT_V22, i: number, gen: bigint): Uint8Array {
@@ -83,19 +94,6 @@ describe("noteMarketLayout edge branches", () => {
       expect(marketVersionOf(`bad${v}`)).toBeNull();
     }
   });
-
-  it("at the cap an already-noted slab is refreshed in place (no eviction) and kept as most recent", () => {
-    const d = withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 1n);
-    for (let i = 0; i < MAX_MARKET_NOTES; i++) noteMarketLayout(`cap${i}`, d);
-    noteMarketLayout("cap0", d);
-    expect(marketVersionOf("cap0")).toBe(19);
-    expect(marketNotesEvicted()).toBe(0);
-    noteMarketLayout("overflow", d);
-    expect(marketVersionOf("cap0")).toBe(19);
-    expect(marketVersionOf("cap1")).toBeNull();
-    noteMarketLayout("cap0", withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 2n));
-    expect(assetGenerationOf("cap0", 0)).toBe(2n);
-  });
 });
 
 
@@ -122,32 +120,37 @@ describe("IDX-BUG-MARKETVERSIONSCAP leads", () => {
     expect(marketVersionOf("V")).toBe(19);
     expect(assetGenerationOf("V", 0)).toBeNull();
   });
-
-  it("lead 1: at the cap a NEW slab is still noted (oldest evicted) and the eviction is counted", () => {
-    const d = buildMarket(LAYOUT_V22, { slots: 1 });
-    for (let i = 0; i < MAX_MARKET_NOTES; i++) noteMarketLayout(`s${i}`, d);
-    expect(marketNotesEvicted()).toBe(0);
-    noteMarketLayout("fresh", d);
-    expect(marketVersionOf("fresh")).toBe(19);
-    expect(marketVersionOf("s0")).toBeNull();
-    expect(marketVersionOf("s1")).toBe(19);
-    expect(marketNotesEvicted()).toBe(1);
-  });
 });
 
 describe("cap value, partial trailing slot and LRU refresh on a VERSION change", () => {
   const slotOff = (i: number) => LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen + i * LAYOUT_V22.assetSlotStride + LAYOUT_V22.wrapperSlotLen + ASSET_STATE_MARKET_ID_OFF;
 
-  it("the cap is 20,000: that many distinct markets fit with no eviction, and the 20,001st evicts exactly the oldest", () => {
-    // Every other cap test loops to MAX_MARKET_NOTES symbolically, so the VALUE is pinned only here.
-    const v22 = buildMarket(LAYOUT_V22, { slots: 1 });
+  it("the cap is 20,000; the 20,001st NEW slab evicts exactly the oldest; a re-note (same or new VERSION) is refreshed in place, kept as most recent, and survives the next eviction (two evictions in all)", () => {
+    // The cap is a module constant, so the VALUE is pinned here once and the single fill to it is shared by every cap claim below.
+    expect(MAX_MARKET_NOTES).toBe(20_000);
     noteMarketLayout("v21-first", REAL_MARKET_V21);
-    for (let i = 1; i < 20_000; i++) noteMarketLayout(`m${i}`, v22);
+    fillTo("m", 1, MAX_MARKET_NOTES, V22_ONE);
     expect(marketNotesEvicted()).toBe(0);
     expect(marketVersionOf("v21-first")).toBe(LAYOUT_V21.version);
-    noteMarketLayout("one-more", v22);
+    // at the cap an already-noted slab is refreshed in place: no eviction, and it moves to most recent
+    noteMarketLayout("v21-first", withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 9n)); // VERSION 18 -> 19
+    noteMarketLayout("m1", V22_ONE); // same VERSION
+    expect(marketNotesEvicted()).toBe(0);
+    // eviction 1: a NEW slab at the cap is still noted, the least-recently-noted (m2, as v21-first and m1 were refreshed) goes
+    noteMarketLayout("one-more", V22_ONE);
     expect(marketNotesEvicted()).toBe(1);
-    expect(marketVersionOf("v21-first")).toBeNull();
+    expect(marketVersionOf("one-more")).toBe(19);
+    expect(marketVersionOf("m2")).toBeNull();
+    expect(marketVersionOf("m3")).toBe(19);
+    expect(marketVersionOf("v21-first")).toBe(19);
+    expect(assetGenerationOf("v21-first", 0)).toBe(9n);
+    expect(marketVersionOf("m1")).toBe(19);
+    // eviction 2: next oldest is m3, the refreshed ones still survive
+    noteMarketLayout("and-another", V22_ONE);
+    expect(marketNotesEvicted()).toBe(2);
+    expect(marketVersionOf("m3")).toBeNull();
+    expect(marketVersionOf("m4")).toBe(19);
+    expect(marketVersionOf("v21-first")).toBe(19);
     expect(marketVersionOf("m1")).toBe(19);
   });
 
@@ -160,22 +163,10 @@ describe("cap value, partial trailing slot and LRU refresh on a VERSION change",
     expect(assetGenerationOf("T", 1)).toBeNull();
   });
 
-  it("at the cap, a slab re-noted with a NEW VERSION (v2.1 -> v2.2) becomes most recent and survives the next eviction", () => {
-    const v22 = buildMarket(LAYOUT_V22, { slots: 1 });
-    noteMarketLayout("mig", REAL_MARKET_V21);
-    for (let i = 1; i < MAX_MARKET_NOTES; i++) noteMarketLayout(`c${i}`, v22);
-    noteMarketLayout("mig", withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 9n));
-    noteMarketLayout("overflow", v22);
-    expect(marketVersionOf("mig")).toBe(19);
-    expect(assetGenerationOf("mig", 0)).toBe(9n);
-    expect(marketVersionOf("c1")).toBeNull();
-    expect(marketNotesEvicted()).toBe(1);
-  });
-
   it("below the cap, a VERSION change still moves the slab to most recent", () => {
-    const v22 = buildMarket(LAYOUT_V22, { slots: 1 });
+    const v22 = V22_ONE;
     noteMarketLayout("mig", REAL_MARKET_V21);
-    for (let i = 1; i < MAX_MARKET_NOTES - 1; i++) noteMarketLayout(`c${i}`, v22); // size MAX - 1
+    fillTo("c", 1, MAX_MARKET_NOTES - 1, v22); // size MAX - 1
     noteMarketLayout("mig", v22); // VERSION 18 -> 19, not at the cap
     noteMarketLayout("x", v22); // size MAX
     noteMarketLayout("overflow", v22);
@@ -184,15 +175,15 @@ describe("cap value, partial trailing slot and LRU refresh on a VERSION change",
   });
 
   it("71 markets (the devnet v2.2 count at slot 525,623,852) noted over 50 sweeps never evict", () => {
-    const v22 = buildMarket(LAYOUT_V22, { slots: 1 });
+    const v22 = V22_ONE;
     for (let pass = 0; pass < 50; pass++) for (let i = 0; i < 71; i++) noteMarketLayout(`live${i}`, v22);
     expect(marketNotesEvicted()).toBe(0);
   });
 
   it("past the cap, a market noted first in a pass is evicted by the rest of the pass and comes back on the next note", () => {
-    const v22 = buildMarket(LAYOUT_V22, { slots: 1 });
+    const v22 = V22_ONE;
     noteMarketLayout("live", withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 5n));
-    for (let i = 0; i < MAX_MARKET_NOTES; i++) noteMarketLayout(`junk${i}`, v22);
+    fillTo("junk", 0, MAX_MARKET_NOTES, v22);
     expect(marketVersionOf("live")).toBeNull();
     expect(assetGenerationOf("live", 0)).toBeNull();
     noteMarketLayout("live", withGeneration(buildMarket(LAYOUT_V22, { slots: 1 }), LAYOUT_V22, 0, 5n));
