@@ -35,6 +35,14 @@ const breakerTracker = createBreakerTracker(breakerAlertPolls(), (slab, polls) =
   captureException(new Error(`indexer cursor held by mass-skip breaker for ${polls} consecutive polls (slab ${slab})`), { tags: { context: "indexer-breaker-held" }, extra: { slab, polls } });
 });
 
+/** Skip signatures buffered in the currently held poll window, per slab (what a held window would have recorded on commit). */
+const heldWindowPending = new Map<string, string[]>();
+/** Alert when a slab's trade window has stayed held (not committed) for K consecutive polls. Mass-skip holds are excluded (breakerTracker covers them). */
+const heldWindowTracker = createBreakerTracker(breakerAlertPolls(), (slab, polls) => {
+  logger.error("ALERT: trade cursor held for consecutive polls: this window has not committed, so its trades are not indexed past the hold and skips found in it are not yet recorded", { slab, consecutivePolls: polls, pendingSkips: heldWindowPending.get(slab) ?? [] });
+  captureException(new Error(`indexer trade window held for ${polls} consecutive polls (slab ${slab})`), { tags: { context: "indexer-window-held" }, extra: { slab, polls, pendingSkips: heldWindowPending.get(slab) ?? [] } });
+});
+
 /**
  * v18 trade tags to index.
  *
@@ -296,12 +304,15 @@ export class TradeIndexerPolling {
     if (validSigs.length === 0) {
       // No valid txs in this window but signatures were fetched — safe to advance.
       this.lastSignature.set(slabAddress, signatures[0].signature);
+      heldWindowTracker.clear(slabAddress);
+      heldWindowPending.delete(slabAddress);
       return;
     }
 
     let indexed = 0;
     let batchFailed = false;
     let holdCursor = false;
+    let massSkipHeld = false;
     const pass: { earlier: Set<string>; incomplete: boolean; stored?: Map<string, StoredLeg[]> | null; skips?: SkippedSignature[] } = { earlier: new Set<string>(), incomplete: false, skips: [] }; // oldest-first: everything in `earlier` precedes the current tx
 
     // Fetch transactions in Helius-supported historical batches instead of
@@ -324,6 +335,7 @@ export class TradeIndexerPolling {
           ...fetched.skipped.map((sk) => ({ signature: sk.signature, source: "trade-indexer" as const, slab: slabAddress, error: sk.error })),
         );
       }
+      if (fetched.massSkip) massSkipHeld = true;
       if (fetched.massSkip) breakerTracker.held(slabAddress);
       else if (!fetched.failed) breakerTracker.clear(slabAddress);
       if (fetched.massSkip) {
@@ -382,6 +394,11 @@ export class TradeIndexerPolling {
     if (!batchFailed && !holdCursor) {
       if (pass.skips && pass.skips.length > 0) await recordSkippedSignatures(pass.skips);
       this.lastSignature.set(slabAddress, signatures[0].signature);
+      heldWindowTracker.clear(slabAddress);
+      heldWindowPending.delete(slabAddress);
+    } else if (!massSkipHeld) {
+      heldWindowPending.set(slabAddress, (pass.skips ?? []).map((s) => s.signature));
+      heldWindowTracker.held(slabAddress);
     }
 
     if (indexed > 0) {
