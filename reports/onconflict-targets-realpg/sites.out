@@ -1,0 +1,201 @@
+INSERT 0 4
+=== S1 insertTradeRow.ts:216 trades (tx_signature,asset_index,leg_index) DO NOTHING
+ tx_signature | asset_index | leg_index 
+--------------+-------------+-----------
+ SIG1         |           0 |         0
+
+INSERT 0 1
+ tx_signature | asset_index | leg_index 
+--------------+-------------+-----------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ S1 rows  |     1
+
+=== S2 insertV22Events.ts:76 v22_events (signature,ix_index,inner_index,network) DO NOTHING
+ signature 
+-----------
+ SIG2
+
+INSERT 0 1
+ signature 
+-----------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ S2 rows  |     1
+
+=== S3 tradeCursor.ts:58 trade_indexer_cursor (network,slab_address) DO UPDATE
+ signature 
+-----------
+ SIG3a
+
+INSERT 0 1
+ signature 
+-----------
+ SIG3b
+
+INSERT 0 1
+ ?column? | count |  max  
+----------+-------+-------
+ S3 rows  |     1 | SIG3b
+
+=== S4 skippedSignatures.ts:98 skipped_signatures (signature,source) DO NOTHING
+ signature 
+-----------
+ SIG4
+
+INSERT 0 1
+ signature 
+-----------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ S4 rows  |     1
+
+=== S5 lpVault/store.ts:306 lp_vault_events (signature,ix_index) DO NOTHING
+ signature 
+-----------
+ SIG5
+
+INSERT 0 1
+ signature 
+-----------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ S5 rows  |     1
+
+=== S6 lpVault/store.ts:353 lp_vault_positions (network,registry,user_wallet) DO UPDATE (single)
+ lp_shares 
+-----------
+         1
+
+INSERT 0 1
+ lp_shares 
+-----------
+         2
+
+INSERT 0 1
+ ?column? | count | max 
+----------+-------+-----
+ S6 rows  |     1 |   2
+
+=== S7 lpVault/store.ts:458 lp_vault_positions (network,registry,user_wallet) DO UPDATE (batch)
+ user_wallet | lp_shares 
+-------------+-----------
+ USER2       |         1
+ USER3       |         1
+
+INSERT 0 2
+ user_wallet | lp_shares 
+-------------+-----------
+ USER2       |         5
+ USER3       |         5
+
+INSERT 0 2
+ ?column? | count | max 
+----------+-------+-----
+ S7 rows  |     2 |   5
+
+=== S8 lpVault/store.ts:482 lp_vault_sync_cursor (network,registry) DO UPDATE
+ signature 
+-----------
+ SIG8a
+
+INSERT 0 1
+ signature 
+-----------
+ SIG8b
+
+INSERT 0 1
+ ?column? | count |  max  
+----------+-------+-------
+ S8 rows  |     1 | SIG8b
+
+=== S9 StatsCollector.ts:653 market_stats (slab_address) DO UPDATE (extra site, not in goal list)
+ volume_24h 
+------------
+          1
+
+INSERT 0 1
+ volume_24h 
+------------
+          2
+
+INSERT 0 1
+ ?column? | count | max 
+----------+-------+-----
+ S9 rows  |     1 |   2
+
+=== N1 trades same trade twice, leg_index NULL (ON CONFLICT DO NOTHING)
+psql:/Users/khubair/agent-work/reports/IDX-REPORT-ONCONFLICTTARGETSREALPG/scripts/sites.sql:95: ERROR:  23502: null value in column "leg_index" of relation "trades" violates not-null constraint
+DETAIL:  Failing row contains (e3c2c4b4-14e9-400b-9a8f-8e9e16427697, SLAB1, TRADER1, long, 1, 100, 0, SIGN1, 0, null, f, devnet, 2026-12-11 21:18:25.468389+00, null, null).
+SCHEMA NAME:  public
+TABLE NAME:  trades
+COLUMN NAME:  leg_index
+LOCATION:  ExecConstraints, execMain.c:2063
+psql:/Users/khubair/agent-work/reports/IDX-REPORT-ONCONFLICTTARGETSREALPG/scripts/sites.sql:98: ERROR:  23502: null value in column "leg_index" of relation "trades" violates not-null constraint
+DETAIL:  Failing row contains (b8ab4856-fafd-4432-9199-9de86094949c, SLAB1, TRADER1, long, 1, 100, 0, SIGN1, 0, null, f, devnet, 2026-12-11 21:18:25.46861+00, null, null).
+SCHEMA NAME:  public
+TABLE NAME:  trades
+COLUMN NAME:  leg_index
+LOCATION:  ExecConstraints, execMain.c:2063
+ ?column? | count 
+----------+-------
+ N1 rows  |     0
+
+=== N2 trades same trade twice, tx_signature NULL (ON CONFLICT DO NOTHING)
+ slab_address 
+--------------
+ SLABN2
+
+INSERT 0 1
+ slab_address 
+--------------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ N2 rows  |     1
+
+=== N3 tx_signature NULL, different trade (other slab/trader) same asset/leg: NULLS NOT DISTINCT collapses it
+ slab_address 
+--------------
+
+INSERT 0 0
+ ?column? | count 
+----------+-------
+ N3 rows  |     0
+
+=== N4 tx_signature NULL twice, plain INSERT (no ON CONFLICT)
+INSERT 0 1
+psql:/Users/khubair/agent-work/reports/IDX-REPORT-ONCONFLICTTARGETSREALPG/scripts/sites.sql:120: ERROR:  23505: duplicate key value violates unique constraint "uq_trades_sig_asset_leg"
+DETAIL:  Key (tx_signature, asset_index, leg_index)=(null, 1, 0) already exists.
+SCHEMA NAME:  public
+TABLE NAME:  trades
+CONSTRAINT NAME:  uq_trades_sig_asset_leg
+LOCATION:  _bt_check_unique, nbtinsert.c:673
+ ?column? | count 
+----------+-------
+ N4 rows  |     1
+
+=== C1 negative control: wrong target (tx_signature,leg_index) on trades
+psql:/Users/khubair/agent-work/reports/IDX-REPORT-ONCONFLICTTARGETSREALPG/scripts/sites.sql:126: ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+LOCATION:  infer_arbiter_indexes, plancat.c:922
+=== C2 negative control: v22_events target without network
+psql:/Users/khubair/agent-work/reports/IDX-REPORT-ONCONFLICTTARGETSREALPG/scripts/sites.sql:131: ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+LOCATION:  infer_arbiter_indexes, plancat.c:922
+=== C3 counterfactual: the goal-stated NULLS DISTINCT assumption (index as of 20260726181000) on a copy
+CREATE TABLE
+CREATE INDEX
+INSERT 0 1
+INSERT 0 1
+         ?column?         | count 
+--------------------------+-------
+ C3 rows (NULLS DISTINCT) |     2
+
