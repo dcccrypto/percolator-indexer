@@ -123,18 +123,21 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     // as a template (built to a private dir, then renamed into place, so a half-built one is never seen) and
     // clone it for each run. The cluster is never started in the template; every table, row, the migration
     // and the writer calls below are still created fresh in the per-run clone. 1 MB WAL segments keep it small.
-    const tmpl = path.join(os.tmpdir(), `td195-template-${process.getuid?.() ?? 0}-${createHash("sha1").update(BIN).digest("hex").slice(0, 8)}`);
+    const tmpl = path.join(os.tmpdir(), `td195-template-${process.getuid?.() ?? 0}-${createHash("sha1").update(BIN + run("pg_ctl", ["--version"]).stdout).digest("hex").slice(0, 8)}`);
     if (!fs.existsSync(path.join(tmpl, "PG_VERSION"))) {
       const build = `${tmpl}.${process.pid}`;
-      const r = run("initdb", ["-D", build, "-U", "td", "-A", "trust", "--no-sync", "--wal-segsize=1"]);
+      const r = run("initdb", ["-D", build, "-U", "td", "-A", "trust", "--wal-segsize=1"]); // synced: built once, then reused
       if (r.status !== 0) throw new Error(`initdb: ${r.stderr}`);
-      try { fs.renameSync(build, tmpl); } catch { /* another worker won the race: use theirs */ }
+      try { fs.renameSync(build, tmpl); } catch {
+        // Another worker won the race (tmpl now has PG_VERSION: use theirs), or a broken dir blocks the name: replace it.
+        if (!fs.existsSync(path.join(tmpl, "PG_VERSION"))) { fs.rmSync(tmpl, { recursive: true, force: true }); fs.renameSync(build, tmpl); }
+      }
       fs.rmSync(build, { recursive: true, force: true });
     }
     cluster = path.join(data, "pg");
     // APFS clone on macOS (near-free); plain recursive copy elsewhere or if the clone is refused.
     const cp = spawnSync("cp", [process.platform === "darwin" ? "-cR" : "-R", tmpl, cluster]);
-    if (cp.status !== 0) fs.cpSync(tmpl, cluster, { recursive: true, force: true });
+    if (cp.status !== 0) { fs.rmSync(cluster, { recursive: true, force: true }); fs.cpSync(tmpl, cluster, { recursive: true }); fs.chmodSync(cluster, 0o700); }
     for (const [c, a] of [
       ["pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses=''`, "start"]],
     ] as [string, string[]][]) { const r = run(c, a); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); }
