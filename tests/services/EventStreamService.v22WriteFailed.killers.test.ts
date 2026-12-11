@@ -69,10 +69,15 @@ function run(sig: string): Promise<unknown> {
 
 // insertV22EventsWithRetry backs off 250 ms + 500 ms between its 3 attempts (a real 750 ms per test, ~3 s for the file).
 // Fake only setTimeout and drive it, so the same ordering is proven without the wait.
+// recordDoneAtSettle is read at the instant the handler settles (before any later timer can fire), so E13 sees the true order.
+let recordDoneAtSettle = false;
 async function settle<T>(p: Promise<T>): Promise<PromiseSettledResult<T>> {
   let out: PromiseSettledResult<T> | undefined;
-  const done = p.then((value) => { out = { status: "fulfilled", value }; }, (reason) => { out = { status: "rejected", reason }; });
-  for (let i = 0; i < 200 && !out; i++) await vi.advanceTimersByTimeAsync(100);
+  const done = p.then(
+    (value) => { recordDoneAtSettle = st.recordDone; out = { status: "fulfilled", value }; },
+    (reason) => { recordDoneAtSettle = st.recordDone; out = { status: "rejected", reason }; },
+  );
+  for (let i = 0; i < 200 && !out; i++) await vi.advanceTimersByTimeAsync(50);
   await done;
   return out!;
 }
@@ -108,7 +113,7 @@ describe("stream v22 write-failed killers", { timeout: 60_000 }, () => {
     st.recordMode = "slow";
     const err = await rejection(run("SIGSLOW"));
     expect(err).toBeInstanceOf(Error);
-    expect(st.recordDone).toBe(true);
+    expect(recordDoneAtSettle).toBe(true);
   });
 
   it("E14: a throwing record sink still leaves the handler rejecting", async () => {
