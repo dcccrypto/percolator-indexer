@@ -6,6 +6,14 @@ import { describe, it, expect, afterAll } from "vitest";
 import http from "node:http";
 import { gunzipSync } from "node:zlib";
 import type { AddressInfo } from "node:net";
+// Loaded at collection, outside every test's timeout: under the agent host's Background throttle the
+// Sentry SDK (+OTel) and web3.js imports alone take 10-70 s, which timed out the first test at 60 s.
+// sentry.js is the module shared's barrel re-exports (dist/index.js `export * from "./sentry.js"`),
+// so initSentry/captureException are shared's real ones; the barrel would also load supabase and the
+// Solana send stack, which this file never uses. Nothing here runs Sentry.init until the first test.
+import * as Sentry from "@sentry/node";
+import { Connection } from "@solana/web3.js";
+import { initSentry, captureException } from "@percolatorct/shared/dist/sentry.js";
 
 // Variable path: on the old code the module does not exist, so the end-to-end test runs without
 // the scrubber and fails on the leak instead of on a missing import.
@@ -28,6 +36,12 @@ const RPC_KEY = fake("HELIUS1");
 const WH_KEY = fake("HELIUSWH2");
 const DISCORD_TOKEN = fake("DISCORD8");
 const FILTERED_ = "[Filtered]";
+
+// Explicit drain instead of polling every 100 ms: resolves once every captured event has been
+// processed and the transport has delivered it to the stub ingest, so `envelopes` is complete.
+async function flushSentry(): Promise<void> {
+  expect(await Sentry.flush(30_000)).toBe(true);
+}
 
 const servers: http.Server[] = [];
 afterAll(() => servers.forEach((s) => s.close()));
@@ -55,7 +69,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     servers.push(sentry, ok);
 
     process.env.SENTRY_DSN = `http://FAKESENTRYPUB7@127.0.0.1:${port(sentry)}/1`;
-    const { initSentry, captureException } = await import("@percolatorct/shared");
     initSentry("indexer");
     const scrub = await loadScrub();
     // Empty env: the patterns alone must catch these, without knowing the configured values.
@@ -70,9 +83,9 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     await fetch(`${base}/api/webhooks/1/${DISCORD_TOKEN}`, { method: "POST", body: "{}" });
     captureException(new Error("any later failure"), { tags: { context: "regression" } });
 
-    // Wait for the error event itself: sampled http.server transactions from the stubs can arrive first.
+    await flushSentry();
+    // The error event itself: sampled http.server transactions from the stubs are in envelopes too.
     const errorEvent = () => envelopes.find((e) => e.includes('"type":"event"'));
-    for (let i = 0; i < 100 && !errorEvent(); i++) await new Promise((r) => setTimeout(r, 100));
     expect(errorEvent()).toBeDefined();
     const all = envelopes.join("\n");
     expect.soft(all).not.toContain(RPC_KEY);
@@ -86,7 +99,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
   }, 60_000);
 
   it("a sampled transaction is still sent, and carries no api-key", async () => {
-    const Sentry = await import("@sentry/node");
     // shared samples 10% of transactions; force this one. The event holds live scopes in
     // sdkProcessingMetadata, which the scrubber must leave alone (walking them threw and dropped it).
     Sentry.getClient()!.getOptions().tracesSampleRate = 1;
@@ -94,8 +106,8 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     await Sentry.startSpan({ name: "scrub-tx", forceTransaction: true }, async () => {
       await fetch(`${base}/?api-key=${RPC_KEY}`, { method: "POST", body: "{}" });
     });
+    await flushSentry();
     const tx = () => envelopes.find((e) => e.includes('"type":"transaction"') && e.includes('"transaction":"scrub-tx"'));
-    for (let i = 0; i < 100 && !tx(); i++) await new Promise((r) => setTimeout(r, 100));
     expect(tx()).toBeDefined();
     expect(envelopes.join("\n")).not.toContain(RPC_KEY);
   }, 60_000);
@@ -103,8 +115,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
   // J-20261122-IDX-BUG-SENTRYSCRUBNONPLAINLEAK: scrubDeep returned class instances untouched, but
   // Sentry serialises them (toJSON(), else own enumerable props), so a key inside one was sent as is.
   it("class instances in extra and console breadcrumbs ship scrubbed (web3 Connection, toJSON, bytes)", async () => {
-    const { captureException } = await import("@percolatorct/shared");
-    const { Connection } = await import("@solana/web3.js");
     const k = (n: string) => fake(`NP${n}KEY`);
     const keys = ["CLASS", "TOJSON", "CONN", "CONSOLE", "BYTES", "MAP", "HDRS", "CAUSE", "ERRPROP"].map(k);
     const u = (n: string) => `${base}/?api-key=${k(n)}`;
@@ -133,8 +143,8 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
         errProp: Object.assign(new Error("plain"), { config: { url: u("ERRPROP") } }),
       },
     });
+    await flushSentry();
     const ev = () => envelopes.find((e) => e.includes('"type":"event"') && e.includes("non-plain extra"));
-    for (let i = 0; i < 100 && !ev(); i++) await new Promise((r) => setTimeout(r, 100));
     expect(ev()).toBeDefined();
     const all = envelopes.join("\n");
     for (const key of keys) expect.soft(all, key).not.toContain(key);
@@ -143,7 +153,6 @@ describe("Sentry events carry no api-key or Discord webhook token", () => {
     expect.soft(ev()!).toContain(`"href":"${base}/?api-key=[Filtered]"`);
     expect.soft(conn.rpcEndpoint).toBe(u("CONN"));
     // The console breadcrumb hook scrubs a copy of the args, not the array the console then prints.
-    const Sentry = await import("@sentry/node");
     const args: unknown[] = ["rpc client", new Holder(u("CONSOLE"))];
     Sentry.addBreadcrumb({ category: "console", data: { arguments: args } });
     expect.soft(args[1]).toBeInstanceOf(Holder);
