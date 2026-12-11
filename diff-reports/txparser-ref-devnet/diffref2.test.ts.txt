@@ -1,0 +1,252 @@
+// Reference-vs-live trade parser differential on REAL devnet v2.2 transactions of the live wrapper
+// (J-20261211-IDX-DIFF-REPORT-TXPARSERREFDEVNET). Extends idx-diff-reference-vs-live/diffref.test.ts with:
+//   - failed txs (meta.err) included, raw `json` encoding normalised to the jsonParsed instruction shape;
+//   - per-field mismatch counts (size, price, fee, side, asset_index, account) for ref-vs-live AND for each side vs chain;
+//   - the money-path resolution (resolveCpiLeg, batchReturns / no context read) vs FILL executed_q and price_e6;
+//   - liquidation markers vs wrapper REDUCE reason 3 events.
+// env: DIFFREF_WT, DIFFREF_DIRS (colon list of dirs of <sig>.json), DIFFREF_WRAPPER, DIFFREF_OUT, DIFFREF_NEG=1 (control).
+import { describe, it, expect } from "vitest";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+
+const WT = process.env.DIFFREF_WT!;
+const DIRS = process.env.DIFFREF_DIRS!.split(":");
+const OUT = process.env.DIFFREF_OUT!;
+const WRAPPER = process.env.DIFFREF_WRAPPER!;
+const NEG = process.env.DIFFREF_NEG === "1";
+
+const j = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() + "n" : x));
+const abs = (x: bigint) => (x < 0n ? -x : x);
+
+/** Raw `json` encoding (programIdIndex / account indices) -> the jsonParsed shape the parser reads (string keys). */
+function normalise(tx: any): { tx: any; converted: boolean } {
+  const msg = tx.transaction?.message;
+  const ixs = msg?.instructions ?? [];
+  if (!ixs.some((ix: any) => typeof ix.programIdIndex === "number")) return { tx, converted: false };
+  const keys: string[] = [
+    ...msg.accountKeys.map((k: any) => (typeof k === "string" ? k : k.pubkey)),
+    ...(tx.meta?.loadedAddresses?.writable ?? []),
+    ...(tx.meta?.loadedAddresses?.readonly ?? []),
+  ];
+  const conv = (ix: any) => ({ programId: keys[ix.programIdIndex], accounts: (ix.accounts ?? []).map((i: number) => keys[i]), data: ix.data, stackHeight: ix.stackHeight ?? null });
+  const out = JSON.parse(JSON.stringify(tx));
+  out.transaction.message.instructions = ixs.map(conv);
+  if (out.meta?.innerInstructions) out.meta.innerInstructions = tx.meta.innerInstructions.map((g: any) => ({ index: g.index, instructions: g.instructions.map(conv) }));
+  return { tx: out, converted: true };
+}
+
+describe("reference vs live parser on real devnet v2.2 txs", { timeout: 900_000 }, () => {
+  it("compares every tx per field and checks both against the chain's FILL / REDUCE events", async () => {
+    const live = await import(/* @vite-ignore */ `${WT}/src/parsers/percolatorTxParser.ts`);
+    const ref = await import(/* @vite-ignore */ `${WT}/tests/parsers/percolatorTxParser.reference.ts`);
+    const ev = await import(/* @vite-ignore */ `${WT}/src/parsers/v22FillEvents.ts`);
+    const mf = await import(/* @vite-ignore */ `${WT}/src/parsers/matcherFill.ts`);
+    const { decodeBase58 } = await import(/* @vite-ignore */ "@percolatorct/shared");
+    const { IX_TAG } = await import(/* @vite-ignore */ "@percolatorct/sdk");
+    const { PublicKey } = await import(/* @vite-ignore */ "@solana/web3.js");
+    const tagName: Record<number, string> = {};
+    for (const [k, v] of Object.entries(IX_TAG as Record<string, number>)) if (tagName[v] === undefined) tagName[v] = k;
+
+    // Load and dedupe.
+    const corpus: { sig: string; dir: string; tx: any; converted: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const dir of DIRS) {
+      for (const f of readdirSync(dir).sort()) {
+        if (!f.endsWith(".json")) continue;
+        const raw = JSON.parse(readFileSync(`${dir}/${f}`, "utf8"));
+        const sig = raw.transaction?.signatures?.[0] ?? f.replace(".json", "");
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const { tx, converted } = normalise(raw);
+        corpus.push({ sig, dir, tx, converted });
+      }
+    }
+    corpus.sort((a, b) => a.tx.slot - b.tx.slot);
+
+    const programIds = [WRAPPER];
+    const FIELDS = ["count", "size", "price", "fee", "side", "asset_index", "account", "other"] as const;
+    type Field = (typeof FIELDS)[number];
+    const zero = () => Object.fromEntries(FIELDS.map((f) => [f, 0])) as Record<Field, number>;
+    const refVsLive = zero();
+    const refVsLiveEx: Record<string, string[]> = {};
+    const vsChain = { ref: zero(), live: zero() };
+    const vsChainEx: Record<string, { sig: string; side: string; detail: string }[]> = {};
+    const exPush = (k: string, e: any) => { (vsChainEx[k] ??= []).length < 6 && vsChainEx[k].push(e); };
+
+    const tagCensus: Record<string, number> = {};
+    const txKinds: Record<string, number> = {};
+    const assetsSeen: Record<string, number> = {};
+    let txs = 0, failed = 0, converted = 0, agree = 0, differ = 0, fillsRef = 0, fillsLive = 0, liqRef = 0, liqLive = 0;
+    let chainLegs = 0, chainUnknownTx = 0, failedWithEvents = 0, failedParsedFills = 0, reduceR3 = 0, multiAssetTxs = 0, multiLegIx = 0;
+    const money = { legs: 0, exact: 0, upperBound: 0, zeroSkip: 0, legacy: 0, sizeEqExec: 0, sizeNeExec: 0, priceEq: 0, priceNe: 0, parserFeeUsd: 0, chainFeeUsd: 0 };
+    const moneyEx: Record<string, any[]> = {};
+    const hydDiffer: string[] = [], decDiffer: string[] = [];
+    let decCalls = 0, decNonNull = 0;
+    const slots = [Infinity, 0], times = [Infinity, 0];
+    const rows: any[] = [];
+
+    for (const { sig, dir, tx, converted: conv } of corpus) {
+      txs++;
+      if (conv) converted++;
+      slots[0] = Math.min(slots[0], tx.slot); slots[1] = Math.max(slots[1], tx.slot);
+      if (tx.blockTime) { times[0] = Math.min(times[0], tx.blockTime); times[1] = Math.max(times[1], tx.blockTime); }
+      const isFailed = !!tx.meta?.err;
+      if (isFailed) failed++;
+      const ixs: any[] = tx.transaction?.message?.instructions ?? [];
+      const tags: number[] = [];
+      for (const ix of ixs) {
+        if (ix.programId !== WRAPPER || typeof ix.data !== "string") continue;
+        const d = decodeBase58(ix.data);
+        if (d && d.length) { tags.push(d[0]); const k = `${d[0]}:${tagName[d[0]] ?? "?"}`; tagCensus[k] = (tagCensus[k] ?? 0) + 1; }
+      }
+      const kind = [...new Set(tags)].sort((a, b) => a - b).map((t) => tagName[t] ?? t).join("+") + (isFailed ? " (FAILED)" : "");
+      txKinds[kind] = (txKinds[kind] ?? 0) + 1;
+
+      const rf = ref.parsePercolatorFills(tx, sig, programIds);
+      const lf = live.parsePercolatorFills(tx, sig, programIds);
+      if (NEG && lf.length > 0 && txs % 7 === 0) {
+        // control: corrupt one field class per tx, rotating, so each per-field counter must move
+        const k = (txs / 7) % 5;
+        const f0 = { ...lf[0] };
+        if (k === 0) f0.sizeAbs = f0.sizeAbs + 1n;
+        if (k === 1) f0.side = f0.side === "long" ? "short" : "long";
+        if (k === 2) f0.assetIndex = f0.assetIndex + 1;
+        if (k === 3) f0.feeBps = (f0.feeBps ?? 0) + 1;
+        if (k === 4) f0.trader = "11111111111111111111111111111111";
+        lf[0] = f0;
+      }
+      const rl = ref.parsePercolatorLiquidations(tx, sig, programIds);
+      const ll = live.parsePercolatorLiquidations(tx, sig, programIds);
+      fillsRef += rf.length; fillsLive += lf.length; liqRef += rl.length; liqLive += ll.length;
+      if (isFailed && (rf.length || lf.length)) failedParsedFills++;
+
+      // ── ref vs live, per field ──
+      const fieldDiff: Field[] = [];
+      if (rf.length !== lf.length) fieldDiff.push("count");
+      for (let i = 0; i < Math.min(rf.length, lf.length); i++) {
+        const a = rf[i], b = lf[i];
+        if (a.sizeAbs !== b.sizeAbs) fieldDiff.push("size");
+        if (j(a.priceE6) !== j(b.priceE6) || j(a.cpi) !== j(b.cpi)) fieldDiff.push("price");
+        if (a.feeBps !== b.feeBps) fieldDiff.push("fee");
+        if (a.side !== b.side) fieldDiff.push("side");
+        if (a.assetIndex !== b.assetIndex) fieldDiff.push("asset_index");
+        if (a.trader !== b.trader || a.slabAddress !== b.slabAddress || a.programId !== b.programId) fieldDiff.push("account");
+        if (a.legPos !== b.legPos || a.rebalanceReduce !== b.rebalanceReduce || a.signature !== b.signature) fieldDiff.push("other");
+      }
+      if (j(rl) !== j(ll)) fieldDiff.push("other");
+      for (const f of new Set(fieldDiff)) { refVsLive[f]++; (refVsLiveEx[f] ??= []).length < 6 && refVsLiveEx[f].push(sig); }
+
+      // poll-path shape (PublicKey objects)
+      const hyd = (k: unknown) => (typeof k === "string" ? new PublicKey(k) : k);
+      const htx = JSON.parse(JSON.stringify(tx));
+      for (const ix of htx.transaction?.message?.instructions ?? []) { ix.programId = hyd(ix.programId); if (ix.accounts) ix.accounts = ix.accounts.map(hyd); }
+      for (const g of htx.meta?.innerInstructions ?? []) for (const ix of g.instructions ?? []) { ix.programId = hyd(ix.programId); if (ix.accounts) ix.accounts = ix.accounts.map(hyd); }
+      const hr = ref.parsePercolatorFills(htx, sig, programIds), hl = live.parsePercolatorFills(htx, sig, programIds);
+      const hydSame = j(hr) === j(hl) && j(hl) === j(rf);
+      if (!hydSame && !NEG) hydDiffer.push(sig);
+
+      let decSame = true;
+      for (const ix of ixs) {
+        if (ix.programId !== WRAPPER || typeof ix.data !== "string") continue;
+        const d = decodeBase58(ix.data);
+        if (!d || !d.length) continue;
+        decCalls++;
+        const a = [ref.decodeV18SingleFill(d[0], d), ref.decodeV18BatchLegs(d[0], d), ref.decodeRebalanceReduce(d)];
+        const b = [live.decodeV18SingleFill(d[0], d), live.decodeV18BatchLegs(d[0], d), live.decodeRebalanceReduce(d)];
+        if (j(a) !== j(b)) decSame = false;
+        if (a[0] || (a[1] && a[1].length)) decNonNull++;
+        if (a[1] && a[1].length > 1) multiLegIx++;
+      }
+      if (!decSame) decDiffer.push(sig);
+      const same = fieldDiff.length === 0 && (NEG || hydSame) && decSame;
+      if (same) agree++; else differ++;
+
+      // ── chain witness ──
+      const attr = ev.attributeWrapperTokens(tx.meta?.logMessages, new Set([WRAPPER]));
+      const fillRecs: any[] = [];
+      const reduces: any[] = [];
+      const r3: any[] = [];
+      if (!attr.ok) { if (!isFailed) chainUnknownTx++; }
+      else {
+        for (const t of attr.tokens) {
+          const d = ev.decodeFillEventToken(t.b64);
+          if (!d.ok) continue;
+          if (d.event.kind === "fill") d.event.recs.forEach((r: any, legPos: number) => fillRecs.push({ ix: t.ixIndex, market: d.event.market, taker: d.event.taker, lp: d.event.lp, ixTag: d.event.ixTag, legPos, ...r }));
+          if (d.event.kind === "reduce" && d.event.reason === 1) reduces.push({ ix: t.ixIndex, ...d.event });
+          if (d.event.kind === "reduce" && d.event.reason === 3) r3.push({ ix: t.ixIndex, ...d.event });
+        }
+      }
+      if (isFailed) { if (fillRecs.length || reduces.length || r3.length) failedWithEvents++; }
+      else {
+        reduceR3 += r3.length;
+        for (const r of fillRecs) { const k = `${r.market.slice(0, 8)}/a${r.assetIndex}`; assetsSeen[k] = (assetsSeen[k] ?? 0) + 1; }
+        if (new Set(fillRecs.map((r) => `${r.market}/${r.assetIndex}`)).size > 1) multiAssetTxs++;
+      }
+
+      const sideIssues: Record<string, string[]> = { ref: [], live: [] };
+      const check = async (who: "ref" | "live", fills: any[]) => {
+        const c = vsChain[who];
+        const bump = (f: Field, detail: string) => { c[f]++; sideIssues[who].push(`${f}: ${detail}`); exPush(`${who}:${f}`, { sig, side: who, detail }); };
+        if (isFailed) { if (fills.length) bump("count", `${fills.length} fills from a failed tx`); return; }
+        if (!attr.ok) return;
+        const trades = fills.filter((f) => !f.rebalanceReduce);
+        if (trades.length !== fillRecs.length) bump("count", `trades ${trades.length} vs FILL recs ${fillRecs.length}`);
+        const n = Math.min(trades.length, fillRecs.length);
+        for (let i = 0; i < n; i++) {
+          const f = trades[i], e = fillRecs[i];
+          if (who === "live") chainLegs++;
+          const ix = ixs[e.ix];
+          const accs: string[] = ix?.accounts ?? [];
+          const raw = ix ? decodeBase58(ix.data) : null;
+          const off = raw && raw[0] === 119 ? 1 : 0;
+          const reqSide = e.requestedQ < 0n ? "short" : "long";
+          if (f.slabAddress !== e.market) bump("account", `leg ${i} slab ${f.slabAddress} vs FILL market ${e.market}`);
+          if (f.trader !== accs[off]) bump("account", `leg ${i} trader ${f.trader} vs ix acct[0] ${accs[off]}`);
+          if (accs[off + 2] !== e.taker) bump("account", `leg ${i} ix acct[2] ${accs[off + 2]} vs FILL taker ${e.taker}`);
+          if (f.assetIndex !== e.assetIndex) bump("asset_index", `leg ${i} ${f.assetIndex} vs FILL ${e.assetIndex}`);
+          if (f.side !== reqSide) bump("side", `leg ${i} ${f.side} vs FILL requested_q sign ${reqSide}`);
+          if (f.sizeAbs !== abs(e.requestedQ)) bump("size", `leg ${i} wire ${f.sizeAbs} vs FILL |requested_q| ${abs(e.requestedQ)}`);
+          if (f.cpi?.kind === "call") {
+            const leg = f.cpi.call.legs[f.legPos ?? 0];
+            if (!leg) bump("other", `leg ${i} cpi has no leg ${f.legPos}`);
+            else if (leg.oraclePriceE6 !== e.priceE6) bump("price", `leg ${i} cpi booked ${leg.oraclePriceE6} vs FILL price_e6 ${e.priceE6}`);
+          }
+          // money path: what the indexer would store for this leg (no context read available offline)
+          if (who === "live") {
+            const res = await mf.resolveCpiLeg({ evidence: f.cpi ?? { kind: "unknown" }, assetIndex: f.assetIndex, side: f.side, wireSizeAbs: f.sizeAbs, legPos: f.legPos ?? 0, readContext: async () => ({ kind: "ok", ret: null }), policy: "request", signature: sig });
+            money.legs++;
+            const ex = abs(e.executedQ);
+            const mpush = (k: string, d: any) => { (moneyEx[k] ??= []).length < 6 && moneyEx[k].push({ sig, leg: i, ...d }); };
+            if (res.kind === "fill") {
+              res.exact ? money.exact++ : money.upperBound++;
+              if (res.sizeValue === ex) money.sizeEqExec++; else { money.sizeNeExec++; mpush(res.exact ? "exactSizeNe" : "upperBoundSizeNe", { stored: String(res.sizeValue), executed: String(ex), requested: String(e.requestedQ), flags: e.flags }); }
+              if (res.priceE6 === e.priceE6) money.priceEq++; else { money.priceNe++; mpush("priceNe", { stored: String(res.priceE6), chain: String(e.priceE6) }); }
+              const feeUsd = live.computeFeeUsd(res.sizeValue, Number(res.priceE6) / 1e6, f.feeBps);
+              money.parserFeeUsd += feeUsd; money.chainFeeUsd += Number(e.feeAtoms) / 1e6;
+              if (Math.abs(feeUsd - Number(e.feeAtoms) / 1e6) > 0.01) mpush("feeNe", { parserFeeUsd: feeUsd.toFixed(6), chainFeeUsd: (Number(e.feeAtoms) / 1e6).toFixed(6), feeBpsCap: f.feeBps });
+            } else if (res.kind === "skip") { money.zeroSkip++; if (ex !== 0n) mpush("skipButExecuted", { executed: String(ex), reason: res.reason }); }
+            else { money.legacy++; mpush("legacy", { detail: res.detail }); }
+          }
+        }
+      };
+      await check("ref", rf);
+      await check("live", lf);
+
+      rows.push({
+        sig, dir: dir.split("/").slice(-3).join("/"), slot: tx.slot, blockTime: tx.blockTime, failed: isFailed, converted: conv, version: tx.version ?? "legacy", tags, agree: same,
+        fieldDiff, ref: JSON.parse(j(rf)), live: same ? "=ref" : JSON.parse(j(lf)), liqRef: rl.length, liqLive: ll.length, reduceR3: r3.length,
+        chain: { attributed: attr.ok, reason: attr.ok ? undefined : attr.reason, fillRecs: JSON.parse(j(fillRecs)) }, refIssues: sideIssues.ref, liveIssues: sideIssues.live,
+      });
+    }
+
+    const summary = {
+      wt: WT, dirs: DIRS, wrapper: WRAPPER, neg: NEG, txs, failed, converted, slots, times: times.map((t) => new Date(t * 1000).toISOString()),
+      agree, differ, refVsLive, refVsLiveEx, fillsRef, fillsLive, chainLegs, chainUnknownTx, multiAssetTxs, multiLegIx, assetsSeen,
+      vsChain, failedWithEvents, failedParsedFills, liq: { reduceR3, liqRef, liqLive }, money, hydDiffer, decDiffer, decCalls, decNonNull, tagCensus, txKinds,
+    };
+    writeFileSync(OUT, JSON.stringify({ summary, vsChainEx, moneyEx, rows }, null, 1));
+    console.log("DIFFREF_SUMMARY " + JSON.stringify(summary));
+    expect(txs).toBeGreaterThan(0);
+    if (!NEG) expect(differ).toBe(0);
+    else expect(differ).toBeGreaterThan(0);
+  });
+});
