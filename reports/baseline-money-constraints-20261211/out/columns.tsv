@@ -1,0 +1,77 @@
+lp_vault_events	signature	text		NO	
+lp_vault_events	ix_index	integer	32	NO	
+lp_vault_events	network	text		NO	'devnet'::text
+lp_vault_events	kind	text		NO	
+lp_vault_events	program_id	text		NO	
+lp_vault_events	market_slab	text		YES	
+lp_vault_events	registry	text		NO	
+lp_vault_events	user_wallet	text		NO	
+lp_vault_events	lp_mint	text		YES	
+lp_vault_events	collateral_atoms	numeric	40	NO	0
+lp_vault_events	lp_amount	numeric	40	YES	
+lp_vault_events	domain	smallint	16	YES	
+lp_vault_events	slot	bigint	64	NO	
+lp_vault_events	block_time	timestamp with time zone		YES	
+lp_vault_events	created_at	timestamp with time zone		NO	now()
+lp_vault_positions	network	text		NO	
+lp_vault_positions	registry	text		NO	
+lp_vault_positions	user_wallet	text		NO	
+lp_vault_positions	market_slab	text		YES	
+lp_vault_positions	lp_mint	text		YES	
+lp_vault_positions	lp_shares	numeric	40	NO	0
+lp_vault_positions	pending_redeem_shares	numeric	40	NO	0
+lp_vault_positions	cost_basis_atoms	numeric	40	NO	0
+lp_vault_positions	realized_pnl_atoms	numeric	40	NO	0
+lp_vault_positions	total_deposited_atoms	numeric	40	NO	0
+lp_vault_positions	total_redeemed_atoms	numeric	40	NO	0
+lp_vault_positions	basis_known	boolean		NO	false
+lp_vault_positions	inconsistency	text		YES	
+lp_vault_positions	transfer_detected_slot	bigint	64	YES	
+lp_vault_positions	onchain_lp_shares	numeric	40	YES	
+lp_vault_positions	reconciled_slot	bigint	64	YES	
+lp_vault_positions	event_count	integer	32	NO	0
+lp_vault_positions	updated_slot	bigint	64	NO	0
+lp_vault_positions	updated_at	timestamp with time zone		NO	now()
+lp_vault_sync_cursor	network	text		NO	
+lp_vault_sync_cursor	registry	text		NO	
+lp_vault_sync_cursor	signature	text		NO	
+lp_vault_sync_cursor	slot	bigint	64	NO	
+lp_vault_sync_cursor	updated_at	timestamp with time zone		NO	now()
+market_stats	id	uuid		NO	gen_random_uuid()
+market_stats	slab_address	text		NO	
+market_stats	volume_24h	numeric		YES	0
+market_stats	volume_24h_usd	numeric		YES	
+market_stats	trade_count_24h	integer	32	YES	0
+market_stats	last_price	numeric		YES	
+market_stats	network	text		NO	'devnet'::text
+market_stats	updated_at	timestamp with time zone		YES	now()
+trades	id	uuid		NO	gen_random_uuid()
+trades	slab_address	text		NO	
+trades	trader	text		NO	
+trades	side	text		YES	
+trades	size	numeric		YES	
+trades	price	numeric		YES	
+trades	fee	numeric		YES	0
+trades	tx_signature	text		YES	
+trades	asset_index	integer	32	NO	0
+trades	leg_index	smallint	16	NO	0
+trades	is_liquidation	boolean		NO	false
+trades	network	text		NO	'devnet'::text
+trades	created_at	timestamp with time zone		YES	now()
+trades	size_provenance	text		YES	
+trades	price_lot_exp	smallint	16	YES	
+v22_events	id	bigint	64	NO	nextval('v22_events_id_seq'::regclass)
+v22_events	signature	text		NO	
+v22_events	ix_index	integer	32	NO	
+v22_events	inner_index	integer	32	NO	'-1'::integer
+v22_events	kind	text		NO	
+v22_events	slab_address	text		YES	
+v22_events	asset_index	integer	32	YES	
+v22_events	actor	text		YES	
+v22_events	subject	text		YES	
+v22_events	amount	numeric		YES	
+v22_events	detail	jsonb		NO	'{}'::jsonb
+v22_events	slot	bigint	64	YES	
+v22_events	block_time	timestamp with time zone		YES	
+v22_events	network	text		NO	
+v22_events	indexed_at	timestamp with time zone		NO	now()

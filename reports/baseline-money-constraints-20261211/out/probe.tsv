@@ -1,0 +1,77 @@
+tbl	label	verdict	detail
+trades	T00 control valid fill	STORED	1/1
+trades	T01 price negative	STORED	-1
+trades	T02 price 0 on a fill	STORED	0
+trades	T03 price NULL on a fill	STORED	NULL
+trades	T04 price 'NaN'	STORED	NaN
+trades	T05 price 'Infinity'	STORED	Infinity
+trades	T06 price 1e7 (above sane 1e6/token)	STORED	10000000
+trades	T07 size 0	STORED	0
+trades	T08 size negative	STORED	-5
+trades	T09 size 2^63	STORED	9223372036854775808
+trades	T10 size 2^127 (i128 max+1)	STORED	170141183460469231731687303715884105728
+trades	T11 size 2^200	STORED	1606938044258990275541962092341162602522202993782792835301376
+trades	T12 size fractional 1.5	STORED	1.5
+trades	T13 size 'NaN'	STORED	NaN
+trades	T14 size NULL on a fill	STORED	NULL
+trades	T15 fee negative	STORED	-1
+trades	T16 fee 'NaN'	STORED	NaN
+trades	T17 fee NULL	STORED	NULL
+trades	T18 side NULL on a fill	STORED	NULL
+trades	T19 side 'buy'	REFUSED	23514 new row for relation "trades" violates check constraint "trades_side_check"
+trades	T20 asset_index 65536 (u16+1)	STORED	65536
+trades	T21 asset_index -1	STORED	-1
+trades	T22 asset_index 2^31	REFUSED	22003 integer out of range
+trades	T23 asset_index NULL	REFUSED	23502 null value in column "asset_index" of relation "trades" violates not-null constraint
+trades	T24 leg_index -1	STORED	-1
+trades	T25 leg_index 32768	REFUSED	22003 smallint out of range
+trades	T26 price_lot_exp 16 (writer cap 15)	STORED	16
+trades	T27 price_lot_exp -1	STORED	-1
+trades	T28 price_lot_exp 32768	REFUSED	22003 smallint out of range
+trades	T29 price_lot_exp NULL on priced fill	STORED	NULL
+trades	T30 price_lot_exp 3 on marker (price NULL)	STORED	3
+trades	T31 liq marker carrying size/side/price	STORED	5/long
+trades	T32 size_provenance bogus	REFUSED	23514 new row for relation "trades" violates check constraint "trades_size_provenance_check"
+trades	T33 network bogus	REFUSED	23514 new row for relation "trades" violates check constraint "trades_network_check"
+trades	T34 tx_signature NULL	STORED	NULL
+market_stats	S00 control	STORED	10
+market_stats	S01 volume_24h negative	STORED	-1
+market_stats	S02 volume_24h 'NaN'	STORED	NaN
+market_stats	S03 volume_24h_usd negative	STORED	-1
+market_stats	S04 trade_count_24h negative	STORED	-1
+market_stats	S05 last_price negative	STORED	-1
+market_stats	S06 last_price 0	STORED	0
+market_stats	S07 last_price 'Infinity'	STORED	Infinity
+market_stats	S08 volume_24h 2^200	STORED	1606938044258990275541962092341162602522202993782792835301376
+lp_vault_events	E00 control	STORED	100
+lp_vault_events	E01 collateral_atoms negative	REFUSED	23514 new row for relation "lp_vault_events" violates check constraint "lp_vault_events_collateral_atoms_check"
+lp_vault_events	E02 lp_amount negative	REFUSED	23514 new row for relation "lp_vault_events" violates check constraint "lp_vault_events_lp_amount_check"
+lp_vault_events	E03 collateral_atoms u128 max	STORED	340282366920938463463374607431768211455
+lp_vault_events	E04 collateral_atoms 10^40	REFUSED	22003 numeric field overflow
+lp_vault_events	E05 collateral_atoms 1.5 (scale 0)	STORED	2
+lp_vault_events	E06 collateral_atoms 'NaN'	STORED	NaN
+lp_vault_events	E07 lp_amount 'NaN'	STORED	NaN
+lp_vault_events	E08 collateral_atoms 'Infinity'	REFUSED	22003 numeric field overflow
+lp_vault_events	E09 domain 32768 (u16 in smallint)	REFUSED	22003 smallint out of range
+lp_vault_events	E10 domain -1	STORED	-1
+lp_vault_events	E11 kind bogus	REFUSED	23514 new row for relation "lp_vault_events" violates check constraint "lp_vault_events_kind_check"
+lp_vault_events	E12 slot negative	STORED	-1
+lp_vault_events	E13 ix_index negative	STORED	-1
+lp_vault_events	E14 deposit lp_amount NULL	STORED	NULL
+lp_vault_positions	P00 control	STORED	1
+lp_vault_positions	P01 lp_shares negative	STORED	-1
+lp_vault_positions	P02 pending_redeem_shares negative	STORED	-1
+lp_vault_positions	P03 cost_basis_atoms negative	STORED	-1
+lp_vault_positions	P04 total_deposited_atoms negative	STORED	-1
+lp_vault_positions	P05 total_redeemed_atoms negative	STORED	-1
+lp_vault_positions	P06 onchain_lp_shares negative	STORED	-1
+lp_vault_positions	P07 realized_pnl_atoms negative (legit loss)	STORED	-1
+lp_vault_positions	P08 lp_shares 'NaN'	STORED	NaN
+lp_vault_positions	P09 lp_shares 1.5 (scale 0)	STORED	2
+lp_vault_positions	P10 event_count negative	STORED	-1
+lp_vault_positions	P11 network bogus	STORED	testnet
+lp_vault_positions	P12 lp_shares 10^40	REFUSED	22003 numeric field overflow
+v22_events	V01 amount negative	STORED	-1
+v22_events	V02 amount 'NaN'	STORED	NaN
+v22_events	V03 network bogus	STORED	testnet
+(75 rows)

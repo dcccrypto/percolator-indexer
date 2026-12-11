@@ -1,0 +1,24 @@
+tbl	label	verdict	detail
+trades	C-T00 control valid fill	STORED	1
+trades	C-T00b control size i128 max	STORED	170141183460469231731687303715884105727
+trades	C-T00c control liq marker	STORED	true
+trades	C-T01 price negative	REFUSED	23514 new row for relation "trades" violates check constraint "trades_price_ck"
+trades	C-T02 price 0	REFUSED	23514 new row for relation "trades" violates check constraint "trades_price_ck"
+trades	C-T04 price NaN	REFUSED	23514 new row for relation "trades" violates check constraint "trades_price_ck"
+trades	C-T05 price Infinity	REFUSED	23514 new row for relation "trades" violates check constraint "trades_price_ck"
+trades	C-T07 size 0	REFUSED	23514 new row for relation "trades" violates check constraint "trades_size_ck"
+trades	C-T10 size 2^127	REFUSED	23514 new row for relation "trades" violates check constraint "trades_size_ck"
+trades	C-T12 size 1.5	REFUSED	23514 new row for relation "trades" violates check constraint "trades_size_ck"
+trades	C-T13 size NaN	REFUSED	23514 new row for relation "trades" violates check constraint "trades_size_ck"
+trades	C-T16 fee NaN	REFUSED	23514 new row for relation "trades" violates check constraint "trades_fee_ck"
+trades	C-T18 side NULL on fill	REFUSED	23514 new row for relation "trades" violates check constraint "trades_fill_shape_ck"
+trades	C-T20 asset_index 65536	REFUSED	23514 new row for relation "trades" violates check constraint "trades_asset_index_u16_ck"
+trades	C-T26 price_lot_exp 16	REFUSED	23514 new row for relation "trades" violates check constraint "trades_price_lot_exp_ck"
+lp_vault_events	C-E00 control	STORED	100
+lp_vault_events	C-E06 collateral NaN	REFUSED	23514 new row for relation "lp_vault_events" violates check constraint "lp_vault_events_amounts_nan_ck"
+lp_vault_positions	C-P00 control realized -1	STORED	-1
+lp_vault_positions	C-P01 lp_shares -1	REFUSED	23514 new row for relation "lp_vault_positions" violates check constraint "lp_vault_positions_nonneg_ck"
+lp_vault_positions	C-P08 lp_shares NaN	REFUSED	23514 new row for relation "lp_vault_positions" violates check constraint "lp_vault_positions_nonneg_ck"
+market_stats	C-S00 control	STORED	10
+market_stats	C-S02 volume NaN	REFUSED	23514 new row for relation "market_stats" violates check constraint "market_stats_money_ck"
+(22 rows)
