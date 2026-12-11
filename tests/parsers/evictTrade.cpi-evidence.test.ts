@@ -3,7 +3,10 @@
  * UNWRAPPED account list. cpiEvidenceFromParsed must read the unwrapped list, or it looks one account off
  * and silently degrades the fill to "unverified" (negative control below proves the raw list does).
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+// Only a few pure helpers are needed from the shared barrel; its full import costs ~20 s on a loaded host.
+vi.mock("@percolatorct/shared", () => import("../helpers/lightShared.js"));
 import { cpiEvidenceFromParsed } from "../../src/parsers/percolatorTxParser.js";
 import { unwrapEvictAndTradeIx } from "../../src/parsers/evictTrade.js";
 import { encodeBase58 } from "../../src/lib/base58.js";

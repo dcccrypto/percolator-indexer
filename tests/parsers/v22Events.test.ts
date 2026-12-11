@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Only a few pure helpers are needed from the shared barrel; its full import costs ~20 s on a loaded host.
+vi.mock("@percolatorct/shared", () => import("../helpers/lightShared.js"));
 import {
   BackstopMode, IX_TAG, buildBondDepositIxV22, buildBondExecuteWithdrawIxV22, buildBondRequestWithdrawIxV22, buildEvictAndTradeCpiIxV22,
   buildInitInsuranceUnitsIxV22, buildInsuranceBackstopDrawIxV22, buildRescueDepositIxV22, buildSettleHoldingRentIxV22, buildSweepBandDustLegIxV22,

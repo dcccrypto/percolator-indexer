@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Only a few pure helpers are needed from the shared barrel; its full import costs ~20 s on a loaded host.
+vi.mock("@percolatorct/shared", () => import("../helpers/lightShared.js"));
 import { UnknownLayoutError } from "@percolatorct/sdk";
 import {
   getUnknownLayoutCount, hasWrapperMagic, isWrapperKind, readMarkEwmaE6, readMarketGroupFields, reportUnknownLayout, resetUnknownLayoutState,
