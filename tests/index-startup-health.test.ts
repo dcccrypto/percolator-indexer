@@ -4,7 +4,7 @@
  * /health answers 503 "starting" and webhook deliveries get 503 + Retry-After until startup completes, then /health
  * reflects loop liveness. Same harness as tests/index-db-monitor.test.ts (real src/index.ts, everything else mocked).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -98,7 +98,7 @@ async function get(path: string, init?: RequestInit): Promise<{ code: number; bo
   return { code: res.status, body: await res.json().catch(() => null) };
 }
 
-beforeEach(() => {
+function setup(): void {
   vi.resetModules();
   vi.clearAllMocks();
   vi.useFakeTimers();
@@ -111,9 +111,9 @@ beforeEach(() => {
   h.fetch = null;
   h.discoveryDone = Promise.resolve();
   h.esOpts = null;
-});
+}
 
-afterEach(() => {
+function teardown(): void {
   vi.clearAllTimers();
   for (const l of added) process.removeListener("unhandledRejection", l as never);
   added = [];
@@ -121,9 +121,24 @@ afterEach(() => {
   process.removeAllListeners("SIGINT");
   vi.useRealTimers();
   vi.unstubAllEnvs();
-});
+}
 
-// The first test pays the real index.ts import (~10 s at load 30), so the default 10 s is too tight here.
+// The cold import of src/index.ts (transform + every real src/lib and hono module) is what made the first test take
+// 8-23 s at load 30 (the 10 simulated minutes of timers cost 10-110 ms). Pay it once here, under the same mocks and
+// fake timers as the tests, with its own timeout; each test still does its own resetModules + fresh import.
+beforeAll(async () => {
+  setup();
+  try {
+    await loadIndex();
+  } finally {
+    teardown();
+  }
+}, 300_000);
+
+beforeEach(setup);
+afterEach(teardown);
+
+// The cold index.ts import is paid once in beforeAll above; the 60 s timeout is only a safety margin.
 describe("HUNG-RPC: /health before the first discovery finishes", { timeout: 60_000 }, () => {
   it("listens while discovery is held: /health 503 starting, webhook 503 + Retry-After; then 200 ok once started", async () => {
     let release!: () => void;
