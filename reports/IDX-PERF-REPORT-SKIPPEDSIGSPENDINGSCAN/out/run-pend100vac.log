@@ -1,0 +1,3 @@
+pend100vac n=1000000 R2_count_pending   p50 723.480 p95 1210.928 ms exec | plan p50 0.006 | Aggregate > Gather > Aggregate > Seq Scan skipped_signatures | hit 6310 read 32302
+pend100vac n=1000000 R2b_count_skipped_at_only p50 284.165 p95 510.276 ms exec | plan p50 0.005 | Aggregate > Gather > Aggregate > Index Only Scan skipped_signatures_pending | hit 34288 read 0
+pend100vac n=1000000 rows=1000000 pending=1000000 load 0 ms bytes {"heap":316309504,"pkey":22487040,"uq_sig_src":133865472,"pending_idx":22487040}

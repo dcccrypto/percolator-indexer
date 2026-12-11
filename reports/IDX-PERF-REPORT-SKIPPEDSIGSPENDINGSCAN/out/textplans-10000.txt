@@ -1,0 +1,135 @@
+=== R1 oldest 100 pending
+                                                                            QUERY PLAN                                                                             
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=8.60..8.62 rows=1 width=144) (actual time=0.852..0.852 rows=1 loops=1)
+   Buffers: shared hit=42
+   ->  Limit  (cost=0.28..8.09 rows=100 width=285) (actual time=0.013..0.138 rows=100 loops=1)
+         Buffers: shared hit=42
+         ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..79.48 rows=1013 width=285) (actual time=0.013..0.130 rows=100 loops=1)
+               Buffers: shared hit=42
+ Planning:
+   Buffers: shared hit=194
+ Planning Time: 7.294 ms
+ Execution Time: 0.906 ms
+(10 rows)
+
+=== R2 count=exact head, select=* (as a pending-count alert would issue it)
+                                                                          QUERY PLAN                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=82.01..82.03 rows=1 width=144) (actual time=2.427..2.428 rows=1 loops=1)
+   Buffers: shared hit=383
+   ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..79.48 rows=1013 width=285) (actual time=0.026..1.360 rows=1013 loops=1)
+         Buffers: shared hit=383
+ Planning Time: 0.124 ms
+ Execution Time: 2.452 ms
+(6 rows)
+
+=== R2b count=exact head, select=skipped_at (proposed query change)
+                                                                           QUERY PLAN                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=38.00..38.02 rows=1 width=144) (actual time=0.312..0.312 rows=1 loops=1)
+   Buffers: shared hit=5
+   ->  Index Only Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..35.47 rows=1013 width=8) (actual time=0.151..0.217 rows=1013 loops=1)
+         Heap Fetches: 0
+         Buffers: shared hit=5
+ Planning Time: 0.143 ms
+ Execution Time: 0.333 ms
+(7 rows)
+
+=== R3 oldest 100 pending, source=trade-indexer network=devnet
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=14.68..14.70 rows=1 width=144) (actual time=0.729..0.732 rows=1 loops=1)
+   Buffers: shared hit=69
+   ->  Limit  (cost=0.28..14.18 rows=100 width=285) (actual time=0.013..0.165 rows=100 loops=1)
+         Buffers: shared hit=69
+         ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..84.55 rows=606 width=285) (actual time=0.010..0.156 rows=100 loops=1)
+               Filter: ((source = 'trade-indexer'::text) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 67
+               Buffers: shared hit=69
+ Planning:
+   Buffers: shared hit=3
+ Planning Time: 0.653 ms
+ Execution Time: 0.778 ms
+(12 rows)
+
+=== R3b oldest 100 pending, source=creator-lookup (5%) network=devnet
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=84.81..84.83 rows=1 width=144) (actual time=0.929..0.929 rows=1 loops=1)
+   Buffers: shared hit=383
+   ->  Limit  (cost=0.28..84.55 rows=52 width=285) (actual time=0.027..0.703 rows=58 loops=1)
+         Buffers: shared hit=383
+         ->  Index Scan using skipped_signatures_pending on skipped_signatures  (cost=0.28..84.55 rows=52 width=285) (actual time=0.026..0.699 rows=58 loops=1)
+               Filter: ((source = 'creator-lookup'::text) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 955
+               Buffers: shared hit=383
+ Planning Time: 0.198 ms
+ Execution Time: 1.126 ms
+(10 rows)
+
+=== R4 mark one reindexed (rolled back)
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=8.47..8.49 rows=1 width=200) (actual time=0.419..0.419 rows=1 loops=1)
+   Buffers: shared hit=19
+   CTE pgrst_source
+     ->  Update on skipped_signatures  (cost=0.41..8.45 rows=1 width=46) (actual time=0.408..0.411 rows=1 loops=1)
+           Buffers: shared hit=19
+           ->  Nested Loop  (cost=0.41..8.45 rows=1 width=46) (actual time=0.168..0.169 rows=1 loops=1)
+                 Buffers: shared hit=4
+                 ->  Index Scan using skipped_signatures_signature_source_key on skipped_signatures  (cost=0.41..8.43 rows=1 width=6) (actual time=0.022..0.023 rows=1 loops=1)
+                       Index Cond: ((signature = 'qimEzpRYHX7LNvf4Hpn2vpSqb9Z1KAfEqvjnMqKvfxkFDN5SpCM5S2qWWRXF2EyoEHEKfwCHxfPX
+ C3ACT2oA1Qrr'::text) AND (source = 'trade-indexer'::text))
+                       Buffers: shared hit=4
+                 ->  Function Scan on json_to_record _  (cost=0.00..0.01 rows=1 width=40) (actual time=0.120..0.121 rows=1 loops=1)
+   ->  CTE Scan on pgrst_source  (cost=0.00..0.02 rows=1 width=4) (actual time=0.410..0.412 rows=1 loops=1)
+         Buffers: shared hit=19
+ Planning:
+   Buffers: shared hit=3
+ Planning Time: 0.207 ms
+ Execution Time: 116.380 ms
+(18 rows)
+
+=== W writer upsert, 10 new rows (rolled back)
+                                                             QUERY PLAN                                                              
+-------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=3.75..3.77 rows=1 width=200) (actual time=0.418..0.419 rows=1 loops=1)
+   Buffers: shared hit=145
+   CTE pgrst_source
+     ->  Insert on skipped_signatures  (cost=0.00..1.50 rows=100 width=184) (actual time=0.233..0.405 rows=10 loops=1)
+           Conflict Resolution: NOTHING
+           Conflict Arbiter Indexes: skipped_signatures_signature_source_key
+           Tuples Inserted: 10
+           Conflicting Tuples: 0
+           Buffers: shared hit=145
+           ->  Function Scan on json_to_recordset _  (cost=0.00..1.50 rows=100 width=184) (actual time=0.133..0.142 rows=10 loops=1)
+                 Buffers: shared hit=22
+   ->  CTE Scan on pgrst_source  (cost=0.00..2.00 rows=100 width=4) (actual time=0.234..0.409 rows=10 loops=1)
+         Buffers: shared hit=145
+ Planning:
+   Buffers: shared hit=5 read=1
+ Planning Time: 0.230 ms
+ Execution Time: 0.532 ms
+(17 rows)
+
+=== W writer upsert, 10 duplicate rows (rolled back)
+                                                             QUERY PLAN                                                              
+-------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=3.75..3.77 rows=1 width=200) (actual time=0.153..0.154 rows=1 loops=1)
+   Buffers: shared hit=50
+   CTE pgrst_source
+     ->  Insert on skipped_signatures  (cost=0.00..1.50 rows=100 width=184) (actual time=0.149..0.149 rows=0 loops=1)
+           Conflict Resolution: NOTHING
+           Conflict Arbiter Indexes: skipped_signatures_signature_source_key
+           Tuples Inserted: 0
+           Conflicting Tuples: 10
+           Buffers: shared hit=50
+           ->  Function Scan on json_to_recordset _  (cost=0.00..1.50 rows=100 width=184) (actual time=0.030..0.039 rows=10 loops=1)
+                 Buffers: shared hit=10
+   ->  CTE Scan on pgrst_source  (cost=0.00..2.00 rows=100 width=4) (actual time=0.150..0.150 rows=0 loops=1)
+         Buffers: shared hit=50
+ Planning Time: 0.273 ms
+ Execution Time: 0.179 ms
+(15 rows)
+

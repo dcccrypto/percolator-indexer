@@ -1,0 +1,6 @@
+pend100 n=1000000 R1_oldest100       p50 0.791 p95 1.484 ms exec | plan p50 0.204 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 22 read 0
+pend100 n=1000000 R2_count_pending   p50 644.758 p95 978.659 ms exec | plan p50 0.006 | Aggregate > Gather > Aggregate > Seq Scan skipped_signatures | hit 2214 read 36398
+pend100 n=1000000 R2b_count_skipped_at_only p50 389.533 p95 440.551 ms exec | plan p50 0.005 | Aggregate > Gather > Aggregate > Seq Scan skipped_signatures | hit 4134 read 34478
+pend100 n=1000000 R3_src_net_100     p50 0.592 p95 1.079 ms exec | plan p50 0.207 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 40 read 0
+pend100 n=1000000 R3b_rare_src_100   p50 0.736 p95 1.981 ms exec | plan p50 0.150 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 391 read 0
+pend100 n=1000000 rows=1000000 pending=1000000 load 0 ms bytes {"heap":316309504,"pkey":22487040,"uq_sig_src":133865472,"pending_idx":22487040}

@@ -1,0 +1,10 @@
+base n=10000 R1_oldest100       p50 0.862 p95 1.806 ms exec | plan p50 0.017 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 42 read 0
+base n=10000 R2_count_pending   p50 1.196 p95 1.243 ms exec | plan p50 0.003 | Aggregate > Index Scan skipped_signatures_pending | hit 383 read 0
+base n=10000 R3_src_net_100     p50 0.891 p95 0.957 ms exec | plan p50 0.018 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 69 read 0
+base n=10000 R3b_rare_src_100   p50 1.353 p95 1.871 ms exec | plan p50 0.035 | Aggregate > Limit > Index Scan skipped_signatures_pending | hit 383 read 0
+base n=10000 R4_mark_reindexed  p50 0.131 p95 0.434 ms exec | plan p50 0.012 | Aggregate > ModifyTable skipped_signatures > Nested Loop > Index Scan skipped_signatures_signature_source_key > Function Scan > CTE Scan | hit 15 read 0
+base n=10000 W1_new             p50 0.124 p95 0.170 ms exec | plan p50 0.011 | Aggregate > ModifyTable skipped_signatures > Function Scan > CTE Scan | hit 16 read 0
+base n=10000 W10_new            p50 0.420 p95 0.841 ms exec | plan p50 0.030 | Aggregate > ModifyTable skipped_signatures > Function Scan > CTE Scan | hit 130 read 0
+base n=10000 W10_dup            p50 0.136 p95 0.250 ms exec | plan p50 0.009 | Aggregate > ModifyTable skipped_signatures > Function Scan > CTE Scan | hit 50 read 0
+base n=10000 W10_new_noUQ_ctl   p50 0.223 p95 0.320 ms exec | plan p50 0.018 | Aggregate > ModifyTable ss_nouq > Function Scan > CTE Scan | hit 60 read 0
+base n=10000 rows=10000 pending=1013 load 3196 ms bytes {"heap":3235840,"pkey":245760,"uq_sig_src":1810432,"pending_idx":40960}

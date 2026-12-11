@@ -1,0 +1,5 @@
+NOTICE:  database "sps" does not exist, skipping
+psql:/tmp/ssg-stub.uraR:35: WARNING:  wal_level is insufficient to publish logical changes
+HINT:  Set wal_level to "logical" before creating subscriptions.
+default_acl_entries=3
+applied ok=25 failed=0 (mode=supa)
