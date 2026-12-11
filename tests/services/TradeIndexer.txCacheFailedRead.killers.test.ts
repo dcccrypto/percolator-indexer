@@ -17,7 +17,7 @@
  */
 import { RpcLimiter } from "../../src/lib/rpcLimiter.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { Keypair } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
 type Step = "null" | "poison" | "transient" | { slot: number; err: unknown };
 const script = new Map<string, Step[]>();
@@ -93,7 +93,15 @@ function newIndexer(): any {
   };
   return idx;
 }
-const slab = () => Keypair.generate().publicKey.toBase58();
+// Unique, cheap 32-byte slab keys (counter-based, never all-zero): Keypair.generate() does an ed25519 scalar-mult per
+// key. The indexer only base58-encodes / decodes the slab, so it need not be on the curve.
+let slabSeq = 0;
+const slab = () => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, ++slabSeq);
+  b[31] = 0xa5;
+  return new PublicKey(b).toBase58();
+};
 const sig = (n: string) => n.padEnd(64, "1");
 const list = (...s: string[]) => s.map((signature) => ({ signature, err: null })); // newest-first, as the RPC lists
 const everyTxIsItsOwn = () => expect(seen.filter((x) => x.sig !== x.own)).toEqual([]);
