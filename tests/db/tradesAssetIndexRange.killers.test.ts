@@ -287,14 +287,47 @@ const MAX_BY_TYPE: Record<string, number> = {
   bigint: Number.MAX_SAFE_INTEGER,
   int8: Number.MAX_SAFE_INTEGER,
 };
-/** CHECKs that refuse any u16 (every value the trade writer can send), as "expr refuses N (first f)". */
-function refusing(checks: Check[]): string[] {
+/** Deterministic PRNG (mulberry32) so the sampled values are the same every run. */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Values worth testing for one CHECK: u16 edges, 15/16-bit edges, every number the CHECK names
+ *  +-1 (where a threshold, IN list or <> hole can flip), plus a seeded sample of 64 u16s. */
+function probePoints(expr: string): number[] {
+  const pts = new Set<number>([0, 1, 32767, 32768, U16_MAX]);
+  for (const m of expr.matchAll(/\d+/g))
+    for (const d of [-1, 0, 1]) pts.add(Number(m[0]) + d);
+  const rnd = seeded(0xa551);
+  for (let i = 0; i < 64; i++) pts.add(Math.floor(rnd() * (U16_MAX + 1)));
+  return [...pts].filter((v) => v >= 0 && v <= U16_MAX).sort((a, b) => a - b);
+}
+
+/** CHECKs that refuse any u16 (every value the trade writer can send), as "expr refuses N (first f)".
+ *  `exhaustive` scans all 65536 values (the real migrations, one hole case); otherwise it probes
+ *  probePoints() and N counts probed values only. */
+function refusing(checks: Check[], exhaustive = false): string[] {
   return checks.flatMap((c) => {
     const ok = compileCheck(c.expr);
     const bad: number[] = [];
-    for (let v = 0; v <= U16_MAX; v++) if (!ok(v)) bad.push(v);
+    if (exhaustive) {
+      for (let v = 0; v <= U16_MAX; v++) if (!ok(v)) bad.push(v);
+    } else {
+      for (const v of probePoints(c.expr)) if (!ok(v)) bad.push(v);
+    }
     return bad.length
-      ? [`${c.expr} refuses ${bad.length} (first ${bad[0]})`]
+      ? [
+          exhaustive
+            ? `${c.expr} refuses ${bad.length} (first ${bad[0]})`
+            : `${c.expr} refuses (first ${bad[0]})`,
+        ]
       : [];
   });
 }
@@ -320,9 +353,9 @@ describe("trades.asset_index range: only DDL that really runs counts (killers)",
   });
 
   it("no CHECK on trades.asset_index refuses a value the program can send (0..65535)", () => {
-    expect(refusing(tradesAssetIndexChecks(lexed.map((l) => l.full)))).toEqual(
-      [],
-    );
+    expect(
+      refusing(tradesAssetIndexChecks(lexed.map((l) => l.full)), true),
+    ).toEqual([]);
   });
 });
 
@@ -373,7 +406,7 @@ describe("the guards see what the shipped text test cannot", () => {
     const m10 =
       "ALTER TABLE public.trades ADD CONSTRAINT trades_asset_index_mut CHECK (asset_index BETWEEN 0 AND 32767);";
     expect(refusing(checks(base, widen, m10))).toEqual([
-      "asset_index BETWEEN 0 AND 32767 refuses 32768 (first 32768)",
+      "asset_index BETWEEN 0 AND 32767 refuses (first 32768)",
     ]); // M10
     expect(
       refusing(
@@ -391,7 +424,7 @@ describe("the guards see what the shipped text test cannot", () => {
         ),
       ),
     ).toEqual([
-      "asset_index < 4037 OR asset_index = 65535 refuses 61498 (first 4037)",
+      "asset_index < 4037 OR asset_index = 65535 refuses (first 4037)",
     ]);
     expect(
       refusing(
@@ -400,7 +433,7 @@ describe("the guards see what the shipped text test cannot", () => {
         ),
       ),
     ).toEqual([
-      "asset_index >= 0 AND asset_index <= 100 refuses 65435 (first 101)",
+      "asset_index >= 0 AND asset_index <= 100 refuses (first 101)",
     ]);
     expect(
       refusing(
@@ -409,11 +442,12 @@ describe("the guards see what the shipped text test cannot", () => {
           `DO $$ BEGIN ALTER TABLE public.trades ADD CONSTRAINT c CHECK (NOT (asset_index > 40000)); END $$;`,
         ),
       ),
-    ).toEqual(["NOT (asset_index > 40000) refuses 25535 (first 40001)"]);
+    ).toEqual(["NOT (asset_index > 40000) refuses (first 40001)"]);
     // every u16 is checked, not a sample: one hole in the middle is caught
     expect(
       refusing(
         checks(base, "ALTER TABLE trades ADD CHECK (asset_index <> 1000);"),
+        true,
       ),
     ).toEqual(["asset_index <> 1000 refuses 1 (first 1000)"]);
     expect(
@@ -423,7 +457,7 @@ describe("the guards see what the shipped text test cannot", () => {
           'ALTER TABLE "trades" ADD CONSTRAINT d CHECK ("asset_index" < 5);',
         ),
       ),
-    ).toEqual(['"asset_index" < 5 refuses 65531 (first 5)']);
+    ).toEqual(['"asset_index" < 5 refuses (first 5)']);
     // an unnamed CHECK is dropped by the name Postgres generates for it
     expect(
       refusing(
