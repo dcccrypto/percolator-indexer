@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { signedAs } from "./helpers/signedTx.js";
 import { PublicKey } from '@solana/web3.js';
 
@@ -246,6 +246,14 @@ describe('RebalanceReduce (tag 44) decode', () => {
 
 describe('a close-only (tag 44) close reaches the trades table', () => {
   const dbRows = new Set<string>();
+  // First use of the webhook route / poller lazily loads and JITs code, which put 0.1-3.8 s on whichever test ran first (the
+  // 10 s default is tight on a loaded host). Pay it once here, with its own limit, on a body that writes nothing (no rows -> skipped).
+  beforeAll(async () => {
+    h.rows = [];
+    await postWebhook([enhancedTx()]);
+    await poll(parsedTxOf([ixOf(REBALANCE_DATA)]));
+    resetSkippedSignatureDedupe();
+  }, 120_000);
   beforeEach(() => {
     vi.clearAllMocks();
     h.rows = [shortOpenRow()];
