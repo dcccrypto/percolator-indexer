@@ -5,7 +5,7 @@ import { decodePortfolio, fetchPortfolios } from "../../src/layout/portfolio.js"
 import { LAYOUT_V21, LAYOUT_V22, REAL_PORTFOLIO_V21, buildMarket, buildPortfolio, stampHeader } from "../helpers/v22Fixtures.js";
 
 // Fixed keys: Keypair.generate() pays a one-off lazy ed25519 init (85-520 ms measured under load) and PublicKey(bytes) needs no curve op.
-const fixedKey = (n: number): PublicKey => new PublicKey(new Uint8Array(32).fill(n));
+const fixedKey = (n: number): PublicKey => new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => (n * 37 + i) & 0xff));
 const OWNER = fixedKey(1), K1 = fixedKey(2), K2 = fixedKey(3), K_STR = fixedKey(4);
 
 const code = (f: () => unknown): string | undefined => { try { f(); } catch (e) { return e instanceof UnknownLayoutError ? e.code : `other:${String(e)}`; } return undefined; };
