@@ -145,7 +145,8 @@ async function runMainFast(main: () => Promise<any>) {
       settled = true;
     });
     p.catch(() => {});
-    while (!settled) await vi.advanceTimersByTimeAsync(200);
+    for (let i = 0; !settled && i < 1000; i++) await vi.advanceTimersByTimeAsync(200);
+    if (!settled) throw new Error("main() did not settle");
     await p;
   } finally {
     vi.useRealTimers();
