@@ -37,8 +37,8 @@ const connection = {
   getAccountInfo: vi.fn(async () => null),
 };
 
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+vi.mock("@percolatorct/shared", async () => {
+  const actual = await (await import("../helpers/lightShared.js")).lightSharedBase();
   const noop = () => undefined;
   return {
     ...actual,
