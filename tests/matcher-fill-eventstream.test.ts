@@ -16,6 +16,22 @@ vi.mock("../src/db/insertTradeRow.js", () => ({
   tradeKey: (r: any) => `${r.tx_signature}|${r.asset_index}|${r.leg_index}`,
   insertTradeRows: vi.fn(async (rows: any[]) => { rowsOut.push(...rows); return rows; }),
 }));
+// Cold-importing @percolatorct/shared pulls in Sentry (5-30 s under load, 99 % of this file's wall time). Only the leaf modules
+// this path uses are real (decodeBase58, parseTradeSize, eventBus); everything else is a stub that throws if a case ever reaches it.
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { eventBus } = await import("@percolatorct/shared/dist/services/events.js");
+  const quiet = () => undefined;
+  const unreached = (name: string) => () => { throw new Error(`@percolatorct/shared.${name} is not available in this test`); };
+  return {
+    decodeBase58, parseTradeSize, eventBus,
+    createLogger: () => ({ debug: quiet, info: quiet, warn: quiet, error: quiet }),
+    captureException: quiet, sendCriticalAlert: quiet, sendInfoAlert: quiet, initSentry: quiet,
+    config: {}, getSupabase: unreached("getSupabase"), getConnection: unreached("getConnection"),
+    getPrimaryConnection: unreached("getPrimaryConnection"), getFallbackConnection: unreached("getFallbackConnection"),
+    createAtlasWs: unreached("createAtlasWs"), withRetry: unreached("withRetry"),
+  };
+});
 import { EventStreamService } from "../src/services/EventStreamService.js";
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/tradecpi/${n}.json`, import.meta.url), "utf8"));
