@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -39,6 +39,26 @@ function recordingSupabase(seen: Seen[]) {
 }
 
 describe("NET-SPLIT: every row family is tagged with the cluster the indexer runs on", () => {
+  // Warm the heavy, env-independent modules once. Each row still resets the module registry and re-imports
+  // src/network.js and the src/db modules (they read NETWORK at import), but shared (and web3 behind it) is
+  // evaluated once and handed back to the mock factory, so a row no longer pays the cold import under load.
+  let validateNetworkConfig: (env: Record<string, string>) => { network: string };
+  let sharedReal: Record<string, unknown>;
+  beforeAll(async () => {
+    vi.stubEnv("NETWORK", "devnet");
+    vi.stubEnv("PROGRAM_ID", PROGRAM_ID);
+    ({ validateNetworkConfig } = await import("@percolatorct/shared/dist/networkValidation.js" as string));
+    sharedReal = await import("@percolatorct/shared");
+    await import("../src/network.js");
+    await import("../src/db/insertTradeRow.js");
+    await import("../src/db/storedLegs.js");
+    await import("../src/db/insertV22Events.js");
+    await import("../src/db/marketRows.js");
+    await import("../src/db/tradeCursor.js");
+    await import("../src/lib/skippedSignatures.js");
+    vi.unstubAllEnvs();
+  }, 300_000);
+
   afterEach(() => {
     vi.doUnmock("@percolatorct/shared");
     vi.unstubAllEnvs();
@@ -50,14 +70,13 @@ describe("NET-SPLIT: every row family is tagged with the cluster the indexer run
     async (value) => {
       vi.resetModules();
       vi.stubEnv("NETWORK", value);
-      const { validateNetworkConfig } = await import("@percolatorct/shared/dist/networkValidation.js" as string);
       // Precondition: a production boot accepts this value (no throw) and resolves it to cfg.network.
       const cfg = validateNetworkConfig({ NETWORK: value, PROGRAM_ID, RPC_URL: "http://127.0.0.1:1", FORCE_MAINNET: "1" });
 
       const seen: Seen[] = [];
       const fake = recordingSupabase(seen);
-      vi.doMock("@percolatorct/shared", async (importOriginal) => ({
-        ...(await importOriginal<Record<string, unknown>>()),
+      vi.doMock("@percolatorct/shared", () => ({
+        ...sharedReal,
         getSupabase: () => fake,
         captureException: () => undefined,
         createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
@@ -87,6 +106,7 @@ describe("NET-SPLIT: every row family is tagged with the cluster the indexer run
       // Before the fix: "testnet", "Testnet", "MAINNET", " mainnet", "mainnet\n" tagged every one of these "devnet".
       expect(seen.filter((s) => s.network !== CURRENT_NETWORK)).toEqual([]);
     },
+    120_000,
   );
 
   it("no file under src imports shared's getNetwork (the only resolver is src/network.ts)", () => {
