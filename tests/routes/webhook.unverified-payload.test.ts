@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import { signedAs } from "../helpers/signedTx.js";
 import * as nodeCrypto from 'node:crypto';
 
@@ -130,6 +130,12 @@ function makeRequest(body: any, secret: string | null = TEST_WEBHOOK_SECRET): Re
   });
 }
 
+// Node loads its fetch classes (undici) lazily on the first `new Request`, ~100 ms and seconds under gate load.
+// Pay that once here, outside the per-test timeout, instead of inside whichever test happens to run first.
+beforeAll(() => {
+  void new Request('http://localhost/', { method: 'POST', body: '{}' });
+}, 60_000);
+
 function makeBaseInstructions() {
   return [{
     programId: PROGRAM_ID,
@@ -207,12 +213,17 @@ describe('DRAFT D1: POST /webhook/trades writes rows from data the chain does no
 import { PublicKey } from '@solana/web3.js';
 import { resetChainTxMemo } from '../../src/lib/webhookChainTx.js';
 
+// One PublicKey per address, shared by every fake transaction (the route only reads them). Building three per
+// transaction made the 250-fill test construct 750 of them, the bulk of its own time.
+const pubkeys = new Map<string, PublicKey>();
+const pk = (a: string) => pubkeys.get(a) ?? pubkeys.set(a, new PublicKey(a)).get(a)!;
+
 /** The chain's view of SIG: the same TradeNoCpi, signed by TRADER. */
 function chainTx(trader = TRADER): any {
   return {
     slot: 7,
     blockTime: 1_794_000_000,
-    transaction: { message: { instructions: [{ programId: new PublicKey(PROGRAM_ID), accounts: [new PublicKey(trader), new PublicKey(trader), new PublicKey(SLAB)], data: 'validbase58data' }] } },
+    transaction: { message: { instructions: [{ programId: pk(PROGRAM_ID), accounts: [pk(trader), pk(trader), pk(SLAB)], data: 'validbase58data' }] } },
     meta: { err: null, logMessages: [], innerInstructions: [] },
   };
 }
