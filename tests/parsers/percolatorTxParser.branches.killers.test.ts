@@ -6,8 +6,11 @@
  * pinned on the outer envelope of a real devnet tx (tests/fixtures/tradecpi/batchLike_multi.json).
  */
 import { readFileSync } from "node:fs";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { PublicKey } from "@solana/web3.js";
+
+// The parser needs only the shared decoders; the barrel's sentry/supabase/alerts stack is a ~10-40 s cold import under load.
+vi.mock("@percolatorct/shared", async () => await (await import("../helpers/lightShared.js")).lightSharedBase());
 import { IX_TAG, encodeTradeNoCpi, encodeTradeCpi, encodeBatchTradeNoCpi, encodeBatchTradeCpi } from "@percolatorct/sdk";
 import { parsePercolatorFills, decodeV18BatchLegs } from "../../src/parsers/percolatorTxParser.js";
 
