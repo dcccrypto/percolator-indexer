@@ -1,0 +1,293 @@
+BEGIN
+DROP INDEX
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=75.665..75.717 rows=425 loops=1)
+   Buffers: shared hit=418 read=1251
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=75.664..75.693 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=418 read=1251
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=67.736..75.469 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=415 read=1251
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=67.663..67.664 rows=0 loops=1)
+                     Buffers: shared read=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=1.435..1.435 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared read=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=65.605..65.605 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared read=1106
+ Planning:
+   Buffers: shared hit=229 read=1
+ Planning Time: 7.127 ms
+ Execution Time: 75.821 ms
+(24 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=45.547..45.558 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1325 read=1
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=6.584..34.859 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1325 read=1
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.081..0.081 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=4 read=1
+ Planning:
+   Buffers: shared hit=40 read=4
+ Planning Time: 1.044 ms
+ Execution Time: 45.614 ms
+(18 rows)
+
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=27.967..28.011 rows=425 loops=1)
+   Buffers: shared hit=1666
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=27.966..27.986 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=1666
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=27.294..27.850 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=1666
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=27.230..27.231 rows=0 loops=1)
+                     Buffers: shared hit=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=0.808..0.808 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared hit=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=15.434..15.434 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared hit=1106
+ Planning Time: 0.113 ms
+ Execution Time: 28.069 ms
+(22 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=86.017..86.028 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1323
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=0.657..46.608 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1323
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.053..0.054 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.123 ms
+ Execution Time: 86.064 ms
+(18 rows)
+
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=36.081..36.130 rows=425 loops=1)
+   Buffers: shared hit=1666
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=36.080..36.106 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=1666
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=35.280..35.961 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=1666
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=35.219..35.219 rows=0 loops=1)
+                     Buffers: shared hit=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=0.754..0.754 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared hit=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=33.771..33.772 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared hit=1106
+ Planning Time: 0.111 ms
+ Execution Time: 36.189 ms
+(22 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=76.603..76.614 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1323
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=1.113..22.799 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1323
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.342..0.342 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.114 ms
+ Execution Time: 76.645 ms
+(18 rows)
+
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=27.490..27.532 rows=425 loops=1)
+   Buffers: shared hit=1666
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=27.489..27.507 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=1666
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=26.861..27.375 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=1666
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=26.800..26.801 rows=0 loops=1)
+                     Buffers: shared hit=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=0.725..0.725 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared hit=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=25.401..25.401 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared hit=1106
+ Planning Time: 0.113 ms
+ Execution Time: 27.590 ms
+(22 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=59.098..59.109 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1323
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=0.816..40.798 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1323
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.082..0.083 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.115 ms
+ Execution Time: 59.141 ms
+(18 rows)
+
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=38.993..39.057 rows=425 loops=1)
+   Buffers: shared hit=1666
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=38.992..39.032 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=1666
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=33.145..38.868 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=1666
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=33.083..33.083 rows=0 loops=1)
+                     Buffers: shared hit=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=0.819..0.819 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared hit=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=30.883..30.883 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared hit=1106
+ Planning Time: 0.115 ms
+ Execution Time: 39.135 ms
+(22 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=95.537..95.548 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1323
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=0.651..17.559 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1323
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.053..0.053 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.118 ms
+ Execution Time: 95.579 ms
+(18 rows)
+
+                                                                            QUERY PLAN                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7111.76..7112.81 rows=418 width=127) (actual time=35.951..35.997 rows=425 loops=1)
+   Buffers: shared hit=1666
+   ->  Sort  (cost=7111.76..7112.81 rows=418 width=127) (actual time=35.950..35.973 rows=425 loops=1)
+         Sort Key: id
+         Sort Method: quicksort  Memory: 134kB
+         Buffers: shared hit=1666
+         ->  Bitmap Heap Scan on trades  (cost=5284.55..7093.56 rows=418 width=127) (actual time=28.651..35.826 rows=425 loops=1)
+               Recheck Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text))
+               Filter: ((tx_signature <> 'ExcludeSig'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+               Rows Removed by Filter: 87
+               Heap Blocks: exact=450
+               Buffers: shared hit=1666
+               ->  BitmapAnd  (cost=5284.55..5284.55 rows=495 width=0) (actual time=28.590..28.590 rows=0 loops=1)
+                     Buffers: shared hit=1216
+                     ->  Bitmap Index Scan on idx_trades_trader_created  (cost=0.00..388.55 rows=6933 width=0) (actual time=1.990..1.990 rows=7026 loops=1)
+                           Index Cond: (trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text)
+                           Buffers: shared hit=110
+                     ->  Bitmap Index Scan on idx_trades_slab  (cost=0.00..4895.55 rows=71333 width=0) (actual time=24.397..24.397 rows=73666 loops=1)
+                           Index Cond: (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text)
+                           Buffers: shared hit=1106
+ Planning Time: 0.177 ms
+ Execution Time: 36.055 ms
+(22 rows)
+
+                                                                  QUERY PLAN                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=38880.30..38880.92 rows=50 width=81) (actual time=100.347..100.374 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=1323
+   ->  Bitmap Heap Scan on trades t  (cost=20.29..38561.77 rows=31853 width=49) (actual time=0.669..47.837 rows=32577 loops=1)
+         Recheck Cond: (created_at >= (now() - '24:00:00'::interval))
+         Rows Removed by Index Recheck: 2687
+         Filter: ((NOT is_liquidation) AND (size IS NOT NULL) AND (network = 'devnet'::text))
+         Rows Removed by Filter: 340
+         Heap Blocks: lossy=1321
+         Buffers: shared hit=1323
+         ->  Bitmap Index Scan on brin_trades_created_at  (cost=0.00..12.33 rows=34483 width=0) (actual time=0.052..0.053 rows=13210 loops=1)
+               Index Cond: (created_at >= (now() - '24:00:00'::interval))
+               Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.113 ms
+ Execution Time: 100.411 ms
+(18 rows)
+
+ROLLBACK

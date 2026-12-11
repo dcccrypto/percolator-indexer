@@ -1,0 +1,1 @@
+S2a hot tuple rows=425  S2b median tuple rows=1

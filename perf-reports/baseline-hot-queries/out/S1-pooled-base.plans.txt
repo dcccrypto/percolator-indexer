@@ -1,0 +1,129 @@
+SET
+   ?column?   
+--------------
+ pooled run 0
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.796..7.965 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=242 read=7 dirtied=6
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.080..0.113 rows=10 loops=1)
+ Planning:
+   Buffers: shared hit=207
+ Planning Time: 0.489 ms
+ Trigger for constraint trades_slab_address_fkey: time=1.683 calls=5
+ Execution Time: 9.683 ms
+(12 rows)
+
+ROLLBACK
+   ?column?   
+--------------
+ pooled run 1
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.203..0.362 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=188 read=7 dirtied=5
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.060..0.072 rows=10 loops=1)
+ Planning Time: 0.037 ms
+ Trigger for constraint trades_slab_address_fkey: time=0.119 calls=5
+ Execution Time: 0.590 ms
+(10 rows)
+
+ROLLBACK
+   ?column?   
+--------------
+ pooled run 2
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.165..0.304 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=190 read=5 dirtied=5
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.053..0.065 rows=10 loops=1)
+ Planning Time: 0.027 ms
+ Trigger for constraint trades_slab_address_fkey: time=0.047 calls=5
+ Execution Time: 0.362 ms
+(10 rows)
+
+ROLLBACK
+   ?column?   
+--------------
+ pooled run 3
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.156..0.345 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=190 read=7 dirtied=6 written=1
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.050..0.061 rows=10 loops=1)
+ Planning Time: 0.027 ms
+ Trigger for constraint trades_slab_address_fkey: time=0.043 calls=5
+ Execution Time: 0.399 ms
+(10 rows)
+
+ROLLBACK
+   ?column?   
+--------------
+ pooled run 4
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.174..0.302 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=189 read=5 dirtied=5
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.045..0.056 rows=10 loops=1)
+ Planning Time: 0.024 ms
+ Trigger for constraint trades_slab_address_fkey: time=0.046 calls=5
+ Execution Time: 0.358 ms
+(10 rows)
+
+ROLLBACK
+   ?column?   
+--------------
+ pooled run 5
+(1 row)
+
+BEGIN
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Insert on trades  (cost=0.00..1.50 rows=100 width=321) (actual time=0.171..0.830 rows=5 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: uq_trades_sig_asset_leg
+   Tuples Inserted: 5
+   Conflicting Tuples: 5
+   Buffers: shared hit=191 read=6 dirtied=7 written=1
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.50 rows=100 width=321) (actual time=0.050..0.066 rows=10 loops=1)
+ Planning Time: 0.031 ms
+ Trigger for constraint trades_slab_address_fkey: time=0.051 calls=5
+ Execution Time: 0.895 ms
+(10 rows)
+
+ROLLBACK

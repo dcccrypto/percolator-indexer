@@ -1,0 +1,127 @@
+SET
+   ?column?   
+--------------
+ pooled run 0
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=73.337..73.365 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.169..26.069 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=325
+ Planning Time: 5.815 ms
+ Execution Time: 76.500 ms
+(12 rows)
+
+   ?column?   
+--------------
+ pooled run 1
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=76.175..76.201 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.023..18.169 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.238 ms
+ Execution Time: 76.248 ms
+(12 rows)
+
+   ?column?   
+--------------
+ pooled run 2
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=76.003..76.030 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.024..17.462 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.244 ms
+ Execution Time: 76.072 ms
+(12 rows)
+
+   ?column?   
+--------------
+ pooled run 3
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=70.132..70.159 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.024..20.027 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.241 ms
+ Execution Time: 70.203 ms
+(12 rows)
+
+   ?column?   
+--------------
+ pooled run 4
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=75.432..75.459 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.027..18.244 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.178 ms
+ Execution Time: 75.501 ms
+(12 rows)
+
+   ?column?   
+--------------
+ pooled run 5
+(1 row)
+
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=2602.43..2603.05 rows=50 width=81) (actual time=67.287..67.298 rows=50 loops=1)
+   Group Key: slab_address
+   Batches: 1  Memory Usage: 48kB
+   Buffers: shared hit=381
+   ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.68 rows=31875 width=49) (actual time=0.023..20.682 rows=32598 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (created_at >= (now() - '24:00:00'::interval)))
+         Heap Fetches: 13
+         Buffers: shared hit=381
+ Planning:
+   Buffers: shared hit=1
+ Planning Time: 0.244 ms
+ Execution Time: 67.336 ms
+(12 rows)
+

@@ -1,0 +1,85 @@
+== run 1
+SET
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.55..96.40 rows=431 width=127) (actual time=0.279..0.492 rows=425 loops=1)
+   Buffers: shared hit=116
+   ->  Index Only Scan using idx_trades_position_lookup_cover on trades  (cost=0.55..96.40 rows=431 width=127) (actual time=0.278..0.468 rows=425 loops=1)
+         Index Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+         Filter: (tx_signature <> 'ExcludeSig'::text)
+         Heap Fetches: 0
+         Buffers: shared hit=116
+ Planning:
+   Buffers: shared hit=316
+ Planning Time: 1.843 ms
+ Execution Time: 0.568 ms
+(11 rows)
+
+== run 2
+SET
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.55..96.40 rows=431 width=127) (actual time=0.106..0.352 rows=425 loops=1)
+   Buffers: shared hit=116
+   ->  Index Only Scan using idx_trades_position_lookup_cover on trades  (cost=0.55..96.40 rows=431 width=127) (actual time=0.105..0.328 rows=425 loops=1)
+         Index Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+         Filter: (tx_signature <> 'ExcludeSig'::text)
+         Heap Fetches: 0
+         Buffers: shared hit=116
+ Planning:
+   Buffers: shared hit=316
+ Planning Time: 1.583 ms
+ Execution Time: 0.413 ms
+(11 rows)
+
+== run 3
+SET
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.55..96.40 rows=431 width=127) (actual time=0.080..7.085 rows=425 loops=1)
+   Buffers: shared hit=116
+   ->  Index Only Scan using idx_trades_position_lookup_cover on trades  (cost=0.55..96.40 rows=431 width=127) (actual time=0.080..7.061 rows=425 loops=1)
+         Index Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+         Filter: (tx_signature <> 'ExcludeSig'::text)
+         Heap Fetches: 0
+         Buffers: shared hit=116
+ Planning:
+   Buffers: shared hit=316
+ Planning Time: 5.750 ms
+ Execution Time: 7.144 ms
+(11 rows)
+
+== run 4
+SET
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.55..96.40 rows=431 width=127) (actual time=0.079..4.696 rows=425 loops=1)
+   Buffers: shared hit=116
+   ->  Index Only Scan using idx_trades_position_lookup_cover on trades  (cost=0.55..96.40 rows=431 width=127) (actual time=0.079..0.277 rows=425 loops=1)
+         Index Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+         Filter: (tx_signature <> 'ExcludeSig'::text)
+         Heap Fetches: 0
+         Buffers: shared hit=116
+ Planning:
+   Buffers: shared hit=316
+ Planning Time: 0.962 ms
+ Execution Time: 4.749 ms
+(11 rows)
+
+== run 5
+SET
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.55..96.40 rows=431 width=127) (actual time=3.028..3.232 rows=425 loops=1)
+   Buffers: shared hit=116
+   ->  Index Only Scan using idx_trades_position_lookup_cover on trades  (cost=0.55..96.40 rows=431 width=127) (actual time=3.027..3.208 rows=425 loops=1)
+         Index Cond: ((trader = 'Trdr000004f0ac1cfa0f62428c8101aaa9ba3c48d'::text) AND (slab_address = 'Slab0000323750bd4e9affbca001f046d3422b26'::text) AND (asset_index = 0) AND (network = 'devnet'::text))
+         Filter: (tx_signature <> 'ExcludeSig'::text)
+         Heap Fetches: 0
+         Buffers: shared hit=116
+ Planning:
+   Buffers: shared hit=316
+ Planning Time: 1.062 ms
+ Execution Time: 3.285 ms
+(11 rows)
+

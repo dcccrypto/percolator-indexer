@@ -1,0 +1,48 @@
+                                                       QUERY PLAN                                                        
+-------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=27.139..27.145 rows=50 loops=1)
+   Buffers: shared hit=1008
+ Planning Time: 0.083 ms
+ Execution Time: 27.190 ms
+(4 rows)
+
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=130.745..130.751 rows=50 loops=1)
+   Buffers: shared hit=381
+ Planning Time: 0.032 ms
+ Execution Time: 130.771 ms
+(4 rows)
+
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=124.682..124.688 rows=50 loops=1)
+   Buffers: shared hit=381
+ Planning Time: 0.032 ms
+ Execution Time: 124.710 ms
+(4 rows)
+
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=171.030..171.037 rows=50 loops=1)
+   Buffers: shared hit=381
+ Planning Time: 0.032 ms
+ Execution Time: 171.057 ms
+(4 rows)
+
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=228.327..228.333 rows=50 loops=1)
+   Buffers: shared hit=381
+ Planning Time: 0.144 ms
+ Execution Time: 228.358 ms
+(4 rows)
+
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=138.684..138.691 rows=50 loops=1)
+   Buffers: shared hit=381
+ Planning Time: 0.033 ms
+ Execution Time: 138.713 ms
+(4 rows)
+

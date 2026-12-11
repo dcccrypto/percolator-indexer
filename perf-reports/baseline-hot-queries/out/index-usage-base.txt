@@ -1,0 +1,17 @@
+           indexrelname           | idx_scan | idx_tup_read |  size  |   bytes   
+----------------------------------+----------+--------------+--------+-----------
+ idx_trades_position_lookup_cover |       22 |         4686 | 382 MB | 400637952
+ uq_trades_sig_asset_leg          |      110 |          101 | 167 MB | 175538176
+ idx_trades_slab                  |        0 |            0 | 119 MB | 125157376
+ idx_trades_network               |        0 |            0 | 119 MB | 125157376
+ idx_trades_volume_24h            |       22 |       717231 | 99 MB  | 104243200
+ idx_trades_trader_created        |        0 |            0 | 94 MB  |  98156544
+ trades_pkey                      |        0 |            0 | 42 MB  |  43966464
+ brin_trades_created_at           |        0 |            0 | 32 kB  |     32768
+(8 rows)
+
+  heap  | all_indexes 
+--------+-------------
+ 289 MB | 1023 MB
+(1 row)
+

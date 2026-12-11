@@ -1,0 +1,250 @@
+== run 1
+SET
+LOAD
+SET
+SET
+SET
+SET
+SET
+NOTICE:  duration: 86.818 ms  plan:
+Query Text: 
+  SELECT
+    t.slab_address,
+    COALESCE(SUM(ABS(t.size)), 0)::numeric AS volume_24h,
+    COUNT(*)::bigint                       AS trade_count_24h
+  FROM public.trades t
+  WHERE t.network        = p_network
+    AND t.is_liquidation = false      -- markers carry no amounts
+    AND t.size          IS NOT NULL
+    AND t.created_at    >= NOW() - INTERVAL '24 hours'
+  GROUP BY t.slab_address
+
+Query Parameters: $1 = 'devnet'
+HashAggregate  (cost=2602.46..2603.09 rows=50 width=81) (actual time=86.764..86.791 rows=50 loops=1)
+  Group Key: slab_address
+  Batches: 1  Memory Usage: 48kB
+  Buffers: shared hit=8 read=375
+  ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.70 rows=31876 width=49) (actual time=0.218..32.717 rows=32600 loops=1)
+        Index Cond: ((network = $1) AND (created_at >= (now() - '24:00:00'::interval)))
+        Heap Fetches: 68
+        Buffers: shared hit=8 read=375
+NOTICE:  duration: 103.967 ms  plan:
+Query Text: EXPLAIN (ANALYZE, BUFFERS, VERBOSE OFF) SELECT * FROM public.volume_24h_by_slab('devnet')
+Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=103.956..103.963 rows=50 loops=1)
+  Buffers: shared hit=633 read=381
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=103.956..103.963 rows=50 loops=1)
+   Buffers: shared hit=633 read=381
+ Planning Time: 0.064 ms
+ Execution Time: 104.015 ms
+(4 rows)
+
+NOTICE:  duration: 0.005 ms  plan:
+Query Text: SELECT 1
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.002 rows=1 loops=1)
+ ?column? 
+----------
+        1
+(1 row)
+
+== run 2
+SET
+LOAD
+SET
+SET
+SET
+SET
+SET
+NOTICE:  duration: 109.512 ms  plan:
+Query Text: 
+  SELECT
+    t.slab_address,
+    COALESCE(SUM(ABS(t.size)), 0)::numeric AS volume_24h,
+    COUNT(*)::bigint                       AS trade_count_24h
+  FROM public.trades t
+  WHERE t.network        = p_network
+    AND t.is_liquidation = false      -- markers carry no amounts
+    AND t.size          IS NOT NULL
+    AND t.created_at    >= NOW() - INTERVAL '24 hours'
+  GROUP BY t.slab_address
+
+Query Parameters: $1 = 'devnet'
+HashAggregate  (cost=2602.46..2603.09 rows=50 width=81) (actual time=109.456..109.483 rows=50 loops=1)
+  Group Key: slab_address
+  Batches: 1  Memory Usage: 48kB
+  Buffers: shared hit=381
+  ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.70 rows=31876 width=49) (actual time=0.187..48.221 rows=32600 loops=1)
+        Index Cond: ((network = $1) AND (created_at >= (now() - '24:00:00'::interval)))
+        Heap Fetches: 13
+        Buffers: shared hit=381
+NOTICE:  duration: 121.870 ms  plan:
+Query Text: EXPLAIN (ANALYZE, BUFFERS, VERBOSE OFF) SELECT * FROM public.volume_24h_by_slab('devnet')
+Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=121.859..121.865 rows=50 loops=1)
+  Buffers: shared hit=1012
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=121.859..121.865 rows=50 loops=1)
+   Buffers: shared hit=1012
+ Planning Time: 0.106 ms
+ Execution Time: 121.940 ms
+(4 rows)
+
+NOTICE:  duration: 0.005 ms  plan:
+Query Text: SELECT 1
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.002 rows=1 loops=1)
+ ?column? 
+----------
+        1
+(1 row)
+
+== run 3
+SET
+LOAD
+SET
+SET
+SET
+SET
+SET
+NOTICE:  duration: 39.374 ms  plan:
+Query Text: 
+  SELECT
+    t.slab_address,
+    COALESCE(SUM(ABS(t.size)), 0)::numeric AS volume_24h,
+    COUNT(*)::bigint                       AS trade_count_24h
+  FROM public.trades t
+  WHERE t.network        = p_network
+    AND t.is_liquidation = false      -- markers carry no amounts
+    AND t.size          IS NOT NULL
+    AND t.created_at    >= NOW() - INTERVAL '24 hours'
+  GROUP BY t.slab_address
+
+Query Parameters: $1 = 'devnet'
+HashAggregate  (cost=2602.46..2603.09 rows=50 width=81) (actual time=39.314..39.342 rows=50 loops=1)
+  Group Key: slab_address
+  Batches: 1  Memory Usage: 48kB
+  Buffers: shared hit=381
+  ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.70 rows=31876 width=49) (actual time=0.184..15.167 rows=32600 loops=1)
+        Index Cond: ((network = $1) AND (created_at >= (now() - '24:00:00'::interval)))
+        Heap Fetches: 13
+        Buffers: shared hit=381
+NOTICE:  duration: 43.372 ms  plan:
+Query Text: EXPLAIN (ANALYZE, BUFFERS, VERBOSE OFF) SELECT * FROM public.volume_24h_by_slab('devnet')
+Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=43.360..43.366 rows=50 loops=1)
+  Buffers: shared hit=1012
+                                                       QUERY PLAN                                                        
+-------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=43.360..43.366 rows=50 loops=1)
+   Buffers: shared hit=1012
+ Planning Time: 0.114 ms
+ Execution Time: 43.444 ms
+(4 rows)
+
+NOTICE:  duration: 0.006 ms  plan:
+Query Text: SELECT 1
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=1)
+ ?column? 
+----------
+        1
+(1 row)
+
+== run 4
+SET
+LOAD
+SET
+SET
+SET
+SET
+SET
+NOTICE:  duration: 78.866 ms  plan:
+Query Text: 
+  SELECT
+    t.slab_address,
+    COALESCE(SUM(ABS(t.size)), 0)::numeric AS volume_24h,
+    COUNT(*)::bigint                       AS trade_count_24h
+  FROM public.trades t
+  WHERE t.network        = p_network
+    AND t.is_liquidation = false      -- markers carry no amounts
+    AND t.size          IS NOT NULL
+    AND t.created_at    >= NOW() - INTERVAL '24 hours'
+  GROUP BY t.slab_address
+
+Query Parameters: $1 = 'devnet'
+HashAggregate  (cost=2602.46..2603.09 rows=50 width=81) (actual time=78.836..78.846 rows=50 loops=1)
+  Group Key: slab_address
+  Batches: 1  Memory Usage: 48kB
+  Buffers: shared hit=381
+  ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.70 rows=31876 width=49) (actual time=0.170..29.353 rows=32600 loops=1)
+        Index Cond: ((network = $1) AND (created_at >= (now() - '24:00:00'::interval)))
+        Heap Fetches: 13
+        Buffers: shared hit=381
+NOTICE:  duration: 82.736 ms  plan:
+Query Text: EXPLAIN (ANALYZE, BUFFERS, VERBOSE OFF) SELECT * FROM public.volume_24h_by_slab('devnet')
+Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=82.731..82.733 rows=50 loops=1)
+  Buffers: shared hit=1012
+                                                       QUERY PLAN                                                        
+-------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=82.731..82.733 rows=50 loops=1)
+   Buffers: shared hit=1012
+ Planning Time: 0.105 ms
+ Execution Time: 82.814 ms
+(4 rows)
+
+NOTICE:  duration: 0.004 ms  plan:
+Query Text: SELECT 1
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.002 rows=1 loops=1)
+ ?column? 
+----------
+        1
+(1 row)
+
+== run 5
+SET
+LOAD
+SET
+SET
+SET
+SET
+SET
+NOTICE:  duration: 86.826 ms  plan:
+Query Text: 
+  SELECT
+    t.slab_address,
+    COALESCE(SUM(ABS(t.size)), 0)::numeric AS volume_24h,
+    COUNT(*)::bigint                       AS trade_count_24h
+  FROM public.trades t
+  WHERE t.network        = p_network
+    AND t.is_liquidation = false      -- markers carry no amounts
+    AND t.size          IS NOT NULL
+    AND t.created_at    >= NOW() - INTERVAL '24 hours'
+  GROUP BY t.slab_address
+
+Query Parameters: $1 = 'devnet'
+HashAggregate  (cost=2602.46..2603.09 rows=50 width=81) (actual time=86.770..86.798 rows=50 loops=1)
+  Group Key: slab_address
+  Batches: 1  Memory Usage: 48kB
+  Buffers: shared hit=381
+  ->  Index Only Scan using idx_trades_volume_24h on trades t  (cost=0.43..2283.70 rows=31876 width=49) (actual time=0.235..41.518 rows=32599 loops=1)
+        Index Cond: ((network = $1) AND (created_at >= (now() - '24:00:00'::interval)))
+        Heap Fetches: 13
+        Buffers: shared hit=381
+NOTICE:  duration: 110.493 ms  plan:
+Query Text: EXPLAIN (ANALYZE, BUFFERS, VERBOSE OFF) SELECT * FROM public.volume_24h_by_slab('devnet')
+Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=110.482..110.488 rows=50 loops=1)
+  Buffers: shared hit=1012
+                                                        QUERY PLAN                                                         
+---------------------------------------------------------------------------------------------------------------------------
+ Function Scan on volume_24h_by_slab  (cost=0.25..10.25 rows=1000 width=72) (actual time=110.482..110.488 rows=50 loops=1)
+   Buffers: shared hit=1012
+ Planning Time: 0.107 ms
+ Execution Time: 110.562 ms
+(4 rows)
+
+NOTICE:  duration: 0.005 ms  plan:
+Query Text: SELECT 1
+Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)
+ ?column? 
+----------
+        1
+(1 row)
+
