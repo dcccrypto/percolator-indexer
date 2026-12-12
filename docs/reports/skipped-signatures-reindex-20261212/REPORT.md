@@ -84,7 +84,7 @@ Window: 2026-12-12 20:32:23 to 21:02:23 UTC (1,800 s). Discovery finished at 20:
 `/skipped_signatures`. The DB also had 105 markets registered, 1 trade cursor committed, 16 lp_vault_events and
 0 trades.
 
-RPC counters at 20:56:52 (1,480 s into the run). launchd relaunched the job after it exited and truncated the log
+RPC counters at 20:56:52 (1,480 s into the run; `out/run-snapshot-205652.txt`). launchd relaunched the job after it exited and truncated the log
 and stats files, so the last ~5 min of counters are lost; the DB numbers above cover the whole window.
 
 | method | 200 | 429 | 429 share |

@@ -1,0 +1,37 @@
+scripts/summ.sh output captured at 2026-12-12 20:56:52 UTC (run window 20:32:23..21:02:23; 1,480 s into it).
+The run's own log/stats files were truncated by a launchd relaunch at 21:03:31, so this snapshot is the last full copy.
+DB numbers at the bottom were re-read after the run (whole window): skipped_signatures 0, markets 105, cursors 1,
+lp_vault_events 16, trades 0.
+
+--- indexer log counts
+web3 429 retry lines: 3536
+SKIPPED unreadable transaction                0
+SKIPPED v2.2 events                           0
+cursor not advanced                           4
+returned null for a confirmed signature       0
+still reads as null                           0
+Mass-skip circuit breaker                     0
+skipped_signatures table write failed         0
+LP-vault cursor advanced past skipped         0
+Trade backfill complete                       0
+Market discovery complete                     4
+Tier query rejected                           394
+ERROR                                         133
+WARN                                          115
+--- skipped_signatures HTTP via proxy (method status count)
+{}
+--- forwarder
+getProgramAccounts                       {"200":52,"429":2241} total 2293
+getSignaturesForAddress                  {"200":122,"429":1556} total 1678
+getTransaction                           {"200":49,"429":145} total 194
+getAccountInfo                           {"200":140,"429":338} total 478
+getTokenAccountsByOwner                  {"200":1} total 1
+batch:getTransaction                     {"200":10,"429":97} total 107
+rpcErr {"batch:getTransaction:429":80}
+getTransaction sigs requested 1224 span_s 1480
+--- DB (at 20:56:52)
+skipped_signatures by source: none
+skipped_signatures pending: 0
+trades rows: 0  distinct sigs: 0
+cursors: 1  markets: 92
+lp_vault_events: 12  v22_events: 0
