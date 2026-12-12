@@ -4,7 +4,7 @@ import { discoverV17Markets, V17_REGISTRATION_SLICE_LEN } from '../../src/v17/di
 
 // Cold-import cut: src/v17/discovery.ts:34 and src/layout/resolve.ts:37 import the @percolatorct/shared barrel only for
 // createLogger/captureException, but the barrel pulls @sentry/node + OTel (the whole cold import under a throttled host).
-// Stub those two; nothing here asserts on log output.
+// Stub those two (src/lib/skippedSignatures.ts:3 also imports getSupabase, but discovery never reaches it); nothing here asserts on log output.
 vi.mock("@percolatorct/shared", () => {
   const log = { debug() {}, info() {}, warn() {}, error() {} };
   return { createLogger: () => log, captureException() {} };
