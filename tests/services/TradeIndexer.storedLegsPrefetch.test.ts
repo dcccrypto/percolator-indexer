@@ -5,11 +5,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { signedAs } from "../helpers/signedTx.js";
 import { readFileSync } from "node:fs";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { IX_TAG, IX_TAG_V22 } from "@percolatorct/sdk";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
 const PROGRAM = "ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB";
+// Fixed key for the "other program" case: Keypair.generate() cost 0.3-2 s of lazy ed25519 init under load.
+const OTHER_PROGRAM = "11111111111111111111111111111111";
 const txBySig = new Map<string, unknown>();
 const sigLists = new Map<string, { signature: string; err: null }[]>();
 const connection = {
@@ -116,7 +118,7 @@ describe("stored-legs prefetch only for transactions that can use it", () => {
       expect(mayReadStoredLegs(wrapperTx(t), ids)).toBe(true);
     }
     expect(mayReadStoredLegs(wrapperTx(IX_TAG.KeeperCrank), ids)).toBe(false);
-    expect(mayReadStoredLegs(wrapperTx(IX_TAG.TradeCpi), new Set([Keypair.generate().publicKey.toBase58()]))).toBe(false);
+    expect(mayReadStoredLegs(wrapperTx(IX_TAG.TradeCpi), new Set([OTHER_PROGRAM]))).toBe(false);
     expect(mayReadStoredLegs(wrapperTx(IX_TAG.TradeCpi, { InstructionError: [0, "Custom"] }), ids)).toBe(false);
   });
 
