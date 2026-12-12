@@ -1,7 +1,9 @@
 /**
  * #221 reader on a VERSION 19 (v2.2) market: slot stride and asset-state offset come from the SDK table, so
  * effective_price is read at the right place for v2.2 and v2.1 alike, and an unknown VERSION returns null
- * rather than garbage. v2.2 accounts are stamped from LAYOUT_V22 (no v2.2 account exists on any cluster yet).
+ * rather than garbage. These cases stamp synthetic accounts from LAYOUT_V22 so they can set any slot count and
+ * VERSION. Real VERSION 19 markets now exist on devnet; their bytes and live values are pinned offline in
+ * markPrice.effective-v22.live.test.ts.
  */
 import { describe, it, expect } from "vitest";
 import { readAssetEffectivePriceE6 } from "../../src/parsers/markPrice.js";
