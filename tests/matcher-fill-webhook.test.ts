@@ -2,7 +2,7 @@
  * #213 / #221 on the webhook path, with REAL Helius enhanced payloads (real IX_TAG, real base58).
  * The matcher call is nested under the wrapper instruction in `instructions[].innerInstructions`.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 
 const PROGRAM = "ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB";
@@ -56,6 +56,7 @@ async function deliver(tx: unknown) {
 const ctxReturnBytes = (hex: string) => Buffer.from(hex.padEnd(640, "0"), "hex"); // 320-byte account
 
 describe("webhook: TradeCpi rows carry the executed size and the booked price", () => {
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => { storedLegs.rows = []; vi.mocked(insertTradeRows).mockClear(); getAccountInfo.mockReset(); recordSkipped.mockClear(); });
 
   it("matcher partial fill: row is the executed 483, priced at the booked price, NOT the 29.041225 request", async () => {
@@ -106,13 +107,22 @@ describe("webhook: TradeCpi rows carry the executed size and the booked price", 
     try {
       const app = webhookRoutes();
       const post = () => app.fetch(new Request("http://x/webhook/trades", { method: "POST", headers: { "content-type": "application/json", authorization: "s3cret" }, body: JSON.stringify([tx]) }));
-      const t0 = Date.now();
-      expect((await post()).status).toBe(500);
-      expect(Date.now() - t0).toBeLessThan(2000);
+      // Fake clock, no wall-clock bound: the first read never settles, so the 500 can only come from the 150 ms
+      // deadline firing (advanced by hand), not from the read finishing or a retry wait elapsing.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const first = post();
+      let settled = false;
+      void first.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(149);
+      expect(settled).toBe(false); // deadline not reached yet: still waiting on the hung read
+      await vi.advanceTimersByTimeAsync(2);
+      expect((await first).status).toBe(500);
+      vi.useRealTimers();
+      expect(getAccountInfo).toHaveBeenCalledTimes(1); // one read, no retry attempt behind the 500
       expect(vi.mocked(insertTradeRows).mock.calls.flatMap((c) => c[0] as any[])).toEqual([]);
       expect((await post()).status).toBe(200);
       expect(vi.mocked(insertTradeRows).mock.calls.flatMap((c) => c[0] as any[]).map((r) => r.size)).toEqual(["29041225"]);
-    } finally { delete process.env.TRADECPI_DELIVERY_BUDGET_MS; }
+    } finally { vi.useRealTimers(); delete process.env.TRADECPI_DELIVERY_BUDGET_MS; }
   });
 
   it("strict mode: no row, signature recorded", async () => {
@@ -167,7 +177,7 @@ describe("webhook: TradeCpi rows carry the executed size and the booked price", 
     const good = classic("partial"), flaky = classic("clipFull");
     getAccountInfo.mockImplementation(async (pk: any) => {
       if (pk.toBase58() === good.ctx) return { data: ctxReturnBytes(good.ctxReturnHex) };
-      throw new Error("timeout after 2000 ms");
+      throw new Error("transport error: socket hang up");
     });
     const app = webhookRoutes();
     const body = JSON.stringify([enhanced[good.sig], enhanced[flaky.sig]]);
