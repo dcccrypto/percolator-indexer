@@ -81,7 +81,7 @@ const supa = fakeSupabase();
 vi.mock("dotenv/config", () => ({}));
 // The health path only needs these few exports of @percolatorct/shared. Stubbing the package (instead of spreading the
 // real one) keeps its heavy transitive imports (Sentry, supabase-js, ...) out of this file's import, which was ~8 s.
-// Anything else src reads on this path would throw "no export defined on the mock", so a new dependency cannot slip in.
+// An export missing from the stub throws when this file reaches it, so a new dependency on this path fails loudly.
 vi.mock("@percolatorct/shared", () => ({
   config: { webhookUrl: "", rpcUrl: "", programId: "11111111111111111111111111111111", allProgramIds: ["11111111111111111111111111111111"] },
   createLogger: () => h.logger,
