@@ -1,16 +1,17 @@
 BEGIN
 SET
-               check                |  n   
-------------------------------------+------
- S1_same_fill_two_leg_index_groups  |    4
- S1_extra_rows_in_volume            |    4
- S1_groups_rows_disagree_on_price   |    4
- S1_groups_with_liq_marker_in_tx    |    3
- S2_fill_price_zero                 |  468
- S3_fill_price_gt_1000x_slab_median |  484
- S3_of_which_before_2026_09_29      |    0
- S4_null_signature_rows             | 4001
- S4_null_signature_fills_bad_values |  998
-(9 rows)
+                 check                  |  n   
+----------------------------------------+------
+ S1_same_fill_two_leg_index_groups      |    4
+ S1_extra_rows_in_volume                |    4
+ S1_groups_rows_disagree_on_price       |    4
+ S1_groups_before_197_deploy_2026_09_03 |    0
+ S1_groups_with_liq_marker_in_tx        |    3
+ S2_fill_price_zero                     |  468
+ S3_fill_price_gt_1000x_slab_median     |  484
+ S3_of_which_before_2026_09_29          |    0
+ S4_null_signature_rows                 | 4001
+ S4_null_sig_fills_null_or_zero_values  |  998
+(10 rows)
 
 ROLLBACK

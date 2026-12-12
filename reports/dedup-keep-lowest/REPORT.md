@@ -2,7 +2,9 @@
 
 Job J-20261212-IDX-REPORT-DEDUPKEEPLOWESTROWQUALITY, 2026-12-12. Base feat/v22-indexer b9ad44d
 (migrations snapshot). Writers read at 5ee8735, the last writer state before the migration
-landed in 0cd4daa (#199). Scratch PostgreSQL 16.14, own cluster `/tmp/dkl/pg:55621`. No
+landed in 0cd4daa (#199). The exception is the webhook leg numbering, which is read at 569fa82^
+(f60088f..ec91078): 5ee8735 already carries the #197 fix, and the B classes model the pre-fix
+numbering that created the duplicates. Scratch PostgreSQL 16.14, own cluster `/tmp/dkl/pg:55621`. No
 migration edits, no live DB touched.
 
 ## Answer
@@ -20,7 +22,7 @@ in two places, and both make history worse than the claim suggests:
    20260726181000). So two rows with the same non-NULL key cannot exist. The replay proves this:
    the second insert gets 23505. All three in-window writers always send a non-empty signature
    (webhook regex check, poll signature from `getSignaturesForAddress`, stream signature from the
-   log notification). So no in-window repo writer produced anything step 1 could delete. On those
+   Atlas `transactionSubscribe` notification). So no in-window repo writer produced anything step 1 could delete. On those
    NULL rows, "lowest id" is a coin flip, not "first written": `id` is `UUID DEFAULT
    gen_random_uuid()`. Lowest id was the first-written row in 1960 of 4000 pairs (49.0 %). The
    correct row survived about 50 % of the time in every quality class, whichever row was written
@@ -98,15 +100,22 @@ Markers have no amounts and volume excludes them, but B2/B3/B4/B6 still double t
 statement_timeout, and uses only baseline columns. On the scratch DB after all 25 migrations at
 b9ad44d (`operator-output-scratch.txt`), every count matches the seeded truth: S1 groups 4 = B1,
 B5, B7, D1 (3 with a marker in the tx); S2 price-0 fills 468 = 466 A1 survivors + B7 + C2; S3
-x1e6 484 = 482 A3 survivors + B5 + C1; S4 NULL-sig rows 4001, of which 998 have bad values. The
-`before 2026-09-29` split reads 0 here only because the seed timestamps are today.
+x1e6 484 = 482 A3 survivors + B5 + C1; S4 NULL-sig rows 4001, of which 998 have NULL or 0 values. S4 cannot see the x1e6 and wrong-side
+NULL-sig survivors. The `before 2026-09-03` / `before 2026-09-29` splits read 0 here only because
+the seed timestamps are today. On live, read S1 through its before-#197 subset: two genuine
+identical legs of one tx also match S1.
 
 ## What is left (no PR, report only)
 
 - Live counts need an operator to run `operator_suspects.sql` (Needs Khubair: read-only query
   on the live DB).
 - S1 leftovers need a cleanup that keeps the webhook copy, not the lowest leg or lowest id.
-- S3 rows need a /1e6 repair, because #204 fixed only new rows.
+- S3 rows need a /1e6 repair, because #204 fixed only new rows. Limit the repair to stream-era rows
+  (before 2026-09-29): pre-#277 per-lot prices can also exceed 1000x the median, and slabs whose
+  median is itself x1e6 are missed.
 - D-class losses cannot be recovered from the DB. They need a re-index of the affected
   signatures.
+- Not modelled: a zero-size batch leg. Poll keeps leg i, which leaves a gap, while webhook
+  and stream renumber by position. If the program can emit one, that is another different-key
+  duplicate class. Real stream/webhook/poll write order on live was not measured.
 - The goal's question was the migration's survivor choice, so these fixes are out of scope here.
