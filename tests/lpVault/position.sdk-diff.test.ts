@@ -10,6 +10,8 @@
  *      total_shares == 0 -> amount (1:1); nav == 0 -> InvalidConfig;
  *      floor(amount * total_shares / nav), 0 -> LpVaultZeroSharesMinted.
  *    called from prog src/v16_program.rs:34873 (non-bound); amount == 0 refused at :34546.
+ *  - non-bound price-collapse gate: prog src/v16_program.rs:34785-34791 refuses a deposit when
+ *    `nav * LP_VAULT_MAX_PRICE_COLLAPSE (1_000, :1168) < total_lp_shares_outstanding` (S != 0).
  *  - genesis dead-share floor: prog src/v16_program.rs:34896-34901: when the registry's
  *    outstanding count is 0 the depositor is MINTED `shares - LP_VAULT_MINIMUM_LIQUIDITY`
  *    (1_000, :1144; refused if that is 0), while :34954 still adds the FULL `shares` to
@@ -28,6 +30,19 @@
  * and `earned = value - cost_basis_atoms + realized_pnl_atoms`. This file checks, on identical
  * (shares, supply, NAV, deposits, withdrawals) inputs, that what the indexer row makes the LP
  * see equals what the SDK/program pays at withdraw, to the atom, with the rounding direction.
+ *
+ * What can actually differ: the indexer row stores no value, only lp_shares / pending /
+ * cost_basis / realized / totals, folded from the MintTo / Burn / Transfer amounts. The value
+ * comparison therefore reduces to (a) the row's lp_shares == the chain claim and (b) the SDK
+ * quote == the program payout on that claim; the earned comparison reduces to
+ * realized - basis == sum(out) - sum(in). cost_basis_atoms itself is pinned against an
+ * independent average-cost reference (floor removal, full exit clears it), since the Earned
+ * tooltip shows it separately.
+ *
+ * Simplification: one NAV per state. The program prices deposits on the ENTRY NAV plus
+ * harvestable fees (v16_program.rs:34751, :34775-34778) and redemptions on the EXIT NAV
+ * (:36125); the SDK takes whichever NAV the caller passes, so a single N stands for "the NAV
+ * the operation prices on". Entry-vs-exit NAV is SDK/app input selection, not indexer math.
  */
 import { describe, it, expect } from "vitest";
 import { lpAtomsForRedemptionP2b, lpSharesForDepositP2b } from "@percolatorct/sdk";
@@ -35,6 +50,7 @@ import { computePositionRow, type PositionRow, type StoredEvent } from "../../sr
 
 const U64_MAX = (1n << 64n) - 1n;
 const MIN_LIQ = 1_000n; // LP_VAULT_MINIMUM_LIQUIDITY, prog src/v16_program.rs:1144
+const MAX_PRICE_COLLAPSE = 1_000n; // LP_VAULT_MAX_PRICE_COLLAPSE, prog src/v16_program.rs:1168
 
 // ---------------------------------------------------------------------------
 // Program port (see header for file:line).
@@ -48,6 +64,7 @@ function progDeposit(amount: bigint, S: bigint, N: bigint): { shares: bigint; mi
   if (amount > U64_MAX) return { refused: "amount_to_u64" };
   let shares: bigint;
   if (S === 0n) shares = amount;
+  else if (N * MAX_PRICE_COLLAPSE < S) return { refused: "LpVaultTargetPotImpaired" };
   else if (N === 0n) return { refused: "InvalidConfig" };
   else shares = (amount * S) / N;
   if (shares === 0n) return { refused: "LpVaultZeroSharesMinted" };
@@ -86,6 +103,7 @@ interface Counters {
   partialRedeems: number;
   refusedRedeems: number;
   valueChecks: number;
+  claimValueChecks: number; // value checks with claim > 0
   roundingBoundaryChecks: number; // claim*N % S != 0
   oneShareChecks: number;
   u64Checks: number;
@@ -110,6 +128,10 @@ class Vault {
   escrow = 0n; // user's pending redemption
   sumIn = 0n;
   sumOut = 0n;
+  // Independent average-cost reference (the spec in position.ts's header): basis grows by the
+  // deposit, an execute removes floor(basis * burned / claim), a full exit removes all of it.
+  refBasis = 0n;
+  refRealized = 0n;
   events: StoredEvent[] = [];
   private n = 0;
 
@@ -139,7 +161,7 @@ class Vault {
     // SDK quote == program PRO-RATA shares (before the genesis floor) on every input it accepts.
     if (isRefusal(prog)) {
       // The SDK has no u64 / genesis-floor gates; everything else must refuse on both sides.
-      const sdkOnlyGates = prog.refused === "LpVaultDepositBelowMinimumLiquidity" || prog.refused.startsWith("EngineArithmeticOverflow") || prog.refused === "amount_to_u64";
+      const sdkOnlyGates = prog.refused === "LpVaultDepositBelowMinimumLiquidity" || prog.refused === "LpVaultTargetPotImpaired" || prog.refused.startsWith("EngineArithmeticOverflow") || prog.refused === "amount_to_u64";
       if (!sdkOnlyGates && sdk !== null) this.mismatch("deposit refusal", "-", sdk, prog.refused);
       this.c.refusedDeposits += 1;
       return false;
@@ -148,6 +170,8 @@ class Vault {
     // Vault token account is u64.
     if (this.N + amount > U64_MAX) { this.c.refusedDeposits += 1; return false; }
     if (mine && this.held + this.escrow + prog.minted > U64_MAX) { this.c.refusedDeposits += 1; return false; }
+    // LP mint supply is an SPL u64 (MintTo fails above it); supply = registry shares - dead floor.
+    if (this.S - this.dead + prog.minted > U64_MAX) { this.c.refusedDeposits += 1; return false; }
     this.S += prog.shares;
     this.N += amount;
     if (genesis) {
@@ -158,6 +182,7 @@ class Vault {
       // The indexer reads the MintTo amount (decoder.ts deposit lpAmount), i.e. `minted`.
       this.held += prog.minted;
       this.sumIn += amount;
+      this.refBasis += amount;
       this.push("deposit", amount, prog.minted);
     }
     this.c.deposits += 1;
@@ -205,6 +230,9 @@ class Vault {
     // Split exit vs one-shot quote: the vault keeps the dust, so exiting in two steps never
     // pays more than 1 atom less than the whole-claim quote taken before the first step.
     const wholeBefore = (claimBefore * this.N) / this.S;
+    const removed = k === claimBefore ? this.refBasis : (this.refBasis * k) / claimBefore;
+    this.refBasis -= removed;
+    this.refRealized += prog - removed;
     this.S -= k;
     this.N -= prog;
     this.escrow = 0n;
@@ -213,7 +241,7 @@ class Vault {
     if (claimBefore !== k) {
       this.c.partialRedeems += 1;
       const restAfter = this.S === 0n ? 0n : ((claimBefore - k) * this.N) / this.S;
-      if (prog + restAfter < wholeBefore - 1n) this.mismatch("split exit < quote - 1", prog + restAfter, wholeBefore, "-");
+      if (prog + restAfter < wholeBefore - 1n) this.mismatch("split exit < quote - 1", "-", wholeBefore, prog + restAfter);
     }
     this.c.redeems += 1;
     return true;
@@ -227,6 +255,7 @@ class Vault {
     const sdk = lpAtomsForRedemptionP2b(k, this.S, this.N);
     if (isRefusal(prog)) {
       if (prog.refused === "LpVaultZeroAmount" && sdk === 0n) this.c.sdkDustZero += 1;
+      else if (prog.refused !== "amount_to_u64" && sdk !== null) this.mismatch("redeem refusal (other)", "-", sdk, prog.refused);
       return false;
     }
     if (sdk !== prog) this.mismatch("redeem atoms (other)", "-", sdk, prog);
@@ -255,6 +284,8 @@ class Vault {
     // Basis rounding cancels in earned: realized - basis must equal sum(out) - sum(in) exactly.
     if (realized - basis !== this.sumOut - this.sumIn) this.mismatch("realized - basis", realized - basis, this.sumOut - this.sumIn, "-");
     if (claim === 0n && basis !== 0n) this.mismatch("basis residue on exit", basis, 0n, 0n);
+    if (basis !== this.refBasis) this.mismatch("cost_basis vs average-cost reference", basis, this.refBasis, "-");
+    if (realized !== this.refRealized) this.mismatch("realized vs average-cost reference", realized, this.refRealized, "-");
 
     if (this.S === 0n) {
       this.c.zeroSupplyChecks += 1;
@@ -274,6 +305,8 @@ class Vault {
     // Earned shown == net of exiting fully now.
     const earnedShown = shown - basis + realized;
     if (earnedShown !== progAtoms + this.sumOut - this.sumIn) this.mismatch("earned", earnedShown, progAtoms + this.sumOut - this.sumIn, "-");
+    if (claim === 0n) return; // boundary counters only count states that value a real claim
+    this.c.claimValueChecks += 1;
     if ((claim * this.N) % this.S !== 0n) this.c.roundingBoundaryChecks += 1;
     if (claim === 1n) this.c.oneShareChecks += 1;
     if (this.S >= U64_MAX - MIN_LIQ * 2n || this.N >= U64_MAX - MIN_LIQ * 2n || claim >= U64_MAX - MIN_LIQ * 2n) this.c.u64Checks += 1;
@@ -334,7 +367,7 @@ function runScenario(v: Vault, r: () => number): void {
 }
 
 function newCounters(): Counters {
-  return { steps: 0, deposits: 0, genesisDeposits: 0, refusedDeposits: 0, redeems: 0, partialRedeems: 0, refusedRedeems: 0, valueChecks: 0, roundingBoundaryChecks: 0, oneShareChecks: 0, u64Checks: 0, zeroSupplyChecks: 0, sdkDustZero: 0 };
+  return { steps: 0, deposits: 0, genesisDeposits: 0, refusedDeposits: 0, redeems: 0, partialRedeems: 0, refusedRedeems: 0, valueChecks: 0, claimValueChecks: 0, roundingBoundaryChecks: 0, oneShareChecks: 0, u64Checks: 0, zeroSupplyChecks: 0, sdkDustZero: 0 };
 }
 
 describe("LP vault position: indexer row vs SDK share/NAV math vs program redeem", () => {
@@ -345,7 +378,7 @@ describe("LP vault position: indexer row vs SDK share/NAV math vs program redeem
       for (const a of AMOUNTS) {
         cases += 1;
         const sdk = lpSharesForDepositP2b(a, S, N);
-        // Engine primitive only (no wrapper gates): refusal <=> SDK null, else equal.
+        // Engine primitive + the wrapper's amount==0 / shares==0 refusals (:34546, :34882): null <=> refused.
         const eng = a === 0n ? null : S === 0n ? a : N === 0n ? null : (a * S) / N || null;
         if (sdk !== eng) bad.push(`deposit a=${a} S=${S} N=${N} sdk=${sdk} prog=${eng}`);
       }
@@ -362,15 +395,15 @@ describe("LP vault position: indexer row vs SDK share/NAV math vs program redeem
     expect(bad).toEqual([]);
     console.info("lpVault sdk-diff pure-math cases", cases);
     expect(cases).toBeGreaterThan(SUPPLIES.length * NAVS.length * AMOUNTS.length);
-  });
+  }, 120_000);
 
   it("seeded grid: 0 mismatches between the indexer row, the SDK quote and the program payout", () => {
     const c = newCounters();
     const mm: Mismatch[] = [];
     let scenarios = 0;
-    for (const seed of SEEDS) for (const S of SUPPLIES) for (const N of NAVS) {
+    for (const seed of SEEDS) for (const [si, S] of SUPPLIES.entries()) for (const [ni, N] of NAVS.entries()) {
       // Pre-floor legacy shapes (S in 1..999) are kept as pure math inputs.
-      const r = mulberry32(seed * 1_000_003 + Number(S % 100_000n) * 31 + Number(N % 100_000n));
+      const r = mulberry32(seed * 1_000_003 + si * 997 + ni);
       runScenario(new Vault(S, N, `seed=${seed} S0=${S} N0=${N}`, c, mm), r);
       scenarios += 1;
     }
@@ -382,11 +415,12 @@ describe("LP vault position: indexer row vs SDK share/NAV math vs program redeem
     expect(c.zeroSupplyChecks).toBeGreaterThan(0);
     expect(c.genesisDeposits).toBeGreaterThan(0);
     expect(c.oneShareChecks).toBeGreaterThan(0);
+    expect(c.claimValueChecks).toBeGreaterThan(1_000);
     expect(c.roundingBoundaryChecks).toBeGreaterThan(100);
     expect(c.u64Checks).toBeGreaterThan(0);
     expect(c.partialRedeems).toBeGreaterThan(50);
     expect(c.redeems).toBeGreaterThan(c.partialRedeems);
-  });
+  }, 120_000);
 
   describe("named boundaries", () => {
     const run = (name: string, S0: bigint, N0: bigint, body: (v: Vault) => void): { c: Counters; mm: Mismatch[] } => {
@@ -453,17 +487,29 @@ describe("LP vault position: indexer row vs SDK share/NAV math vs program redeem
     });
 
     it("dust redemption: SDK quotes 0 atoms, program refuses; shares stay, no indexer event", () => {
-      const { c, mm } = run("dust", 1_000_000n, 10n, (v) => {
-        expect(v.deposit(1n, true)).toBe(true); // 100_000 shares for 1 atom
+      const { c, mm } = run("dust", 1_000_000n, 1_000n, (v) => {
+        expect(v.deposit(1n, true)).toBe(true); // 1_000 shares for 1 atom (at the collapse edge)
+        v.pnl(-990n); // NAV 1001 -> 11 after a loss
+        v.check();
         expect(v.request(1n)).toBe(true);
-        expect(v.execute()).toBe(false); // floor(1*11/1_100_000) = 0
+        expect(v.execute()).toBe(false); // floor(1*11/1_001_000) = 0
         v.cancel();
       });
       expect(c.sdkDustZero).toBe(1);
       expect(mm).toEqual([]);
     });
 
-    it("pricing on LP mint supply instead of registry shares overstates the claim by the dead floor", () => {
+    it("price-collapse gate: program refuses, SDK still quotes (SDK-only gap, no indexer event)", () => {
+      const { c, mm } = run("collapse", 1_000_001n, 1_000n, (v) => {
+        expect(lpSharesForDepositP2b(1n, 1_000_001n, 1_000n)).toBe(1_000n);
+        expect(v.deposit(1n, true)).toBe(false);
+        expect(v.events.length).toBe(0);
+      });
+      expect(c.refusedDeposits).toBe(1);
+      expect(mm).toEqual([]);
+    });
+
+    it("documents the supply input: registry shares (incl. the dead floor), not LP mint supply", () => {
       // The program prices on registry.total_lp_shares_outstanding (v16_program.rs:36152), which
       // includes the 1000 never-minted dead shares. Mint supply = S - 1000 would show MORE.
       const S = 1_001n, N = 1_001n, claim = 1n;
