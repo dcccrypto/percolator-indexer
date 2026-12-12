@@ -30,16 +30,19 @@ const fx = JSON.parse(readFileSync(new URL("../fixtures/v22-markprice-effective-
 const MARKET_GROUP_OFF = 16 + 576; // HEADER_LEN + WRAPPER_CONFIG_LEN
 const WRAPPER_SLOT = 1024; // ASSET_ORACLE_WRAPPER_LEN
 const EFFECTIVE_IN_ASSET = 25;
+// [MarketGroupV16HeaderAccount size, ASSET_ORACLE_WRAPPER_LEN + size_of(EngineAssetSlotV16Account)] per engine, from the header.
+const ENGINE_GEOMETRY: Record<string, [number, number]> = { e2169177: [806, 2661], "5914f27a": [790, 2725] };
 const progEffOff = (m: Mkt, i: number) => MARKET_GROUP_OFF + m.groupLen + i * m.stride + WRAPPER_SLOT + EFFECTIVE_IN_ASSET;
 const bytes = (m: Mkt) => new Uint8Array(Buffer.from(m.data, "base64"));
 const u64 = (d: Uint8Array, o: number) => new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(o, true);
 
 describe("readAssetEffectivePriceE6 on real devnet v2.2 slabs", () => {
-  it("the fixture is what it claims: three VERSION 19 markets, one per geometry, with whole slot counts", () => {
+  it("the fixture is what it claims: three VERSION 19 markets over both engine geometries (1-slot and 5-slot), with whole slot counts", () => {
     expect(fx.markets.map((m) => m.len)).toEqual([4059, 4107, 14703]);
     for (const m of fx.markets) {
       const d = bytes(m);
       expect(d.length).toBe(m.len);
+      expect([m.groupLen, m.stride]).toEqual(ENGINE_GEOMETRY[m.engine]); // fixture geometry is tied to the cited structs
       expect(u64(d, 0)).toBe(0x5045524356313600n); // magic
       expect(d[8] | (d[9] << 8)).toBe(19); // VERSION
       expect(d[10]).toBe(1); // KIND_MARKET
@@ -68,7 +71,7 @@ describe("readAssetEffectivePriceE6 on real devnet v2.2 slabs", () => {
   });
 
   it("the neighbour fields are set apart, so the read is not one field off", () => {
-    // On all 117 live assets raw_oracle_target_price (+17), effective_price (+25) and fund_px_last (+33) hold the
+    // On all 7 fixture assets (and all 117 in the 2026-12-12 scan) raw_oracle_target_price (+17), effective_price (+25) and fund_px_last (+33) hold the
     // same value, so a reader 8 B off would still match the pins above. Here the neighbours are overwritten.
     for (const m of fx.markets) {
       const d = bytes(m);
@@ -93,7 +96,8 @@ describe("readAssetEffectivePriceE6 on real devnet v2.2 slabs", () => {
     }
   });
 
-  it("a zeroed market-sized account (2 such accounts exist under 6kpg2wi7) returns null", () => {
+  it("a zeroed market-sized account returns null", () => {
+    // The 2026-12-12 scan found two all-zero 4059 B accounts owned by 6kpg2wi7; this is their shape.
     expect(readAssetEffectivePriceE6(new Uint8Array(4059), 0)).toBeNull();
   });
 });
