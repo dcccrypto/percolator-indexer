@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { UnknownLayoutError, portfolioFilterForLayout } from "@percolatorct/sdk";
 import { decodePortfolio, fetchPortfolios } from "../../src/layout/portfolio.js";
-import { LAYOUT_V21, LAYOUT_V22, REAL_PORTFOLIO_V21, buildMarket, buildPortfolio, pk, stampHeader } from "../helpers/v22Fixtures.js";
+import { LAYOUT_V21, LAYOUT_V22, REAL_PORTFOLIO_V21, buildMarket, buildPortfolio, stampHeader } from "../helpers/v22Fixtures.js";
+
+// Fixed keys: Keypair.generate() pays a one-off lazy ed25519 init (85-520 ms measured under load) and PublicKey(bytes) needs no curve op.
+const fixedKey = (n: number): PublicKey => new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => (n * 37 + i) & 0xff));
+const OWNER = fixedKey(1), K1 = fixedKey(2), K2 = fixedKey(3), K_STR = fixedKey(4);
 
 const code = (f: () => unknown): string | undefined => { try { f(); } catch (e) { return e instanceof UnknownLayoutError ? e.code : `other:${String(e)}`; } return undefined; };
 
@@ -18,7 +22,7 @@ describe("decodePortfolio: v2.1 (VERSION 18) is intact", () => {
 
 describe("decodePortfolio: v2.2 VERSION 19 (10,607 B / disc 20)", () => {
   it("10,607 B account, 217 B legs: a leg in slot 15 (deepest, most stride-sensitive) and slot 0 decode exactly", () => {
-    const owner = pk();
+    const owner = OWNER;
     const d = buildPortfolio(LAYOUT_V22, [
       { index: 0, assetIndex: 0, marketId: 7n, side: 0, basisPosQ: 1_000n },
       { index: 15, assetIndex: 5, marketId: 4242n, side: 1, basisPosQ: -2_500n },
@@ -34,14 +38,14 @@ describe("decodePortfolio: v2.2 VERSION 19 (10,607 B / disc 20)", () => {
   });
 
   it("NEGATIVE CONTROL: a v2.2 portfolio read with the v2.1 stride (152) would put leg 15 in the wrong place", () => {
-    const d = buildPortfolio(LAYOUT_V22, [{ index: 15, assetIndex: 5, marketId: 4242n, side: 1, basisPosQ: -2_500n }]);
+    const d = buildPortfolio(LAYOUT_V22, [{ index: 15, assetIndex: 5, marketId: 4242n, side: 1, basisPosQ: -2_500n }], OWNER);
     expect(d[356 + 15 * 152]).not.toBe(1); // the v2.1 literal lands on zeros
     expect(decodePortfolio(d)!.positions).toHaveLength(1); // the VERSION-keyed decoder finds it
   });
 
   it("refuses: wrong length for the VERSION, engine-discriminator mismatch, unknown VERSION", () => {
-    expect(code(() => decodePortfolio(new Uint8Array(buildPortfolio(LAYOUT_V22)).subarray(0, 10_091)))).toBe("BAD_LENGTH"); // the stage-A length
-    const bad = buildPortfolio(LAYOUT_V22);
+    expect(code(() => decodePortfolio(new Uint8Array(buildPortfolio(LAYOUT_V22, [], OWNER)).subarray(0, 10_091)))).toBe("BAD_LENGTH"); // the stage-A length
+    const bad = buildPortfolio(LAYOUT_V22, [], OWNER);
     new DataView(bad.buffer).setUint16(114, 18, true);
     expect(code(() => decodePortfolio(bad))).toBe("DISCRIMINATOR_MISMATCH");
     expect(code(() => decodePortfolio(stampHeader(new Uint8Array(10_607), 2, 20)))).toBe("UNKNOWN_VERSION");
@@ -56,10 +60,10 @@ describe("decodePortfolio: v2.2 VERSION 19 (10,607 B / disc 20)", () => {
 
 describe("fetchPortfolios", () => {
   it("scans by VERSION: size filter + VERSION memcmp + kind memcmp, and a bad account is skipped, not thrown", async () => {
-    const good = buildPortfolio(LAYOUT_V22, [{ index: 2, assetIndex: 1, marketId: 9n, side: 0, basisPosQ: 5n }]);
-    const bad = buildPortfolio(LAYOUT_V22);
+    const good = buildPortfolio(LAYOUT_V22, [{ index: 2, assetIndex: 1, marketId: 9n, side: 0, basisPosQ: 5n }], OWNER);
+    const bad = buildPortfolio(LAYOUT_V22, [], OWNER);
     new DataView(bad.buffer).setUint16(114, 18, true);
-    const k1 = Keypair.generate().publicKey, k2 = Keypair.generate().publicKey;
+    const k1 = K1, k2 = K2;
     const getProgramAccounts = vi.fn(async () => [{ pubkey: k1, account: { data: Buffer.from(good) } }, { pubkey: k2, account: { data: Buffer.from(bad) } }]);
     const r = await fetchPortfolios({ getProgramAccounts } as never, new PublicKey("11111111111111111111111111111111"), LAYOUT_V22);
     expect(r.portfolios.map((x) => x.pubkey)).toEqual([k1.toBase58()]);
@@ -73,8 +77,8 @@ describe("fetchPortfolios", () => {
   });
 
   it("a non-Error throw in the decode/push block is stringified into skipped", async () => {
-    const good = buildPortfolio(LAYOUT_V22);
-    const k = Keypair.generate().publicKey;
+    const good = buildPortfolio(LAYOUT_V22, [], OWNER);
+    const k = K_STR;
     const id = k.toBase58();
     let calls = 0;
     const pubkey = { toBase58: () => { if (calls++ === 0) throw "boom-string"; return id; } };
@@ -85,8 +89,8 @@ describe("fetchPortfolios", () => {
   });
 
   it("a wrong-size portfolio is skipped with a length error; a buffer with no wrapper magic is dropped silently", async () => {
-    const good = buildPortfolio(LAYOUT_V22);
-    const k1 = Keypair.generate().publicKey, k2 = Keypair.generate().publicKey;
+    const good = buildPortfolio(LAYOUT_V22, [], OWNER);
+    const k1 = K1, k2 = K2;
     const getProgramAccounts = vi.fn(async () => [
       { pubkey: k1, account: { data: Buffer.from(good.subarray(0, good.length - 1)) } },
       { pubkey: k2, account: { data: Buffer.from(good.subarray(0, 8)) } },
