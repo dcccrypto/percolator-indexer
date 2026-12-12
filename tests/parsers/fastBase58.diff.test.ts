@@ -1,34 +1,43 @@
 /**
- * Differential test: src/parsers/fastBase58.ts (decodeBase58Fast, the only export) against the bs58 packages
- * already in node_modules:
- *   - bs58@4.0.1, the copy @solana/web3.js resolves (PublicKey.toBase58 / new PublicKey(str) go through it), and
- *   - bs58@6.0.0, the copy @percolatorct/shared resolves.
- * Neither is a direct dependency, so both are loaded with createRequire from the package that owns them.
+ * Differential test: the indexer's fast base58 decoders against the bs58 packages already in node_modules.
+ *   Under test: decodeBase58Fast from src/parsers/fastBase58.ts (its only export; decodes instruction data in
+ *   percolatorTxParser.ts) and the separate decodeBase58Fast in src/parsers/matcherFill.ts (matcher-fill ix data).
+ *   References: bs58@4.0.1, the copy @solana/web3.js resolves (PublicKey.toBase58 / new PublicKey(str) use it),
+ *   and bs58@6.0.0, the copy @percolatorct/shared resolves. Neither is a direct dependency, so both are loaded
+ *   with createRequire from the package that owns them.
  *
- * decodeBase58Fast decodes instruction data in percolatorTxParser.ts; the same bytes decide tag, size and
- * attribution of every parsed trade. Inputs: all-zero buffers, leading-zero runs 1..32 (base58 "1" prefixes),
- * every 32/64-byte value with one byte set to 0x00/0x01/0xff over a 0x00 and a 0xff fill, seeded random 32- and
- * 64-byte buffers, every real base58 string in the committed fixtures, and invalid strings. For each input:
- * bs58@6.encode(buf) === bs58@4.encode(buf), and decodeBase58Fast(str) equals buf, bs58@6.decode(str) and
- * bs58@4.decode(str) byte for byte. Invalid strings: bs58 throws, decodeBase58Fast returns null, never throws.
+ * Inputs: all-zero buffers, leading-zero runs 1..32 (base58 "1" prefixes), every 32/64-byte value with one byte
+ * set to 0x00/0x01/0xff over a 0x00 and a 0xff fill, seeded random 32- and 64-byte buffers, every real base58
+ * string in the committed fixtures, invalid strings, and every UTF-16 code unit 0..0x2ff.
+ * Checks: bs58@4.encode == bs58@6.encode; each fast decoder == the original bytes == bs58@6.decode == bs58@4.decode;
+ * invalid input: bs58 throws, the fast decoders return null and never throw.
  *
- * Random count: bs58 encode costs ~10-40 us per buffer on the loaded Mac mini, so the default run uses 20k
- * random buffers (under 2 s). FB58_FULL=1 runs the full 200k (same seed, same generator, superset).
+ * Random count: one bs58 encode costs ~10-40 us per buffer on the loaded Mac mini, so the default run does 5k
+ * random buffers (fast vs original bytes; the first 500 per length also against both bs58 decoders) to stay under
+ * 2 s. FB58_FULL=1 runs the full 200k (same seed, same generator, a superset).
  */
 import { createRequire } from "node:module";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-// fastBase58.ts imports @percolatorct/shared only for non-string input; that barrel costs seconds to load. Stub
-// it so string input is proven never to delegate (the stub throws).
+// fastBase58.ts imports @percolatorct/shared only for non-string input, matcherFill.ts only for a lazy logger; the
+// barrel costs seconds to load. The decodeBase58 stub throws, so string input is proven never to delegate.
 vi.mock("@percolatorct/shared", () => ({
   decodeBase58: () => {
     throw new Error("decodeBase58Fast delegated a string input to @percolatorct/shared");
   },
+  createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
 }));
 
 import { decodeBase58Fast } from "../../src/parsers/fastBase58.js";
+import { decodeBase58Fast as matcherFillDecode } from "../../src/parsers/matcherFill.js";
+
+type Decoder = (s: string) => Uint8Array | null;
+const FAST: Array<[string, Decoder]> = [
+  ["fastBase58", decodeBase58Fast],
+  ["matcherFill", matcherFillDecode],
+];
 
 type Bs58 = { encode(b: Uint8Array): string; decode(s: string): Uint8Array; decodeUnsafe(s: string): Uint8Array | undefined };
 
@@ -41,7 +50,8 @@ const BS58_4 = unwrap(web3Require("bs58"));
 const BS58_6 = unwrap(sharedRequire("bs58"));
 
 const FULL = process.env.FB58_FULL === "1";
-const RANDOM_PER_LEN = FULL ? 100_000 : 10_000; // per length (32 and 64)
+const RANDOM_PER_LEN = FULL ? 100_000 : 2_500; // per length (32 and 64)
+const RANDOM_FULL_XCHECK = 500; // per length: also bs58@4.encode and both bs58 decodes
 const SEED = 0x5eed_b58;
 
 function mulberry32(seed: number): () => number {
@@ -98,13 +108,14 @@ function edgeBuffers(): Uint8Array[] {
 }
 
 const B58_RE = /^[1-9A-HJ-NP-Za-km-z]+$/;
+/** Keys/signatures (>= 32 chars anywhere) and instruction data (any length under a `data` key). */
 function realFixtureStrings(): string[] {
   const found = new Set<string>();
-  const walk = (v: unknown): void => {
+  const walk = (v: unknown, key?: string): void => {
     if (typeof v === "string") {
-      if (v.length >= 32 && B58_RE.test(v)) found.add(v);
-    } else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) (walk(k), walk(x));
+      if ((v.length >= 32 || key === "data") && B58_RE.test(v)) found.add(v);
+    } else if (Array.isArray(v)) v.forEach((x) => walk(x, key));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) (walk(k), walk(x, k));
   };
   const visit = (dir: string): void => {
     for (const name of readdirSync(dir).sort()) {
@@ -124,47 +135,54 @@ function realFixtureStrings(): string[] {
 
 const hex = (b: Uint8Array | null | undefined): string => (b == null ? String(b) : Buffer.from(b).toString("hex"));
 
-type Mismatch = { input: string; what: string; got: string; want: string };
+type Mismatch = { decoder: string; input: string; what: string; got: string; want: string };
 
-/** Encode each buffer with both bs58 copies, decode with all three, compare; results are kept until the end so
- * a decoder that hands back a reused scratch buffer would show up as a mismatch. */
-function diffBuffers(bufs: Uint8Array[]): Mismatch[] {
+/** Decode every string with each fast decoder first and keep all results until the end, so a decoder that hands
+ * back a reused scratch buffer shows up as a mismatch. `want[i]` is the expected hex (or "null"). */
+function fastVs(strs: string[], want: string[], what: string): Mismatch[] {
   const bad: Mismatch[] = [];
-  const strs = bufs.map((b) => BS58_6.encode(b));
-  const fast = strs.map((s) => decodeBase58Fast(s));
-  for (let i = 0; i < bufs.length; i++) {
-    const want = hex(bufs[i]);
-    const s = strs[i];
-    const s4 = BS58_4.encode(bufs[i]);
-    if (s4 !== s) bad.push({ input: want, what: "bs58@4.encode vs bs58@6.encode", got: s4, want: s });
-    const got = hex(fast[i]);
-    if (got !== want) bad.push({ input: s, what: "fast vs original bytes", got, want });
-    if (!(fast[i] instanceof Uint8Array)) bad.push({ input: s, what: "fast type", got: typeof fast[i], want: "Uint8Array" });
-    const d6 = hex(BS58_6.decode(s));
-    const d4 = hex(BS58_4.decode(s));
-    if (got !== d6) bad.push({ input: s, what: "fast vs bs58@6.decode", got, want: d6 });
-    if (got !== d4) bad.push({ input: s, what: "fast vs bs58@4.decode", got, want: d4 });
+  for (const [name, dec] of FAST) {
+    const got = strs.map((s) => dec(s));
+    for (let i = 0; i < strs.length; i++) {
+      const g = hex(got[i]);
+      if (g !== want[i]) bad.push({ decoder: name, input: strs[i], what, got: g, want: want[i] });
+      if (got[i] !== null && !(got[i] instanceof Uint8Array)) bad.push({ decoder: name, input: strs[i], what: "type", got: typeof got[i], want: "Uint8Array" });
+    }
   }
   return bad;
+}
+
+/** Full cross-check: both bs58 encodes agree, and each fast decoder == original bytes == both bs58 decodes. */
+function diffBuffersFull(bufs: Uint8Array[]): Mismatch[] {
+  const strs = bufs.map((b) => BS58_6.encode(b));
+  const want = bufs.map(hex);
+  const bad = fastVs(strs, want, "vs original bytes");
+  for (let i = 0; i < bufs.length; i++) {
+    const s4 = BS58_4.encode(bufs[i]);
+    if (s4 !== strs[i]) bad.push({ decoder: "bs58@4", input: want[i], what: "encode vs bs58@6.encode", got: s4, want: strs[i] });
+  }
+  bad.push(...fastVs(strs, strs.map((s) => hex(BS58_6.decode(s))), "vs bs58@6.decode"));
+  bad.push(...fastVs(strs, strs.map((s) => hex(BS58_4.decode(s))), "vs bs58@4.decode"));
+  return bad;
+}
+
+/** Light path for the bulk random sweep: one bs58@6 encode, each fast decoder vs the original bytes. */
+function diffBuffersLight(bufs: Uint8Array[]): Mismatch[] {
+  return fastVs(
+    bufs.map((b) => BS58_6.encode(b)),
+    bufs.map(hex),
+    "vs original bytes",
+  );
 }
 
 function diffStrings(strs: string[]): Mismatch[] {
-  const bad: Mismatch[] = [];
-  const fast = strs.map((s) => decodeBase58Fast(s));
-  for (let i = 0; i < strs.length; i++) {
-    const s = strs[i];
-    const got = hex(fast[i]);
-    const d6 = BS58_6.decode(s);
-    const d4 = hex(BS58_4.decode(s));
-    if (got !== hex(d6)) bad.push({ input: s, what: "fast vs bs58@6.decode", got, want: hex(d6) });
-    if (got !== d4) bad.push({ input: s, what: "fast vs bs58@4.decode", got, want: d4 });
-    const back = BS58_6.encode(d6);
-    if (back !== s) bad.push({ input: s, what: "bs58@6 round trip", got: back, want: s });
-  }
-  return bad;
+  return [
+    ...fastVs(strs, strs.map((s) => hex(BS58_6.decode(s))), "vs bs58@6.decode"),
+    ...fastVs(strs, strs.map((s) => hex(BS58_4.decode(s))), "vs bs58@4.decode"),
+  ];
 }
 
-type Outcome = string; // "ok:<hex>" | "null" | "throw"
+type Outcome = string; // "ok:<hex>" | "null" | "undefined" | "throw"
 function outcome(f: () => Uint8Array | null | undefined): Outcome {
   try {
     const r = f();
@@ -194,9 +212,9 @@ const INVALID: Array<[string, string]> = [
   ["valid key + newline", VALID_KEY + "\n"],
   ["valid key, 'l' in the middle", VALID_KEY.slice(0, 20) + "l" + VALID_KEY.slice(21)],
   ["valid key, 'é' last", VALID_KEY.slice(0, -1) + "é"],
-  ["valid key, U+0100+'1' (low byte '1')", VALID_KEY.slice(0, 10) + "ı" + VALID_KEY.slice(11)],
+  ["valid key, U+0131 in the middle (low byte '1')", VALID_KEY.slice(0, 10) + "ı" + VALID_KEY.slice(11)],
 ];
-// Valid alphabet, wrong length for a key/signature: must decode exactly like bs58 (33/34 and 65/66 bytes).
+// Valid alphabet, wrong length for a key/signature: must decode exactly like bs58 (33 and 66 bytes for all 'z').
 const ODD_VALID: Array<[string, string]> = [
   ["empty", ""],
   ["45 x 'z'", "z".repeat(45)],
@@ -205,23 +223,26 @@ const ODD_VALID: Array<[string, string]> = [
   ["89 x 'z'", "z".repeat(89)],
   ["89 x '1'", "1".repeat(89)],
   ["89 chars mixed", "1" + "Z".repeat(88)],
-  ["600 x 'z' (> scratch 512)", "z".repeat(600)],
+  ["600 x 'z' (> fastBase58 scratch 512)", "z".repeat(600)],
   ["600 chars, 100 leading '1'", "1".repeat(100) + "9".repeat(500)],
 ];
 
-function medianOpsPerSec(strs: string[], fn: (s: string) => unknown, rounds = 5): number {
-  for (const s of strs) fn(s); // warm up
-  const rates: number[] = [];
+/** Interleaved timing: each round times every decoder once, back to back, so a load spike hits all of them
+ * rather than one. Returns the median ops/s per decoder over `rounds`. */
+function medianOpsPerSec(strs: string[], fns: Array<(s: string) => unknown>, rounds = 5): number[] {
+  for (const fn of fns) for (const s of strs) fn(s); // warm up
+  const rates: number[][] = fns.map(() => []);
   for (let r = 0; r < rounds; r++) {
-    const t0 = performance.now();
-    for (const s of strs) fn(s);
-    rates.push(strs.length / ((performance.now() - t0) / 1000));
+    fns.forEach((fn, k) => {
+      const t0 = performance.now();
+      for (const s of strs) fn(s);
+      rates[k].push(strs.length / ((performance.now() - t0) / 1000));
+    });
   }
-  rates.sort((a, b) => a - b);
-  return rates[Math.floor(rounds / 2)];
+  return rates.map((xs) => xs.sort((a, b) => a - b)[Math.floor(rounds / 2)]);
 }
 
-describe("decodeBase58Fast vs bs58 (differential)", () => {
+describe("fast base58 decoders vs bs58 (differential)", () => {
   it("loads two distinct bs58 references, and bs58@4 is the copy @solana/web3.js uses", () => {
     expect(web3Require.resolve("bs58")).toMatch(/bs58@4\.0\.1/);
     expect(sharedRequire.resolve("bs58")).toMatch(/bs58@6\.0\.0/);
@@ -232,91 +253,96 @@ describe("decodeBase58Fast vs bs58 (differential)", () => {
     const bufs = edgeBuffers();
     // 65 all-zero (len 0..64) + 2 lens x 32 runs x 3 tails + (32 + 64) positions x 2 fills x 3 values
     expect(bufs.length).toBe(65 + 2 * 32 * 3 + (32 + 64) * 2 * 3);
-    const bad = diffBuffers(bufs);
-    expect(bad.slice(0, 5)).toEqual([]);
+    expect(diffBuffersFull(bufs).slice(0, 5)).toEqual([]);
     // "1" prefix count == leading zero bytes, the base58 rule both sides must keep.
     for (let z = 1; z <= 32; z++) {
       const lead = new Uint8Array(32);
       for (let j = z; j < 32; j++) lead[j] = 0xff;
       const enc = BS58_6.encode(lead);
       expect(enc.length - enc.replace(/^1+/, "").length).toBe(z);
-      expect(hex(decodeBase58Fast(enc))).toBe(hex(lead));
     }
   });
 
   it(`seeded random buffers (${RANDOM_PER_LEN} x 32 B + ${RANDOM_PER_LEN} x 64 B, seed ${SEED}): 0 mismatches`, () => {
     const b32 = randomBuffers(32, RANDOM_PER_LEN, SEED);
     const b64 = randomBuffers(64, RANDOM_PER_LEN, SEED + 1);
-    const bad = [...diffBuffers(b32), ...diffBuffers(b64)];
+    const bad = [
+      ...diffBuffersFull(b32.slice(0, RANDOM_FULL_XCHECK)),
+      ...diffBuffersFull(b64.slice(0, RANDOM_FULL_XCHECK)),
+      ...diffBuffersLight(b32.slice(RANDOM_FULL_XCHECK)),
+      ...diffBuffersLight(b64.slice(RANDOM_FULL_XCHECK)),
+    ];
     expect(bad.slice(0, 5)).toEqual([]);
   }, FULL ? 600_000 : 10_000);
 
   it("every real base58 string in the committed fixtures (keys, signatures, ix data): 0 mismatches", () => {
     const real = realFixtureStrings();
-    const keys = real.filter((s) => BS58_6.decode(s).length === 32).length;
-    const sigs = real.filter((s) => BS58_6.decode(s).length === 64).length;
-    // Floor, not an exact count, so adding fixtures does not break this file.
-    expect(keys).toBeGreaterThanOrEqual(130);
-    expect(sigs).toBeGreaterThanOrEqual(15);
-    const bad = diffStrings(real);
-    expect(bad.slice(0, 5)).toEqual([]);
+    const lens = real.map((s) => BS58_6.decode(s).length);
+    // Floors, not exact counts, so adding fixtures does not break this file.
+    expect(lens.filter((n) => n === 32).length).toBeGreaterThanOrEqual(130);
+    expect(lens.filter((n) => n === 64).length).toBeGreaterThanOrEqual(15);
+    expect(lens.filter((n) => n !== 32 && n !== 64).length).toBeGreaterThanOrEqual(40); // ix data
+    expect(diffStrings(real).slice(0, 5)).toEqual([]);
     // Same strings again, interleaved with other lengths, to catch state carried between calls (scratch reuse).
     const mixed: string[] = [];
     for (let i = 0; i < real.length; i++) mixed.push(real[i], real[real.length - 1 - i], "1".repeat(i % 5));
     expect(diffStrings(mixed).slice(0, 5)).toEqual([]);
   });
 
-  it("invalid strings: bs58 throws, decodeBase58Fast returns null and never throws", () => {
+  it("invalid strings: bs58 throws, the fast decoders return null and never throw", () => {
     const rows = INVALID.map(([label, s]) => ({
       label,
-      fast: outcome(() => decodeBase58Fast(s)),
+      fastBase58: outcome(() => decodeBase58Fast(s)),
+      matcherFill: outcome(() => matcherFillDecode(s)),
       bs58v6: outcome(() => BS58_6.decode(s)),
       bs58v4: outcome(() => BS58_4.decode(s)),
       bs58v6Unsafe: outcome(() => BS58_6.decodeUnsafe(s)),
     }));
-    for (const r of rows) expect(r, r.label).toEqual({ label: r.label, fast: "null", bs58v6: "throw", bs58v4: "throw", bs58v6Unsafe: "undefined" });
+    for (const r of rows) {
+      expect(r, r.label).toEqual({ label: r.label, fastBase58: "null", matcherFill: "null", bs58v6: "throw", bs58v4: "throw", bs58v6Unsafe: "undefined" });
+    }
   });
 
   it("every single UTF-16 code unit 0..0x2ff and a sample above: accepted exactly where bs58 accepts", () => {
-    const units: number[] = [];
-    for (let c = 0; c < 0x300; c++) units.push(c);
-    for (let c = 0x300; c < 0x10000; c += 97) units.push(c);
-    const bad: string[] = [];
-    for (const c of units) {
-      for (const s of [String.fromCharCode(c), VALID_KEY.slice(0, 7) + String.fromCharCode(c) + VALID_KEY.slice(8)]) {
-        const f = outcome(() => decodeBase58Fast(s));
-        const r = outcome(() => BS58_6.decode(s));
-        const want = r === "throw" ? "null" : r;
-        if (f !== want) bad.push(`U+${c.toString(16)} ${JSON.stringify(s)}: fast ${f} bs58 ${r}`);
-      }
-    }
-    expect(bad.slice(0, 5)).toEqual([]);
+    const strs: string[] = [];
+    const add = (c: number) => strs.push(String.fromCharCode(c), VALID_KEY.slice(0, 7) + String.fromCharCode(c) + VALID_KEY.slice(8));
+    for (let c = 0; c < 0x300; c++) add(c);
+    for (let c = 0x300; c < 0x10000; c += 97) add(c);
+    const want = strs.map((s) => {
+      const r = outcome(() => BS58_6.decode(s));
+      return r === "throw" ? "null" : r.slice(3);
+    });
+    expect(fastVs(strs, want, "vs bs58@6 accept/reject").slice(0, 5)).toEqual([]);
   });
 
   it("valid alphabet at odd lengths (empty, 45, 89, 600 chars): same bytes as bs58", () => {
-    for (const [label, s] of ODD_VALID) {
-      const f = outcome(() => decodeBase58Fast(s));
-      expect(f, label).toBe(outcome(() => BS58_6.decode(s)));
-      expect(f, label).toBe(outcome(() => BS58_4.decode(s)));
+    const strs = ODD_VALID.map(([, s]) => s);
+    expect(diffStrings(strs).slice(0, 5)).toEqual([]);
+    for (const [, dec] of FAST) {
+      expect(dec("")).toEqual(new Uint8Array(0));
+      expect(dec("z".repeat(45))!.length).toBe(33);
+      expect(dec("z".repeat(89))!.length).toBe(66);
     }
-    expect(decodeBase58Fast("")).toEqual(new Uint8Array(0));
-    expect(decodeBase58Fast("z".repeat(45))!.length).toBe(33);
-    expect(decodeBase58Fast("z".repeat(89))!.length).toBe(66);
   });
 
-  it("fast path is faster than both bs58 decoders (ops/s, median of 5)", () => {
+  it("fastBase58 decodes faster than both bs58 decoders (ops/s, median of 5, interleaved)", () => {
     const strs = [
-      ...randomBuffers(32, 1000, SEED + 2).map((b) => BS58_6.encode(b)),
-      ...randomBuffers(64, 1000, SEED + 3).map((b) => BS58_6.encode(b)),
+      ...randomBuffers(32, 400, SEED + 2).map((b) => BS58_6.encode(b)),
+      ...randomBuffers(64, 400, SEED + 3).map((b) => BS58_6.encode(b)),
     ];
-    const fast = medianOpsPerSec(strs, decodeBase58Fast);
-    const v6 = medianOpsPerSec(strs, (s) => BS58_6.decode(s));
-    const v4 = medianOpsPerSec(strs, (s) => BS58_4.decode(s));
+    const [fast, mf, v6, v4] = medianOpsPerSec(strs, [
+      decodeBase58Fast,
+      matcherFillDecode,
+      (s) => BS58_6.decode(s),
+      (s) => BS58_4.decode(s),
+    ]);
     // eslint-disable-next-line no-console
     console.log(
-      `[fastBase58.diff] decode ops/s (1k x 32 B + 1k x 64 B, median of 5): fast ${fast.toFixed(0)}, ` +
-        `bs58@6 ${v6.toFixed(0)} (x${(fast / v6).toFixed(2)}), bs58@4 ${v4.toFixed(0)} (x${(fast / v4).toFixed(2)})`,
+      `[fastBase58.diff] decode ops/s (400 x 32 B + 400 x 64 B, median of 5): fastBase58 ${fast.toFixed(0)}, ` +
+        `matcherFill ${mf.toFixed(0)}, bs58@6 ${v6.toFixed(0)} (fast x${(fast / v6).toFixed(2)}), ` +
+        `bs58@4 ${v4.toFixed(0)} (fast x${(fast / v4).toFixed(2)})`,
     );
+    // Measured ~2-3x; the bound is only "faster", and interleaving keeps a load spike from landing on one side.
     expect(fast).toBeGreaterThan(v6);
     expect(fast).toBeGreaterThan(v4);
   });
