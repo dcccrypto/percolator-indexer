@@ -2,6 +2,14 @@ import { describe, it, expect, vi } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
 import { discoverV17Markets, V17_REGISTRATION_SLICE_LEN } from '../../src/v17/discovery.js';
 
+// Cold-import cut: src/v17/discovery.ts:34 and src/layout/resolve.ts:37 import the @percolatorct/shared barrel only for
+// createLogger/captureException, but the barrel pulls @sentry/node + OTel (the whole cold import under a throttled host).
+// Stub those two; nothing here asserts on log output.
+vi.mock("@percolatorct/shared", () => {
+  const log = { debug() {}, info() {}, warn() {}, error() {} };
+  return { createLogger: () => log, captureException() {} };
+});
+
 describe('discoverV17Markets light option (#223)', () => {
   const pk = new PublicKey('11111111111111111111111111111111');
   const conn = () => ({ getProgramAccounts: vi.fn().mockResolvedValue([]) });
