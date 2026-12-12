@@ -4,10 +4,17 @@
  * web3.js 1.98.4 cannot parse a v1 response even with 1. v1 has no lookup tables (meta.loadedAddresses is
  * empty/absent) and carries its budget in message.transactionConfig (priority fee = TOTAL lamports).
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { MessageV1, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
+// decoder.ts imports @percolatorct/shared only for decodeBase58, which is reached only for jsonParsed (base58 string) instruction
+// data. Every case here feeds compiled v1 instructions, so stub the heavy package and make any call fail loudly.
+vi.mock("@percolatorct/shared", () => ({
+  decodeBase58: () => {
+    throw new Error("decodeBase58 must not be reached by the v1 compiled-instruction path");
+  },
+}));
 import { normalizeRpcTransaction } from "../src/lpVault/decoder";
 
 function walk(dir: string, out: string[] = []): string[] {
