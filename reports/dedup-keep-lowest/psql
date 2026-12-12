@@ -1,0 +1,3 @@
+#!/bin/bash
+export LC_ALL=C
+exec /opt/homebrew/opt/postgresql@16/bin/psql -h /tmp/dkl/pg -p 55621 -U postgres -X "$@"
