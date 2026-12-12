@@ -102,13 +102,14 @@ const psql = (q: string): Promise<{ out: string; err: string; ok: boolean }> => 
     let out = "", err = "";
     const done = () => {
       if (!out.endsWith(MARK + "\n") || !err.endsWith(MARK + "\n")) return;
-      s.stdout.off("data", onOut); s.stderr.off("data", onErr); s.off("error", reject);
+      s.stdout.off("data", onOut); s.stderr.off("data", onErr); s.off("error", reject); s.off("exit", onExit);
       out = out.slice(0, -(MARK.length + 1)); err = err.slice(0, -(MARK.length + 1));
       resolve({ out, err, ok: !/(^|\n)ERROR:/.test(err) });
     };
     const onOut = (d: Buffer) => { out += d.toString("utf8"); done(); };
     const onErr = (d: Buffer) => { err += d.toString("utf8"); done(); };
-    s.stdout.on("data", onOut); s.stderr.on("data", onErr); s.once("error", reject);
+    const onExit = () => reject(new Error("psql session exited"));
+    s.stdout.on("data", onOut); s.stderr.on("data", onErr); s.once("error", reject); s.once("exit", onExit);
     s.stdin.write(q + ";\n\\echo " + MARK + "\n\\warn " + MARK + "\n");
   }));
   chain = job.catch(() => undefined);
@@ -188,6 +189,7 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     const m = psqlOnce(fs.readFileSync(MIG, "utf8").replace(/;\s*$/, ""));
     migErr = m.ok ? "" : m.err;
     session = spawn(path.join(BIN, "psql"), PSQL_ARGS(), { env: { ...process.env, LC_ALL: "C", LANG: "C" } });
+    session.on("error", () => {}); session.stdin.on("error", () => {});
     session.stdin.write("\\set VERBOSITY verbose\n");
   }, 60_000);
   // Throwaway cluster: -m immediate skips the shutdown checkpoint (which blew the default 10 s hook timeout under
