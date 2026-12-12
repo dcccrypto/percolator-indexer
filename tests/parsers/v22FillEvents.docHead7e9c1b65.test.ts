@@ -10,14 +10,14 @@
  * `EVENT_EMITTING_TAGS` has no 130 (src/parsers/v22FillEvents.ts:52 and :114). The indexer does not lose it silently (it
  * writes an `events_unknown` marker), but it records no reduce row. The cases that state the spec for it are `it.fails`
  * (they fail on this source and are expected to). When the decoder learns reason 9 / tag 130 they pass, vitest reports
- * them as failures, and the fix must drop them from `KNOWN_GAPS`.
+ * them as failures, and the fix must drop them from `KNOWN_GAPS` (the "what the indexer does today" block then stops running).
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 import { LAYOUT_V22 } from "@percolatorct/sdk";
 import {
-  decodeFillEventToken, decodeV22LogEvents, EVENT_EMITTING_TAGS, FILL_EVENT_KIND, FILL_FLAG, LEV_GUARD_OP_LP_STOP, MOVE_LEN, MOVE_SUBS,
+  decodeFillEventToken, decodeV22LogEvents, EVENT_EMITTING_TAGS, FILL_EVENT_KIND, FILL_EVENT_VERSION, FILL_FLAG, LEV_GUARD_OP_LP_STOP, MOVE_LEN, MOVE_SUBS,
   REDUCE_REASONS, resetLogEventStats, type EventGate,
 } from "../../src/parsers/v22FillEvents.js";
 import type { RawInstruction } from "../../src/parsers/v22Events.js";
@@ -94,7 +94,8 @@ describe("worked examples at 7e9c1b65", () => {
 });
 
 describe("code tables at 7e9c1b65 vs the indexer", () => {
-  it("kinds and FILL flags match", () => {
+  it("kinds, version and FILL flags match", () => {
+    expect(FILL_EVENT_VERSION).toBe(HEAD.head_codes.version);
     expect(Object.fromEntries(Object.entries(FILL_EVENT_KIND).map(([n, v]) => [String(v), n]))).toEqual(HEAD.head_codes.kinds);
     expect(Object.fromEntries(Object.entries(FILL_FLAG).map(([n, v]) => [String(v), n]))).toEqual(HEAD.head_codes.fill_flags);
   });
@@ -164,7 +165,7 @@ describe("head events (program encoder) through the real decoder", () => {
           detail: { ix_tag: e.ix_tag, reason: e.reason, reason_name: spec.name.toLowerCase(), units: spec.units, signed_reduced_q: e.signed_reduced_q, price_e6: e.price_e6, gen_current: true },
         });
       } else {
-        expect(row).toMatchObject({ kind: "move_event", slab_address: M, asset_index: null, amount: null, detail: { ix_tag: e.ix_tag, sub: 5, sub_name: "market_resolved", resolved_slot: e.a } });
+        expect(row).toMatchObject({ kind: "move_event", slab_address: M, asset_index: null, amount: null, detail: { ix_tag: e.ix_tag, sub: e.sub, sub_name: HEAD.head_codes.move_subs[String(e.sub)].name.toLowerCase(), resolved_slot: e.a } });
       }
     });
   }
@@ -178,7 +179,7 @@ describe("head events (program encoder) through the real decoder", () => {
   });
 });
 
-describe("what the indexer does today with the tag 130 / reason 9 gap (loud, not silent)", () => {
+describe.runIf(KNOWN_GAPS.tags.has(130))("what the indexer does today with the tag 130 / reason 9 gap (loud, not silent)", () => {
   const ev = HEAD.head_events.reduce_close_recovery_leg;
 
   it("decode skips reason 9 as unknown_reason", () => {
