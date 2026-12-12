@@ -8,8 +8,8 @@ import { describe, it, expect, vi } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { MessageV1, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
-// decoder.ts imports @percolatorct/shared only for decodeBase58, which is reached only for jsonParsed (base58 string) instruction
-// data. Every case here feeds compiled v1 instructions, so stub the heavy package and make any call fail loudly.
+// decoder.ts imports @percolatorct/shared only for decodeBase58, which is reached only for meta.innerInstructions entries, which
+// no case here supplies. Every case feeds compiled v1 instructions, so stub the heavy package and make any call fail loudly.
 vi.mock("@percolatorct/shared", () => ({
   decodeBase58: () => {
     throw new Error("decodeBase58 must not be reached by the v1 compiled-instruction path");
