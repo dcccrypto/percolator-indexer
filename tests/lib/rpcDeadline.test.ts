@@ -153,6 +153,7 @@ describe("real web3 Connection against a trickling RPC (headers, then 1 byte / 1
     const srv = await trickleServer();
     try {
       const plain = new Connection(srv.url, "confirmed");
+      const plainStart = Date.now();
       let plainSettled = false;
       const plainCall = plain.getSlot().then(() => (plainSettled = true), () => (plainSettled = true));
       void plainCall;
@@ -165,7 +166,8 @@ describe("real web3 Connection against a trickling RPC (headers, then 1 byte / 1
       expect(["TimeoutError", "RpcDeadlineError", "AbortError"]).toContain((err as Error)?.name);
       expect(took).toBeLessThan(5_000);
 
-      await new Promise((r) => setTimeout(r, 700));
+      // The unguarded call has been in flight since plainStart; wait out the rest of its 0.7 s (not 0.7 s on top of the 300 ms deadline).
+      await new Promise((r) => setTimeout(r, Math.max(0, 700 - (Date.now() - plainStart))));
       // The abort closes the guarded socket asynchronously; under host load allow it up to 5 s instead of a long fixed sleep.
       for (let i = 0; i < 100 && srv.heldResponses() !== 1; i++) await new Promise((r) => setTimeout(r, 50));
       // The guarded request was aborted (its response closed); only the unguarded one is still being trickled.
