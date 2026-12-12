@@ -17,6 +17,14 @@ import { join } from "node:path";
  */
 const PROGRAM_ID = "FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"; // the example id from shared's own error text
 
+const state = vi.hoisted(() => ({ fake: null as unknown }));
+vi.mock("@percolatorct/shared", () => ({
+  getSupabase: () => state.fake,
+  captureException: () => undefined,
+  createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
+  getNetwork: () => (process.env.NETWORK === "mainnet" ? "mainnet" : "devnet"),
+}));
+
 type Seen = { table: string; how: string; network: unknown };
 
 function recordingSupabase(seen: Seen[]) {
@@ -39,28 +47,18 @@ function recordingSupabase(seen: Seen[]) {
 }
 
 describe("NET-SPLIT: every row family is tagged with the cluster the indexer runs on", () => {
-  // Warm the heavy, env-independent modules once. Each row still resets the module registry and re-imports
-  // src/network.js and the src/db modules (they read NETWORK at import), but shared (and web3 behind it) is
-  // evaluated once and handed back to the mock factory, so a row no longer pays the cold import under load.
+  // @percolatorct/shared (and web3.js behind it) is never loaded: the src modules under test only use
+  // getSupabase, createLogger and captureException from it, so the static vi.mock above supplies exactly those.
+  // getNetwork keeps shared's real formula, so a src site that still calls it shows up as a "devnet" tag.
+  // validateNetworkConfig comes from shared's dist file, which has no imports.
+  // Each row still resets the registry and re-imports src (it reads NETWORK at import), but that graph is tiny.
   let validateNetworkConfig: (env: Record<string, string>) => { network: string };
-  let sharedReal: Record<string, unknown>;
   beforeAll(async () => {
-    vi.stubEnv("NETWORK", "devnet");
-    vi.stubEnv("PROGRAM_ID", PROGRAM_ID);
     ({ validateNetworkConfig } = await import("@percolatorct/shared/dist/networkValidation.js" as string));
-    sharedReal = await import("@percolatorct/shared");
-    await import("../src/network.js");
-    await import("../src/db/insertTradeRow.js");
-    await import("../src/db/storedLegs.js");
-    await import("../src/db/insertV22Events.js");
-    await import("../src/db/marketRows.js");
-    await import("../src/db/tradeCursor.js");
-    await import("../src/lib/skippedSignatures.js");
-    vi.unstubAllEnvs();
   }, 300_000);
 
   afterEach(() => {
-    vi.doUnmock("@percolatorct/shared");
+    state.fake = null;
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -75,12 +73,7 @@ describe("NET-SPLIT: every row family is tagged with the cluster the indexer run
 
       const seen: Seen[] = [];
       const fake = recordingSupabase(seen);
-      vi.doMock("@percolatorct/shared", () => ({
-        ...sharedReal,
-        getSupabase: () => fake,
-        captureException: () => undefined,
-        createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
-      }));
+      state.fake = fake;
 
       const { CURRENT_NETWORK } = await import("../src/network.js");
       expect(CURRENT_NETWORK).toBe(cfg.network); // LP-vault rows and webhook IS_MAINNET use this
