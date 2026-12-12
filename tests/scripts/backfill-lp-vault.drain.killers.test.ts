@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   loadPosition: vi.fn(),
   indexerOpts: vi.fn(),
 }));
+/** set per run by runScript; called after every sync, exit and log (not a mock, so kept out of `h`) */
+const hook = vi.hoisted(() => ({ onActivity: () => {} }));
 
 vi.mock("dotenv/config", () => ({}));
 vi.mock("@solana/web3.js", async (orig) => ({ ...(await orig<typeof import("@solana/web3.js")>()), Connection: class {} }));
@@ -59,7 +61,13 @@ vi.mock("../../src/services/LpVaultIndexer.js", () => ({
     refreshRegistries() {
       return this.opts.chain.listRegistries(this.opts.programIds);
     }
-    syncRegistry = h.syncRegistry;
+    async syncRegistry(r: unknown) {
+      try {
+        return await h.syncRegistry(r);
+      } finally {
+        hook.onActivity();
+      }
+    }
   },
 }));
 
@@ -72,27 +80,45 @@ const synced = (n: number) => (s: Spies) => exited(s) || h.syncRegistry.mock.cal
 
 /**
  * Run main() until `done` sees its end signal (an exit call, the dry-run summary log, or for a
- * successful --write the last sync). The 30 s wait (60 s test timeout) covers a cold import on a loaded host.
+ * successful --write the last sync). Event-driven: the exit/log spies and the indexer's
+ * syncRegistry wrapper re-check `done`, so there is no polling interval and no fixed sleep. The
+ * test's own 60 s timeout bounds a main() that never settles.
  */
 async function runScript(argv: string[], done: (s: Spies) => boolean) {
   const origArgv = process.argv;
   process.argv = ["node", "backfill-lp-vault.ts", ...argv];
-  const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+  let settle!: () => void;
+  const settled = new Promise<void>((r) => (settle = r));
+  const check = () => {
+    if (done({ exit, log })) settle();
+  };
+  const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+    check();
+    return undefined;
+  }) as never);
   const err = vi.spyOn(console, "error").mockImplementation(() => {});
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const log = vi.spyOn(console, "log").mockImplementation(() => {
+    check();
+  });
+  hook.onActivity = check;
   try {
     vi.resetModules();
     await import("../../src/scripts/backfill-lp-vault.js");
-    await vi.waitFor(
-      () => {
-        if (!done({ exit, log })) throw new Error("main() not settled");
-      },
-      { timeout: 30_000, interval: 10 },
-    );
-    // let main() finish its synchronous tail (position logs, exit check) after the end signal
-    await new Promise((r) => setTimeout(r, 20));
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        settled,
+        new Promise<never>((_, rej) => (bound = setTimeout(() => rej(new Error("main() not settled")), 30_000))),
+      ]);
+    } finally {
+      clearTimeout(bound);
+    }
+    // main()'s tail after the end signal is only microtasks (position logs, exit check): one
+    // macrotask turn lets it finish
+    await new Promise<void>((r) => setImmediate(r));
     return { exit, err, log };
   } finally {
+    hook.onActivity = () => {};
     process.argv = origArgv;
   }
 }
