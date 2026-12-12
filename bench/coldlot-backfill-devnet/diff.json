@@ -1,0 +1,554 @@
+{
+ "tot": {
+  "windows": 9,
+  "windowTxs": 570,
+  "cold": 566,
+  "warm": 566,
+  "onlyCold": 0,
+  "onlyWarm": 0,
+  "differ": 0,
+  "lot0Rows": 0,
+  "nonZeroPriceLotExp": 0,
+  "coldSkipped": 0,
+  "warmSkipped": 0,
+  "coldHoldLines": 0,
+  "coldMarketReads": 13,
+  "warmMarketReads": 4,
+  "coldCalls": 1148,
+  "warmCalls": 1139
+ },
+ "rows": [
+  {
+   "name": "A8Xsw0",
+   "market": "A8XsQeov",
+   "lot": 4,
+   "windowTxs": 100,
+   "windowFirst": "4B5dNw73MfzAwwsbP776o1CcLLaYDNNHs1RoTENsSzcHpWavPP6qQaNEorNuCEFVMgpSsb7qYhSss1kqgpA5Voqr",
+   "windowLast": "4r9hqfdBHKNTC87YhsQkfndU55zGjq1GTc7F97kpZ5WAvTxdH4JRLF7egwMnAsse1opc3bZYXK2n2Xe8DY9nAYS6",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 99,
+   "warm": 99,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 99,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 100,
+    "http:getAccountInfo": 100
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 99,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 99,
+    "http:getAccountInfo": 99
+   },
+   "coldWallMs": 8378,
+   "warmWallMs": 10472
+  },
+  {
+   "name": "A8Xsw1",
+   "market": "A8XsQeov",
+   "lot": 4,
+   "windowTxs": 100,
+   "windowFirst": "5dbGqRPR8vMVhbm3j2cRm6W4iAj8Y7icokFo8LKwbhpPkFwz9KypPXw1HeEFwaDsTxs76K9wMKYBSrcHPug4rKAy",
+   "windowLast": "3JRKUAeA6tgZ2Dmk6zdyrFG9jjfocx2gpLW7VKqdUfFSfNk5DvCB6Ey11NgoiViapE9vXNcnmWoWzivxkBqfccZ3",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 100,
+   "warm": 100,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 100,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 101,
+    "http:getAccountInfo": 101
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 100,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 100,
+    "http:getAccountInfo": 100
+   },
+   "coldWallMs": 8351,
+   "warmWallMs": 11102
+  },
+  {
+   "name": "A8Xsw2",
+   "market": "A8XsQeov",
+   "lot": 4,
+   "windowTxs": 55,
+   "windowFirst": "2TEkNCQ626HBaovxw3cpayVW5kxVfRS2SU7AC2Rkzfkfefdoz9UTEhnce5eJVUxYN7sKPfTGqSaor4EMZJ3mE1D6",
+   "windowLast": "2vycE1FpYm2fVXbaCqrxEeeY21Kwgqgw9xE9xYZzxcuAG77Ch8SbHgNhr1Uh5grkMGyHvF7eoYuYdJTeTweUYWyS",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 55,
+   "warm": 55,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 3,
+   "warmMarketReads": 2,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 55,
+    "http:getTransaction:batch": 6,
+    "getAccountInfo": 55,
+    "http:getAccountInfo": 55
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 55,
+    "http:getTransaction:batch": 6,
+    "getAccountInfo": 54,
+    "http:getAccountInfo": 54
+   },
+   "coldWallMs": 6565,
+   "warmWallMs": 5234
+  },
+  {
+   "name": "GtUew0",
+   "market": "GtUe5hYy",
+   "lot": 2,
+   "windowTxs": 100,
+   "windowFirst": "56qfRirHVxuhxHP28e2919xvQLA4f9wPgLmT7DJWdvt81rkJrb2qxnfcrsvtD6PoWrUXFMfD7fkwcNR17wiEcrN1",
+   "windowLast": "5KijyRZ5cLtyLDe5Tvq7b5kL4tgsQomsNXZwjvdofFLy2vxks4RyoMzVNvwQ5uqAkiDjmJMB28i2jJcezaTHfAn",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 99,
+   "warm": 99,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 99,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 100,
+    "http:getAccountInfo": 100
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 99,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 99,
+    "http:getAccountInfo": 99
+   },
+   "coldWallMs": 7907,
+   "warmWallMs": 7374
+  },
+  {
+   "name": "GtUew1",
+   "market": "GtUe5hYy",
+   "lot": 2,
+   "windowTxs": 100,
+   "windowFirst": "5uK9GjPT4wpswPBPft4aJeLRVVhTdSm54Ti6WB4Bty9KTFsd4oN3ZjhyXZ2HxzKitsQdSgwndLvQczLSSBsiTFrN",
+   "windowLast": "2htfJtYK2JyPT7LFMv3uhY23mj3qiH9JgBH6Ux78dB8NXvXBQgGf3xqMvHZaUj2TyiNamgwZCDLDPAtpUsKh5wv8",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 100,
+   "warm": 100,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 3,
+   "warmMarketReads": 2,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 100,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 101,
+    "http:getAccountInfo": 101
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 100,
+    "http:getTransaction:batch": 10,
+    "getAccountInfo": 100,
+    "http:getAccountInfo": 100
+   },
+   "coldWallMs": 6780,
+   "warmWallMs": 7483
+  },
+  {
+   "name": "GtUew2",
+   "market": "GtUe5hYy",
+   "lot": 2,
+   "windowTxs": 18,
+   "windowFirst": "3o2pac9iDXWXn6K3rx7pHLHT2mcbG99AoNvSXGcPrKvgcdTTNuGB6byHTEJ2WPA8zBabSnreG4iLThQix8CRPJRg",
+   "windowLast": "4NCGVXiWmzZ9FqLj1sNMTe7ssQ38FhKrnCSYFNVdWehbYuTeBV5G6K8JiLtLJZsmxaQLhfpwPCYJQrKNjP3PG1xS",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 18,
+   "warm": 18,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 18,
+    "http:getTransaction:batch": 2,
+    "getAccountInfo": 18,
+    "http:getAccountInfo": 18
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 18,
+    "http:getTransaction:batch": 2,
+    "getAccountInfo": 17,
+    "http:getAccountInfo": 17
+   },
+   "coldWallMs": 2404,
+   "warmWallMs": 1901
+  },
+  {
+   "name": "6fonw0",
+   "market": "6fonYScx",
+   "lot": 4,
+   "windowTxs": 82,
+   "windowFirst": "26iD8ZpTfcTB8uLtunxr3t5xs3nZe1EbLRgcsPGLvLWcokMCAp4RESmFTnrrQrakZtGkiQ1933gt1FGTq95t9QSo",
+   "windowLast": "5pmcUSNoBfg6K4don9az3Cu85XtrSFpfhcW28btAXGYxEVSUNcNW8jCnGcrydk6cKaDQCVTUZXQVZFhtRQKoHFCw",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 81,
+   "warm": 81,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 82,
+    "http:getTransaction:batch": 9,
+    "getAccountInfo": 82,
+    "http:getAccountInfo": 82
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 82,
+    "http:getTransaction:batch": 9,
+    "getAccountInfo": 81,
+    "http:getAccountInfo": 81
+   },
+   "coldWallMs": 5413,
+   "warmWallMs": 6899
+  },
+  {
+   "name": "6Yppw0",
+   "market": "6YppKdUi",
+   "lot": 4,
+   "windowTxs": 10,
+   "windowFirst": "4NobxGEpFiqmD66RFLN37iDRJTzYPKpm3VJRzUZNk2uSNCUtDbAjgtYjZCjNCYsMRfv1FJreJUDmrFPifhtCauqg",
+   "windowLast": "36uqXXiT6JtaQVmPQEjUVqSyk2W7hvsMdmJVPiRpZLmc4RgN7ZC9zfQQUvDGSytd77BxrWSnZTuUT6RebB2G1qn3",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    4,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 10,
+   "warm": 10,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 10,
+    "http:getTransaction:batch": 1,
+    "getAccountInfo": 10,
+    "http:getAccountInfo": 10
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 10,
+    "http:getTransaction:batch": 1,
+    "getAccountInfo": 9,
+    "http:getAccountInfo": 9
+   },
+   "coldWallMs": 1893,
+   "warmWallMs": 1926
+  },
+  {
+   "name": "7f52w0",
+   "market": "7f52gFQc",
+   "lot": 2,
+   "windowTxs": 5,
+   "windowFirst": "624u1uy2jBtaXEpFb36fjqWaMPxacQA5vjHhaRhyN7aWdRmoTD7FogKL5U4JwGucCSwBRWBB4fgoDcaPJQor1ch1",
+   "windowLast": "2jNvvugjjWSEv7RAcbob4HLik4CUN61krteiD1MVXS4FgkEBhAXZLjRFr1w3yMrUdD8Jnjqu9QrnKvnin1LJ8AAr",
+   "coldAtStart": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "warmAtBackfillStart": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "coldLotAfter": [
+    2,
+    null,
+    null,
+    null
+   ],
+   "hasBackfilled": [
+    true,
+    true
+   ],
+   "cold": 4,
+   "warm": 4,
+   "onlyCold": 0,
+   "onlyWarm": 0,
+   "differ": 0,
+   "nonZeroPriceLotExp": 0,
+   "coldSkipped": 0,
+   "warmSkipped": 0,
+   "coldHoldLines": 0,
+   "coldMarketReads": 1,
+   "warmMarketReads": 0,
+   "coldCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 5,
+    "http:getTransaction:batch": 1,
+    "getAccountInfo": 4,
+    "http:getAccountInfo": 4
+   },
+   "warmCalls": {
+    "getSignaturesForAddress": 1,
+    "http:getSignaturesForAddress": 1,
+    "getTransaction": 5,
+    "http:getTransaction:batch": 1,
+    "getAccountInfo": 3,
+    "http:getAccountInfo": 3
+   },
+   "coldWallMs": 1512,
+   "warmWallMs": 1581
+  }
+ ],
+ "diffs": []
+}
