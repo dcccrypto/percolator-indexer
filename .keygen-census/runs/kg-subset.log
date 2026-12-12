@@ -1,0 +1,362 @@
+[with-lock] got /tmp/cargo-slot.d after 0s
+
+ RUN  v4.1.12 /Users/khubair/agent-work/wt/J-20261212-IDX-REPORT-KEYGENCALLCENSUS
+
+ ✓ tests/parsers/v22FillEvents.test.ts (44 tests) 874ms
+ ✓ tests/services/StatsCollector.behaviour.test.ts (75 tests) 2572ms
+ ✓ tests/routes/webhook.test.ts (51 tests) 2224ms
+     ✓ extracts price from config.mark_ewma_e6 when engineMarkPriceOff < 0 (v12.17)  908ms
+ ✓ tests/routes/webhook.unverified-payload.test.ts (6 tests) 1561ms
+     ✓ RPC cost: a 250-fill delivery reads its transactions in 3 getParsedTransactions calls, its redelivery in 0  803ms
+stdout | tests/db/autoMarketFields.test.ts > findSlabCreator > X-1: ONE unreadable tx is skipped and recorded like the other sites (full signature + slab); an all-unreadable lookup is refused
+[2026-12-12T20:59:01.943Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"sig1000","slab":"9EPm8nB8Fs7WcEZgE1WGFPTGc6rAzD6GhFJyMm4dEFHn","source":"creator-lookup","error":"Transaction version (2) is not supported by the requesting client"}
+[2026-12-12T20:59:01.947Z] WARN  [indexer:skipped-signatures] skipped_signatures table write failed; appended to file instead {"file":"/tmp/creator-skip-4863.jsonl","error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/db/autoMarketFields.test.ts > v17InitialMarginBps (max_leverage source), VERSION-keyed > NULL for a short account, an unset (zero) margin, an UNKNOWN VERSION (never read with another layout), or a non-wrapper buffer
+[2026-12-12T20:59:01.960Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"(market)","parser":"v17InitialMarginBps","code":"UNKNOWN_VERSION","version":20,"error":"v17InitialMarginBps: invalid v17 version (20 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with another layout's offsets."}
+[2026-12-12T20:59:01.960Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"(market)","parser":"v17InitialMarginBps","code":"BAD_MAGIC","version":0,"error":"v17InitialMarginBps: invalid v17 magic"}
+
+stdout | tests/db/autoMarketFields.test.ts > findSlabCreation skip bookkeeping edge cases > a thrown non-Error poison value is skipped (stringified), and a non-creation tx is passed over to the next candidate
+[2026-12-12T20:59:02.077Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"sig1000","slab":"9EPm8nB8Fs7WcEZgE1WGFPTGc6rAzD6GhFJyMm4dEFHn","source":"creator-lookup","error":"[object Object]"}
+[2026-12-12T20:59:02.078Z] WARN  [indexer:skipped-signatures] skipped_signatures table write failed; appended to file instead {"file":"/tmp/creator-skip-str-4863.jsonl","error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+ ✓ tests/db/autoMarketFields.test.ts (46 tests) 253ms
+ ✓ tests/lpVault/decoder.test.ts (42 tests) 1900ms
+     ✓ an empty-data wrapper instruction is ignored  427ms
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > one unreadable tx in a large enough window: recorded durably (FULL signature + registry), counter bumped, positions reconciled
+[2026-12-12T20:59:03.225Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"extra3","slab":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","source":"lp-vault","error":"failed to get transaction: Transaction version (2) is not supported by the requesting client"}
+[2026-12-12T20:59:03.302Z] WARN  [indexer:skipped-signatures] skipped_signatures table write failed; appended to file instead {"file":"/var/folders/jx/x5bpc0ys1l1705wq3lgl_l_h0000gn/T/skipped-4282.jsonl","error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > one unreadable tx in a large enough window: recorded durably (FULL signature + registry), counter bumped, positions reconciled
+[2026-12-12T20:59:03.302Z] ERROR [indexer:lp-vault] LP-vault cursor advanced past skipped transaction(s): reconciling every open position against on-chain shares {"registry":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","signatures":["extra3"]}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > 2 poison + good siblings: both skipped and recorded, the cursor advances (successful-sibling rule)
+[2026-12-12T20:59:03.354Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"extra1","slab":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","source":"lp-vault","error":"failed to get transaction: Transaction version (2) is not supported by the requesting client"}
+[2026-12-12T20:59:03.354Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"extra2","slab":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","source":"lp-vault","error":"failed to get transaction: Transaction version (2) is not supported by the requesting client"}
+[2026-12-12T20:59:03.379Z] WARN  [indexer:skipped-signatures] skipped_signatures table write failed; appended to file instead {"file":"/var/folders/jx/x5bpc0ys1l1705wq3lgl_l_h0000gn/T/skipped-4282.jsonl","error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > 2 poison + good siblings: both skipped and recorded, the cursor advances (successful-sibling rule)
+[2026-12-12T20:59:03.379Z] ERROR [indexer:lp-vault] LP-vault cursor advanced past skipped transaction(s): reconciling every open position against on-chain shares {"registry":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","signatures":["extra1","extra2"]}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > C: the cursor moves only AFTER the skipped signatures are recorded and the reconcile ran (a failing reconcile leaves it unset)
+[2026-12-12T20:59:03.547Z] ERROR [indexer:skipped-signatures] SKIPPED unreadable transaction: trades in it are NOT indexed until re-indexed {"metric":"indexer_skipped_signatures_total","signature":"extra3","slab":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","source":"lp-vault","error":"failed to get transaction: Transaction version (2) is not supported by the requesting client"}
+[2026-12-12T20:59:03.586Z] WARN  [indexer:skipped-signatures] skipped_signatures table write failed; appended to file instead {"file":"/var/folders/jx/x5bpc0ys1l1705wq3lgl_l_h0000gn/T/skipped-4282.jsonl","error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > C: the cursor moves only AFTER the skipped signatures are recorded and the reconcile ran (a failing reconcile leaves it unset)
+[2026-12-12T20:59:03.586Z] ERROR [indexer:lp-vault] LP-vault cursor advanced past skipped transaction(s): reconciling every open position against on-chain shares {"registry":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","signatures":["extra3"]}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > X-1 LP vault: unreadable transactions > C: the cursor moves only AFTER the skipped signatures are recorded and the reconcile ran (a failing reconcile leaves it unset)
+[2026-12-12T20:59:03.586Z] ERROR [indexer:lp-vault] LP-vault cursor advanced past skipped transaction(s): reconciling every open position against on-chain shares {"registry":"FXUCNnxbkZBed2cax5waBWCaGiHg7BRzxEjrcZie7iDC","signatures":["extra3"]}
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > GH#231 a long or spammed signature history drains instead of wedging the vault
+GH#231 fixture: built 20005 signatures (20001 junk) once in 102 ms
+
+stdout | tests/lp-vault-cost-basis-207.test.ts > GH#231 a long or spammed signature history drains instead of wedging the vault > drains 20_001 junk signatures over several passes and still reaches the exact basis
+GH#231 drain: 11 passes, 20005 transactions read, final backlog 5 (junk 20001)
+
+ ✓ tests/lp-vault-cost-basis-207.test.ts (46 tests) 2717ms
+     ✓ an unknown program id is ignored  351ms
+     ✓ drains 20_001 junk signatures over several passes and still reaches the exact basis  1033ms
+stdout | tests/v22-log-events-wiring.test.ts > poll path (TradeIndexer.processTransaction) > truncated logs on a v2.2 market: an events_unknown marker, never an absent fill
+[2026-12-12T20:59:07.182Z] WARN  [indexer:v22-log-events] v2.2 events UNKNOWN for a transaction (not 'no fill'): its positions need reconciling from account state {"metric":"indexer_v22_events_unknown_total","signature":"SIGPOLL","reason":"truncated","totals":{"truncated":1}}
+
+stdout | tests/v22-log-events-wiring.test.ts > poll path (TradeIndexer.processTransaction) > a recording failure never reaches the trade path (a plain insert rejection: no throw, no cursor hold)
+[2026-12-12T20:59:07.198Z] WARN  [indexer:v22-log-events] v22 log-event recording failed (trades unaffected) {"signature":"99eUso3aSbE9tqGS","error":"boom"}
+
+stdout | tests/v22-log-events-wiring.test.ts > poll path (TradeIndexer.processTransaction) > a v22_events write failure holds the cursor for this signature but keeps the pass complete
+[2026-12-12T20:59:07.212Z] WARN  [indexer:trade-indexer] v22 log event write failed; holding the cursor so the signature is retried {"signature":"99eUso3aSbE9"}
+
+stdout | tests/v22-log-events-wiring.test.ts > poll path (TradeIndexer.processTransaction) > a throw while preparing the recording (instruction adapter) is swallowed; the trade path still runs
+[2026-12-12T20:59:07.226Z] WARN  [indexer:trade-indexer] v22 log events skipped for a transaction (trades unaffected) {"signature":"99eUso3aSbE9","err":"Error: adapter bug"}
+
+stdout | tests/v22-log-events-wiring.test.ts > Atlas event stream (EventStreamService) > writes the FILL for a known slab (a separate insert call from the instruction events)
+[2026-12-12T20:59:07.236Z] INFO  [indexer:event-stream] event-stream started {"programId":"Cdz7D7PPHRbqc1EkP9z1mban1KzNVTNxEXBxWYuNutk9","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/v22-log-events-wiring.test.ts > Atlas event stream (EventStreamService) > not for a slab outside the stream's set
+[2026-12-12T20:59:07.265Z] INFO  [indexer:event-stream] event-stream started {"programId":"Cdz7D7PPHRbqc1EkP9z1mban1KzNVTNxEXBxWYuNutk9","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/v22-log-events-wiring.test.ts > Atlas event stream (EventStreamService) > a forged event from another program's frame is never written
+[2026-12-12T20:59:07.299Z] INFO  [indexer:event-stream] event-stream started {"programId":"Cdz7D7PPHRbqc1EkP9z1mban1KzNVTNxEXBxWYuNutk9","autoIndex":true,"knownSlabs":1}
+
+ ✓ tests/v22-log-events-wiring.test.ts (17 tests) 294ms
+ ✓ tests/parsers/lotScale.test.ts (27 tests) 134ms
+ ✓ tests/services/TradeIndexer.txCacheFailedRead.killers.test.ts (6 tests) 158ms
+ ✓ tests/services/TradeIndexer.lifecycle.test.ts (17 tests) 106ms
+ ✓ tests/services/TradeIndexer.lifecycle.killers.test.ts (13 tests) 280ms
+stdout | tests/services/TradeIndexer.batchHoldLotExp.killers.test.ts > TradeIndexer batch lot_exp hold killers > batch legs on asset 1 are priced with asset 1's lot_exp (6), not asset 0's (0)
+[2026-12-12T20:59:25.116Z] WARN  [indexer:v22-log-events] v2.2 events UNKNOWN for a transaction (not 'no fill'): its positions need reconciling from account state {"metric":"indexer_v22_events_unknown_total","signature":"D8wHdvXXPR5TXS59","reason":"no_logs","totals":{"no_logs":1}}
+
+ ✓ tests/layout/marketVersions.test.ts (15 tests) 2017ms
+     ✓ the cap is 20,000; the 20,001st NEW slab evicts exactly the oldest; a re-note (same or new VERSION) is refreshed in place, kept as most recent, and survives the next eviction (two evictions in all)  514ms
+     ✓ below the cap, a VERSION change still moves the slab to most recent  381ms
+     ✓ past the cap, a market noted first in a pass is evicted by the rest of the pass and comes back on the next note  769ms
+ ✓ tests/services/TradeIndexer.batchHoldLotExp.killers.test.ts (5 tests) 2109ms
+     ✓ batch legs on asset 1 are priced with asset 1's lot_exp (6), not asset 0's (0)  652ms
+     ✓ an exhausted batch hold writes no leg and records the signature for re-index  1271ms
+ ✓ tests/services/TradeIndexer.txCache.test.ts (8 tests) 2670ms
+     ✓ a signature shared by two slabs is fetched once; both cursors commit  949ms
+ ✓ tests/lotScale-coldCache-webhook.test.ts (10 tests) 315ms
+ ✓ tests/services/v22LogEvents.test.ts (14 tests) 385ms
+ ✓ tests/lp-vault-chain.test.ts (16 tests) 529ms
+ ✓ tests/parsers/v22Events.differential.test.ts (3 tests) 2246ms
+     ✓ 2,000 seeded random / malformed inputs: deep-equal output, identical errors  1882ms
+stdout | tests/layout/registrationSlice.test.ts > the v2.2 market lengths (4,107 / 6,832 / 9,557 / 12,282 / 15,007 by capacity) and the other v2.2 account kinds > accounts of the other v2.2 kinds are not markets: the G9 allowlist (kind 15, 2,080 B), bond tranche, insurance units, a portfolio never register
+[2026-12-12T20:59:50.719Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"B9NeHJfLzKU3nsaEnq6axRHsFDw6it2Sx3bVbgjsJHXv","sliceLen":2080,"space":2080}
+
+stdout | tests/layout/registrationSlice.test.ts > the v2.2 market lengths (4,107 / 6,832 / 9,557 / 12,282 / 15,007 by capacity) and the other v2.2 account kinds > accounts of the other v2.2 kinds are not markets: the G9 allowlist (kind 15, 2,080 B), bond tranche, insurance units, a portfolio never register
+[2026-12-12T20:59:50.752Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"GockZYyqS82bS7dyLgyhn2Pv4pYLRRB1h9gXDinuam92","sliceLen":144,"space":144}
+
+stdout | tests/layout/registrationSlice.test.ts > the v2.2 market lengths (4,107 / 6,832 / 9,557 / 12,282 / 15,007 by capacity) and the other v2.2 account kinds > accounts of the other v2.2 kinds are not markets: the G9 allowlist (kind 15, 2,080 B), bond tranche, insurance units, a portfolio never register
+[2026-12-12T20:59:50.758Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"Fqm2Mome3PHkgjcdBZd5N2avhkA4DQSV6hb5A22cfrok","sliceLen":112,"space":112}
+
+stdout | tests/layout/registrationSlice.test.ts > the v2.2 market lengths (4,107 / 6,832 / 9,557 / 12,282 / 15,007 by capacity) and the other v2.2 account kinds > accounts of the other v2.2 kinds are not markets: the G9 allowlist (kind 15, 2,080 B), bond tranche, insurance units, a portfolio never register
+[2026-12-12T20:59:50.759Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"4AoEhXooZmZqjjLxhzRzoxWpZ71Xxv4fGutN1hCEdg5h","sliceLen":208,"space":208}
+
+stdout | tests/layout/registrationSlice.test.ts > the v2.2 market lengths (4,107 / 6,832 / 9,557 / 12,282 / 15,007 by capacity) and the other v2.2 account kinds > accounts of the other v2.2 kinds are not markets: the G9 allowlist (kind 15, 2,080 B), bond tranche, insurance units, a portfolio never register
+[2026-12-12T20:59:50.764Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"3rC75YoLe41vdPs3gem44UcQNm7wNBXWr6uY9TQN6RAG","sliceLen":10607,"space":10607}
+
+stdout | tests/layout/registrationSlice.test.ts > light discovery uses RPC space to tile and never overwrites generations with zeros > a 1,910-byte VERSION 19 prefix with no space is skipped (fail closed), not guessed as D
+[2026-12-12T20:59:50.803Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"HWPQAnUViqb3S9zJA3gjN37qxvSAGauBmmYxZzBUzJc4","sliceLen":1910,"space":null}
+
+ ✓ tests/layout/registrationSlice.test.ts (16 tests) 523ms
+     ✓ v2.1: a sliced one-slot market registers with the SAME fields as the whole account (oracle authority, vault)  326ms
+ ✓ tests/services/TradeIndexer.storedLegsPrefetch.test.ts (5 tests) 116ms
+ ✓ tests/parsers/v22Events.test.ts (17 tests) 110ms
+ ✓ tests/health-loop-progress.test.ts (5 tests) 21313ms
+     ✓ control: a healthy indexer stays 200 ok for 30 minutes  20348ms
+BENCH statsCollector 50 markets: db=5 rpc=3 ms=9.17
+ ✓ tests/bench/statsCollector.bench.test.ts (2 tests) 1147ms
+     ✓ measures DB calls, RPC calls and wall ms per cycle (median of 10)  941ms
+stdout | tests/services/TradeIndexer.readMarkPrice.realslab.test.ts > readMarkPriceFromSlab over real devnet v2.2 captures > yields 0 for a captured slab restamped with an unknown VERSION
+[2026-12-12T21:00:04.590Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"25xGmJg5ZaAckSXCnnvhSwsvzJqi82UqpR82UFtsZiNC","parser":"TradeIndexer.readMarkPriceFromSlab","code":"UNKNOWN_VERSION","version":99,"error":"TradeIndexer.readMarkPriceFromSlab: not a v17 market account (bad magic, version, or kind): invalid v17 version (99 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with an"}
+
+stdout | tests/services/TradeIndexer.readMarkPrice.realslab.test.ts > readMarkPriceFromSlab over LAYOUT_V22-stamped slabs > an unknown market VERSION yields 0 even when bytes at the v17 EWMA offset look like a price
+[2026-12-12T21:00:04.600Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"11111111111111111111111111111111","parser":"TradeIndexer.readMarkPriceFromSlab","code":"UNKNOWN_VERSION","version":99,"error":"TradeIndexer.readMarkPriceFromSlab: not a v17 market account (bad magic, version, or kind): invalid v17 version (99 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with an"}
+
+ ✓ tests/services/TradeIndexer.readMarkPrice.realslab.test.ts (8 tests) 141ms
+ ✓ tests/services/TradeIndexer.storedLegsPrefetch.killers.test.ts (3 tests) 107ms
+stdout | tests/v22-liquidation-marker.test.ts > v2.2 liquidation (crank + REDUCE reason 3) leaves an is_liquidation marker > Atlas stream: marker row for a known slab, none for an unknown one
+[2026-12-12T21:00:04.698Z] INFO  [indexer:event-stream] event-stream started {"programId":"9qjDf3xxWS6tPdPsPbuKHVsJQhKAcmyTHBvmbzXFaRWW","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/v22-liquidation-marker.test.ts > v2.2 liquidation (crank + REDUCE reason 3) leaves an is_liquidation marker > Atlas stream: marker row for a known slab, none for an unknown one
+[2026-12-12T21:00:04.723Z] INFO  [indexer:event-stream] event-stream started {"programId":"9qjDf3xxWS6tPdPsPbuKHVsJQhKAcmyTHBvmbzXFaRWW","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/v22-liquidation-marker.test.ts > v2.2 liquidation (crank + REDUCE reason 3) leaves an is_liquidation marker > a marker-insert failure never throws out of the glue
+[2026-12-12T21:00:04.749Z] WARN  [indexer:v22-log-events] v2.2 liquidation marker write failed (event row kept) {"signature":"SIGERR","error":"boom"}
+
+ ✓ tests/v22-liquidation-marker.test.ts (7 tests) 74ms
+stdout | tests/parsers/markFallback.perAsset.test.ts
+[2026-12-12T21:00:05.008Z] WARN  [indexer:webhook] HELIUS_WEBHOOK_SECRET not set — webhook auth disabled (dev only)
+
+stdout | tests/parsers/markFallback.perAsset.test.ts > mark fallback on a LAYOUT_V22 two-asset market > an unknown VERSION still yields no price
+[2026-12-12T21:00:05.127Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"11111111111111111111111111111111","parser":"TradeIndexer.readMarkPriceFromSlab","code":"UNKNOWN_VERSION","version":99,"error":"TradeIndexer.readMarkPriceFromSlab: not a v17 market account (bad magic, version, or kind): invalid v17 version (99 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with an"}
+
+ ✓ tests/parsers/markFallback.perAsset.test.ts (18 tests) 42ms
+ ✓ tests/layout/portfolio.test.ts (8 tests) 30ms
+stdout | tests/layout/resolve.test.ts > reportUnknownLayout > handles UnknownLayoutError (counted, deduped per account+code+version), returns false for anything else
+[2026-12-12T21:00:15.462Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"2sWWewXaSBFyQyyq8TN5YBnnNLTA9VGY15SrtqLzqGH2","parser":"t","code":"UNKNOWN_VERSION","version":20,"error":"t: not a v17 market account (bad magic, version, or kind): invalid v17 version (20 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with another layout's offsets."}
+
+stdout | tests/layout/resolve.test.ts > reportUnknownLayout > a TOO_SHORT account has no VERSION: reported under the '?' version key and counted
+[2026-12-12T21:00:15.472Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"H334SucoSpiTj78yYYiQz6GSMMj6BP6U3sk9uw4Fy8V4","parser":"t","code":"TOO_SHORT","error":"t: buffer too short: need >= 1350 bytes, got 4"}
+
+ ✓ tests/layout/resolve.test.ts (13 tests) 156ms
+stdout | tests/lotScale-coldCache-poll.test.ts > poll path: TradeCpi on a cold lot_exp cache > lot 6: one market read, per-token price (not the 10^6 too high lot-0 price)
+[2026-12-12T21:00:15.869Z] WARN  [indexer:v22-log-events] v2.2 events UNKNOWN for a transaction (not 'no fill'): its positions need reconciling from account state {"metric":"indexer_v22_events_unknown_total","signature":"D8wHdvXXPR5TXS59","reason":"no_logs","totals":{"no_logs":1}}
+
+stdout | tests/lotScale-batch-hold.test.ts > M2: BatchTradeCpi with an unreadable market > holds the WHOLE tx (retryNeeded -> CtxReadRetry): no leg is written, none is recorded as skipped; the next pass writes both legs
+[2026-12-12T21:00:15.870Z] WARN  [indexer:v22-log-events] v2.2 events UNKNOWN for a transaction (not 'no fill'): its positions need reconciling from account state {"metric":"indexer_v22_events_unknown_total","signature":"D8wHdvXXPR5TXS59","reason":"no_logs","totals":{"no_logs":1}}
+
+ ✓ tests/lotScale-batch-hold.test.ts (2 tests) 67ms
+stdout | tests/lotScale-coldCache-poll.test.ts > poll path: TradeCpi on a cold lot_exp cache > H2: the startup backfill runs with a cold cache (before the first sweep) and still writes per-token prices
+[2026-12-12T21:00:15.932Z] INFO  [indexer:trade-indexer] Starting trade backfill {"marketCount":1}
+
+stdout | tests/lotScale-coldCache-poll.test.ts > poll path: TradeCpi on a cold lot_exp cache > H2: the startup backfill runs with a cold cache (before the first sweep) and still writes per-token prices
+[2026-12-12T21:00:15.935Z] INFO  [indexer:trade-indexer] Trade backfill complete
+
+ ✓ tests/lotScale-coldCache-poll.test.ts (6 tests) 97ms
+ ✓ tests/parsers/v22FillEvents.edges.test.ts (7 tests) 15ms
+ ✓ tests/services/EventStreamService.v22WriteFailed.test.ts (2 tests) 2422ms
+     ✓ still throws (handler failed), and records the signature under 'v22-events' with its slab and an accurate error  1408ms
+     ✓ MEDIUM: lands even when the trade path already recorded the same signature under 'trade-indexer'  978ms
+ ✓ tests/services/TradeIndexer.durableCursor.test.ts (3 tests) 2416ms
+     ✓ a restart resumes from the stored cursor: nothing is re-fetched, and signatures that arrived meanwhile are not missed  825ms
+     ✓ a failed batch does not move the in-memory or the stored cursor  1525ms
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > success is unchanged: 200 and the rows are written
+[2026-12-12T21:00:30.083Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":562}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > success is unchanged: 200 and the rows are written
+[2026-12-12T21:00:30.310Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"(0 , __vite_ssr_import_0__.getSupabase)(...).from(...).select is not a function"}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > failed write: non-2xx so the provider redelivers, and the failure is counted
+[2026-12-12T21:00:30.642Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":562}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > failed write: non-2xx so the provider redelivers, and the failure is counted
+[2026-12-12T21:00:30.643Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"(0 , __vite_ssr_import_0__.getSupabase)(...).from(...).select is not a function"}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > failed write: non-2xx so the provider redelivers, and the failure is counted
+[2026-12-12T21:00:30.648Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":1,"code":"XX000","error":"connection reset"}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > failed write: non-2xx so the provider redelivers, and the failure is counted
+[2026-12-12T21:00:30.785Z] ERROR [indexer:webhook] Webhook processing error — returning 500 for Helius retry {"error":"1 v2.2 event write(s) failed (DB); 5xx so the provider redelivers","transactionCount":1}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > permanent 'table missing' is still a counted drop, not a redelivery loop
+[2026-12-12T21:00:30.787Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":562}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > permanent 'table missing' is still a counted drop, not a redelivery loop
+[2026-12-12T21:00:30.787Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"(0 , __vite_ssr_import_0__.getSupabase)(...).from(...).select is not a function"}
+
+stdout | tests/v22-events-write-failure.test.ts > webhook: v22_events write failure > permanent 'table missing' is still a counted drop, not a redelivery loop
+[2026-12-12T21:00:30.787Z] ERROR [indexer:v22-events] v22_events table is missing: v2.2 events are NOT being recorded (apply supabase/migrations/20261007120000_v22_events.sql) {"metric":"indexer_v22_events_dropped_total","dropped":1,"code":"42P01"}
+
+stdout | tests/v22-events-write-failure.test.ts > event stream: v22_events write failure > retries the write and then fails the handler (no silent success)
+[2026-12-12T21:00:30.813Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":1,"code":"XX000","error":"connection reset"}
+
+ ✓ tests/services/EventStreamService.v22WriteFailed.killers.test.ts (4 tests) 4164ms
+     ✓ E03: the instruction-event write is tried exactly 3 times  1317ms
+     ✓ E20/E22: instruction AND log writes fail -> one record naming both, slab = the instruction events' slab  1006ms
+     ✓ E13: the record is durable before the handler rejects  896ms
+     ✓ E14: a throwing record sink still leaves the handler rejecting  838ms
+stdout | tests/v22-events-write-failure.test.ts > event stream: v22_events write failure > retries the write and then fails the handler (no silent success)
+[2026-12-12T21:00:31.092Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":2,"code":"XX000","error":"connection reset"}
+
+stdout | tests/v22-events-write-failure.test.ts > event stream: v22_events write failure > retries the write and then fails the handler (no silent success)
+[2026-12-12T21:00:31.680Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":3,"code":"XX000","error":"connection reset"}
+
+stdout | tests/v22-events-write-failure.test.ts > event stream: v22_events write failure > a transient failure that recovers on retry succeeds with no error
+[2026-12-12T21:00:31.709Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":1,"code":"XX000","error":"blip"}
+
+stdout | tests/v22-events-write-failure.test.ts > insertV22Events > throws V22EventWriteError on a failed write
+[2026-12-12T21:00:31.967Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":1,"code":"XX000","error":"connection reset"}
+
+ ✓ tests/v22-events-write-failure.test.ts (6 tests) 3542ms
+     ✓ success is unchanged: 200 and the rows are written  1899ms
+     ✓ failed write: non-2xx so the provider redelivers, and the failure is counted  328ms
+     ✓ retries the write and then fails the handler (no silent success)  897ms
+ ✓ tests/parsers/parsers.feeLiteral.killers.test.ts (7 tests) 31ms
+stdout | tests/layout/discovery.test.ts > discoverV17Markets: v2.1 and v2.2 side by side, an unknown VERSION skipped alone > MARKETS_FILTER path: both known layouts discovered with correct vault; VERSION 20 skipped loudly; portfolios ignored
+[2026-12-12T21:00:45.158Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"NYpfm4zv69vTuaepvUiQZaKzwzFG2m6iEmf8bU6iYEn","parser":"discoverV17Markets","code":"UNKNOWN_VERSION","version":20,"error":"discoverV17Markets: not a v17 market account (bad magic, version, or kind): invalid v17 version (20 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with another layout's o"}
+[2026-12-12T21:00:45.165Z] WARN  [indexer:v17-discovery] v17 market sliced account does not tile a known VERSION 19 length; skipped (fail closed) {"slab":"AWo7joxhG8zfxtVm1TPZe3WqsPcHBReJjQv4BYJAtPtj","sliceLen":10607,"space":10607}
+
+stdout | tests/layout/discovery.test.ts > discoverV17Markets: v2.1 and v2.2 side by side, an unknown VERSION skipped alone > scan path (getProgramAccounts) behaves the same, and the unknown market does not wedge the others
+[2026-12-12T21:00:45.175Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"NYpfm4zv69vTuaepvUiQZaKzwzFG2m6iEmf8bU6iYEn","parser":"discoverV17Markets","code":"UNKNOWN_VERSION","version":20,"error":"discoverV17Markets: not a v17 market account (bad magic, version, or kind): invalid v17 version (20 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with another layout's o"}
+
+stdout | tests/layout/discovery.test.ts > discoverV17Markets: v2.1 and v2.2 side by side, an unknown VERSION skipped alone > NEGATIVE CONTROL: with only the unknown-VERSION market the result is empty AND the skip is counted (not silent)
+[2026-12-12T21:00:45.180Z] ERROR [indexer:layout] SKIPPED account with an unknown layout: this market is NOT indexed until the SDK knows its VERSION {"metric":"indexer_unknown_layout_total","account":"NYpfm4zv69vTuaepvUiQZaKzwzFG2m6iEmf8bU6iYEn","parser":"discoverV17Markets","code":"UNKNOWN_VERSION","version":20,"error":"discoverV17Markets: not a v17 market account (bad magic, version, or kind): invalid v17 version (20 is not a known layout; this SDK decodes VERSION 18, 19). Refusing to read it with another layout's o"}
+
+ ✓ tests/layout/discovery.test.ts (6 tests) 39ms
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > marks the signature failed so the cursor does not pass it
+[2026-12-12T21:00:45.603Z] ERROR [indexer:v22-events] v22_events write FAILED: v2.2 events not recorded for this batch (caller will 500 / retry) {"metric":"indexer_v22_events_write_failed_total","count":1,"total":1,"code":"57014","error":"canceling statement due to statement timeout"}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > marks the signature failed so the cursor does not pass it
+[2026-12-12T21:00:45.604Z] WARN  [indexer:trade-indexer] v22 log event write failed; holding the cursor so the signature is retried {"signature":"SIGPOLL"}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] WARN  [indexer:trade-indexer] fill write failed; holding the cursor so the same signatures are retried next poll {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"],"dbUp":true}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] WARN  [indexer:trade-indexer] fill write failed; holding the cursor so the same signatures are retried next poll {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"],"dbUp":true}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] WARN  [indexer:trade-indexer] fill write failed; holding the cursor so the same signatures are retried next poll {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"],"dbUp":true}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] WARN  [indexer:trade-indexer] fill write failed; holding the cursor so the same signatures are retried next poll {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"],"dbUp":true}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] WARN  [indexer:trade-indexer] fill write failed; holding the cursor so the same signatures are retried next poll {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"],"dbUp":true}
+
+stdout | tests/poll-v22-log-write-failed.test.ts > H1: poll path, v22_events upsert returns { error } > a persistent v22 write failure is bounded: held MAX_WRITE_HOLDS polls, then skipped with a record (never loops forever)
+[2026-12-12T21:00:45.614Z] ERROR [indexer:trade-indexer] ALERT: signature kept failing to write while other writes succeed (poison row); SKIPPING it, needs manual backfill {"slabAddress":"4vJ9JU1b","failedSigs":["SIGPOLL"]}
+
+ ✓ tests/poll-v22-log-write-failed.test.ts (2 tests) 68ms
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > logMessages present: the FILL is recorded for a registered market
+[2026-12-12T21:00:46.676Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":723}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > logMessages present: the FILL is recorded for a registered market
+[2026-12-12T21:00:46.715Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > logMessages absent (the enhanced payload): nothing is attempted, no marker, no claim
+[2026-12-12T21:00:46.734Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":325}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > logMessages absent (the enhanced payload): nothing is attempted, no marker, no claim
+[2026-12-12T21:00:46.740Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > an unregistered market is not recorded
+[2026-12-12T21:00:46.741Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":723}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > an unregistered market is not recorded
+[2026-12-12T21:00:46.741Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > a forged line from a CPI'd program (the matcher) is not attributed to the wrapper
+[2026-12-12T21:00:46.750Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":852}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > a forged line from a CPI'd program (the matcher) is not attributed to the wrapper
+[2026-12-12T21:00:46.750Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > a failed transaction (transactionError) records nothing
+[2026-12-12T21:00:46.755Z] INFO  [indexer:webhook] Webhook received {"transactionCount":1,"bodyLength":747}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > a failed transaction (transactionError) records nothing
+[2026-12-12T21:00:46.756Z] WARN  [indexer:stored-legs] batched stored-leg lookup failed; falling back {"error":"SUPABASE_URL and SUPABASE_KEY must be set"}
+
+stdout | tests/routes/webhook.v22-log-events.test.ts > POST /webhook/trades: v2.2 log events > a failed transaction (transactionError) records nothing
+[2026-12-12T21:00:46.756Z] DEBUG [indexer:webhook] Skipping failed transaction {"signature":"SIGWH"}
+
+ ✓ tests/routes/webhook.v22-log-events.test.ts (5 tests) 125ms
+ ✓ tests/services/StatsCollector.v17-accounts.test.ts (6 tests) 93ms
+stderr | tests/services/MarketDiscovery.lightErr.test.ts > discoverLight surfaces a failed light scan (DISCL-1) > http429: warns with the program id and the error (was: no log line, silent 0 markets), adds nothing
+Server responded with 429 Too Many Requests.  Retrying after 500ms delay...
+
+stderr | tests/services/MarketDiscovery.lightErr.test.ts > discoverLight surfaces a failed light scan (DISCL-1) > http429: warns with the program id and the error (was: no log line, silent 0 markets), adds nothing
+Server responded with 429 Too Many Requests.  Retrying after 1000ms delay...
+
+stderr | tests/services/MarketDiscovery.lightErr.test.ts > discoverLight surfaces a failed light scan (DISCL-1) > http429: warns with the program id and the error (was: no log line, silent 0 markets), adds nothing
+Server responded with 429 Too Many Requests.  Retrying after 2000ms delay...
+
+stderr | tests/services/MarketDiscovery.lightErr.test.ts > discoverLight surfaces a failed light scan (DISCL-1) > http429: warns with the program id and the error (was: no log line, silent 0 markets), adds nothing
+Server responded with 429 Too Many Requests.  Retrying after 4000ms delay...
+
+ ✓ tests/services/MarketDiscovery.lightErr.test.ts (5 tests) 7690ms
+     ✓ http429: warns with the program id and the error (was: no log line, silent 0 markets), adds nothing  7543ms
+stdout | tests/lotScale-coldCache-eventstream.test.ts > event stream: TradeCpi on a cold lot_exp cache > lot 6: per-token price
+[2026-12-12T21:01:06.667Z] INFO  [indexer:event-stream] event-stream started {"programId":"ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/lotScale-coldCache-eventstream.test.ts > event stream: TradeCpi on a cold lot_exp cache > lot 0: priceE6 / 1e6 exactly
+[2026-12-12T21:01:06.814Z] INFO  [indexer:event-stream] event-stream started {"programId":"ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/lotScale-coldCache-eventstream.test.ts > event stream: TradeCpi on a cold lot_exp cache > M1: one failed market read does not drop the fill (retried once)
+[2026-12-12T21:01:06.837Z] INFO  [indexer:event-stream] event-stream started {"programId":"ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/services/EventStreamService.lastBranches.test.ts > EventStreamService last branches > market read returns null account: no row, signature recorded for the poller
+[2026-12-12T21:01:07.050Z] WARN  [indexer:event-stream] skipping fill for now — lot_exp unreadable; the poller retries it {"sig":"D8wHdvXXPR5TXS599viThQNdsJY3qsxSNV4X6tMG193QCvkdu1de2Mv9KWdjjfVz2KfkWhyMaHjsW4eAufEdmva","slab":"Ar6khqrJVfPDx1KGmSP6Q4hxre6NNm66GpDJPHG1oF6N"}
+
+ ✓ tests/v17/discovery-light-faults.test.ts (8 tests) 571ms
+ ✓ tests/parsers/v22Events.opcount.test.ts (2 tests) 143ms
+stdout | tests/lotScale-coldCache-eventstream.test.ts > event stream: TradeCpi on a cold lot_exp cache > market stays unreadable: no row (a lot-0 price would be permanent), signature recorded so the poller retries
+[2026-12-12T21:01:07.151Z] INFO  [indexer:event-stream] event-stream started {"programId":"ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB","autoIndex":true,"knownSlabs":1}
+
+stdout | tests/services/EventStreamService.lastBranches.test.ts > EventStreamService last branches > market read returns account without data: no row, signature recorded for the poller
+[2026-12-12T21:01:07.380Z] WARN  [indexer:event-stream] skipping fill for now — lot_exp unreadable; the poller retries it {"sig":"D8wHdvXXPR5TXS599viThQNdsJY3qsxSNV4X6tMG193QCvkdu1de2Mv9KWdjjfVz2KfkWhyMaHjsW4eAufEdmva","slab":"Ar6khqrJVfPDx1KGmSP6Q4hxre6NNm66GpDJPHG1oF6N"}
+
+ ✓ tests/services/EventStreamService.lastBranches.test.ts (4 tests) 712ms
+     ✓ market read returns null account: no row, signature recorded for the poller  334ms
+     ✓ market read returns account without data: no row, signature recorded for the poller  307ms
+stdout | tests/lotScale-coldCache-eventstream.test.ts > event stream: TradeCpi on a cold lot_exp cache > market stays unreadable: no row (a lot-0 price would be permanent), signature recorded so the poller retries
+[2026-12-12T21:01:07.455Z] WARN  [indexer:event-stream] skipping fill for now — lot_exp unreadable; the poller retries it {"sig":"D8wHdvXXPR5TXS599viThQNdsJY3qsxSNV4X6tMG193QCvkdu1de2Mv9KWdjjfVz2KfkWhyMaHjsW4eAufEdmva","slab":"Ar6khqrJVfPDx1KGmSP6Q4hxre6NNm66GpDJPHG1oF6N"}
+
+ ✓ tests/lotScale-coldCache-eventstream.test.ts (4 tests) 891ms
+     ✓ M1: one failed market read does not drop the fill (retried once)  315ms
+     ✓ market stays unreadable: no row (a lot-0 price would be permanent), signature recorded so the poller retries  371ms
+ ✓ tests/lotScale-badSlot.test.ts (4 tests) 115ms
+ ✓ tests/parsers/markPrice.effective-v22.test.ts (3 tests) 123ms
+ ✓ tests/parsers/percolatorTxParser.base58Cache.test.ts (1 test) 657ms
+     ✓ encodes a repeated program id once, and still compares the right string  582ms
+ ✓ tests/parsers/evictTrade.cpi-evidence.test.ts (2 tests) 164ms
+
+ Test Files  51 passed (51)
+      Tests  652 passed (652)
+   Start at  20:58:21
+   Duration  194.63s (transform 40.29s, setup 100.64s, import 459.49s, tests 71.24s, environment 39ms)
+
+JSON report written to /tmp/kg-subset.json
+exit=0

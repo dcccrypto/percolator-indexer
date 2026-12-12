@@ -1,0 +1,35 @@
+files reporting: 51; files with keygen: 31; calls 1214; ms 17986
+rank | file | calls (gen/seed/sk) | keygen ms | first-call ms | max ms | file ms | open PR
+1 | tests/services/TradeIndexer.txCache.test.ts | 16 (16/0/0) | 2023 | 1202 | 1202 | 1337.390380859375 | 
+2 | tests/v22-events-write-failure.test.ts | 2 (2/0/0) | 1664 | 1664 | 1664 | 3408.3095703125 | 
+3 | tests/lpVault/decoder.test.ts | 464 (464/0/0) | 1585 | 414 | 414 | 1883.0126953125 | #494
+4 | tests/health-loop-progress.test.ts | 5 (5/0/0) | 1245 | 1241 | 1241 | 21307.675048828125 | 
+5 | tests/services/v22LogEvents.test.ts | 1 (1/0/0) | 1236 | 1236 | 1236 | 360.248046875 | 
+6 | tests/parsers/v22FillEvents.test.ts | 4 (4/0/0) | 1089 | 1072 | 1072 | 834.25830078125 | 
+7 | tests/bench/statsCollector.bench.test.ts | 550 (550/0/0) | 810 | 176 | 176 | 1141.352294921875 | 
+8 | tests/services/TradeIndexer.durableCursor.test.ts | 1 (1/0/0) | 689 | 689 | 689 | 2368.13330078125 | 
+9 | tests/services/EventStreamService.v22WriteFailed.killers.test.ts | 2 (2/0/0) | 616 | 616 | 616 | 4063.390625 | 
+10 | tests/services/EventStreamService.v22WriteFailed.test.ts | 2 (2/0/0) | 603 | 590 | 590 | 2385.57861328125 | 
+11 | tests/parsers/percolatorTxParser.base58Cache.test.ts | 2 (2/0/0) | 552 | 528 | 528 | 582.296142578125 | 
+12 | tests/parsers/v22Events.differential.test.ts | 10 (10/0/0) | 534 | 493 | 493 | 2204.74951171875 | 
+13 | tests/lp-vault-chain.test.ts | 22 (22/0/0) | 519 | 337 | 337 | 490.0927734375 | 
+14 | tests/parsers/evictTrade.cpi-evidence.test.ts | 7 (7/0/0) | 505 | 434 | 434 | 108.218017578125 | 
+15 | tests/parsers/v22Events.test.ts | 11 (11/0/0) | 502 | 471 | 471 | 101.7587890625 | 
+16 | tests/lp-vault-cost-basis-207.test.ts | 49 (49/0/0) | 461 | 345 | 345 | 2712.8203125 | #482
+17 | tests/parsers/v22Events.opcount.test.ts | 1 (1/0/0) | 444 | 444 | 444 | 140.123046875 | 
+18 | tests/v17/discovery-light-faults.test.ts | 1 (1/0/0) | 396 | 396 | 396 | 338.1708984375 | 
+19 | tests/layout/registrationSlice.test.ts | 27 (27/0/0) | 376 | 311 | 311 | 478.335693359375 | #506
+20 | tests/services/TradeIndexer.lifecycle.killers.test.ts | 2 (2/0/0) | 374 | 374 | 374 | 276.75634765625 | 
+21 | tests/services/TradeIndexer.lifecycle.test.ts | 3 (3/0/0) | 366 | 364 | 364 | 103.888671875 | #518
+22 | tests/v22-log-events-wiring.test.ts | 2 (2/0/0) | 330 | 329 | 329 | 290.7490234375 | 
+23 | tests/layout/discovery.test.ts | 11 (11/0/0) | 201 | 189 | 189 | 35.4658203125 | 
+24 | tests/poll-v22-log-write-failed.test.ts | 1 (1/0/0) | 164 | 164 | 164 | 59.77587890625 | 
+25 | tests/v22-liquidation-marker.test.ts | 1 (1/0/0) | 140 | 140 | 140 | 71.4404296875 | 
+26 | tests/layout/resolve.test.ts | 2 (2/0/0) | 130 | 129 | 129 | 152.56640625 | 
+27 | tests/services/TradeIndexer.storedLegsPrefetch.killers.test.ts | 1 (1/0/0) | 123 | 123 | 123 | 84.27685546875 | #518
+28 | tests/routes/webhook.v22-log-events.test.ts | 1 (1/0/0) | 99 | 99 | 99 | 120.46728515625 | 
+29 | tests/services/StatsCollector.v17-accounts.test.ts | 10 (10/0/0) | 75 | 70 | 70 | 87.357421875 | 
+30 | tests/parsers/v22FillEvents.edges.test.ts | 2 (2/0/0) | 69 | 69 | 69 | 13.0712890625 | 
+31 | tests/services/MarketDiscovery.lightErr.test.ts | 1 (1/0/0) | 65 | 65 | 65 | 7672.1796875 | 
+covered by open PRs: 5 files, 544 calls, 2912 ms
+remaining: 26 files, 670 calls, 15074 ms (sum of first-call ms 13216)
