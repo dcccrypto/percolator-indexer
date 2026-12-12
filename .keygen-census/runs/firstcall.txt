@@ -1,0 +1,9 @@
+{"mode":"gen","importMs":7778.7,"firstGenMs":372.19,"next50Ms":85.64}
+{"mode":"pda","importMs":650.3,"firstPdaMs":10.79,"firstGenMs":274.59,"next50Ms":54.02}
+{"mode":"fixed","importMs":687.6,"fixed50Ms":2.17}
+{"mode":"gen","importMs":488.8,"firstGenMs":262.16,"next50Ms":148.42}
+{"mode":"pda","importMs":506.5,"firstPdaMs":1.7,"firstGenMs":146.94,"next50Ms":54.96}
+{"mode":"fixed","importMs":557.9,"fixed50Ms":12.6}
+{"mode":"gen","importMs":635.8,"firstGenMs":239.16,"next50Ms":46.97}
+{"mode":"pda","importMs":964.6,"firstPdaMs":8.36,"firstGenMs":215.95,"next50Ms":103.84}
+{"mode":"fixed","importMs":1551.5,"fixed50Ms":16.49}
