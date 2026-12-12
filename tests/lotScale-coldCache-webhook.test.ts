@@ -11,7 +11,7 @@ const getAccountInfo = vi.fn();
 
 // Payloads here are hand-built and not modelled as RPC transactions: the chain "confirms" each one as sent (D1 lookup is tested in tests/lib/webhookChainTx.test.ts).
 vi.mock("../src/lib/webhookChainTx.js", async (orig) => (await import("./helpers/chainTxEcho.js")).chainTxEchoModule(orig as never));
-// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for six names.
+// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for nine names.
 // createLogger is the real one (the cases assert on its console.log WARN/ERROR lines).
 vi.mock("@percolatorct/shared", async () => {
   const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");

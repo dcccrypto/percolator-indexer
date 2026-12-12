@@ -25,7 +25,7 @@ vi.mock("../../src/parsers/lotScale.js", async (orig) => {
   const actual = await orig<typeof import("../../src/parsers/lotScale.js")>();
   return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
 });
-// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for six names.
+// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for nine names.
 // The route tree reads only the names below; decodeBase58 / parseTradeSize / createLogger are the real helpers (deep import).
 vi.mock("@percolatorct/shared", async () => {
   const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
