@@ -14,7 +14,7 @@
  * Postgres stays green.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -25,7 +25,7 @@ const BIN = process.env.TRADE_DEDUP_PG_BIN || "/opt/homebrew/opt/postgresql@16/b
 const HAVE_PG = fs.existsSync(path.join(BIN, "initdb"));
 const MIG = path.join(__dirname, "..", "supabase", "migrations", "20260903120000_trades_dedup_nulls_and_backfill.sql");
 
-const pg = vi.hoisted(() => ({ sql: (_q: string): { out: string; err: string; ok: boolean } => ({ out: "", err: "", ok: false }) }));
+const pg = vi.hoisted(() => ({ sql: async (_q: string): Promise<{ out: string; err: string; ok: boolean }> => ({ out: "", err: "", ok: false }) }));
 
 type PgErr = { code: string; message: string };
 const parseErr = (err: string): PgErr => {
@@ -35,8 +35,8 @@ const parseErr = (err: string): PgErr => {
 const lit = (v: unknown) => "$j$" + JSON.stringify(v) + "$j$";
 
 vi.mock("@percolatorct/shared", () => {
-  const exec = (q: string) => {
-    const r = pg.sql(q);
+  const exec = async (q: string) => {
+    const r = await pg.sql(q);
     return r.ok ? { data: r.out.trim() ? JSON.parse(r.out.trim()) : null, error: null } : { data: null, error: parseErr(r.err) };
   };
   const insertSql = (rows: Record<string, unknown>[], tail: string, returning: string | null) => {
@@ -51,7 +51,7 @@ vi.mock("@percolatorct/shared", () => {
     return {
       insert: (row: Record<string, unknown>) => {
         const q = insertSql([row], "", null);
-        return { then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(exec(q)).then(res, rej) };
+        return { then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => exec(q).then(res, rej) };
       },
       upsert: (rows: Record<string, unknown>[], opts: { onConflict?: string; ignoreDuplicates?: boolean } = {}) => {
         const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
@@ -63,7 +63,7 @@ vi.mock("@percolatorct/shared", () => {
         return {
           select: (sel: string) => {
             const q = insertSql(rows, tail, sel);
-            return { then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(exec(q)).then(res, rej) };
+            return { then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => exec(q).then(res, rej) };
           },
         };
       },
@@ -78,17 +78,46 @@ vi.mock("@percolatorct/shared", () => {
 
 import { insertTradeRow, insertTradeRows, tradeKey, type IndexerTradeRow } from "../src/db/insertTradeRow.js";
 
+// Throwaway-cluster settings: nothing here needs durability, so skip fsyncs/WAL flushes and background work.
+const FAST_PG = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=8MB -c max_connections=8 -c wal_level=minimal -c max_wal_senders=0";
 let data = "", cluster = "", sock = "", port = 0;
 const run = (cmd: string, args: string[], input?: string) =>
   spawnSync(path.join(BIN, cmd), args, { input, encoding: "utf8", env: { ...process.env, LC_ALL: "C", LANG: "C" } });
-const psql = (q: string) => {
-  const r = run("psql", ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "td", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose"],
-    "\\set VERBOSITY verbose\n" + q + ";\n");
+const PSQL_ARGS = () => ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "td", "-d", "postgres", "-v", "VERBOSITY=verbose"];
+// One-shot psql (setup + migration: needs ON_ERROR_STOP so a failing statement aborts the script).
+const psqlOnce = (q: string) => {
+  const r = run("psql", [...PSQL_ARGS(), "-v", "ON_ERROR_STOP=1"], "\\set VERBOSITY verbose\n" + q + ";\n");
   return { out: r.stdout ?? "", err: r.stderr ?? "", ok: r.status === 0 };
 };
-const must = (q: string) => { const r = psql(q); if (!r.ok) throw new Error(`${q.slice(0, 80)}: ${r.err}`); return r.out.trim(); };
-const stored = (where = "true") =>
-  JSON.parse(must(`SELECT coalesce(json_agg(t ORDER BY tx_signature, asset_index, leg_index), '[]') FROM (SELECT id, tx_signature, asset_index, leg_index, trader, size::text AS size FROM trades WHERE ${where}) t`)) as
+const mustOnce = (q: string) => { const r = psqlOnce(q); if (!r.ok) throw new Error(`${q.slice(0, 80)}: ${r.err}`); return r.out.trim(); };
+// One long-lived psql session for every query the tests and the writer stand-in issue: a process spawn per query
+// is what cost this file its wall time under load. Queries are serialised; each ends with a marker echoed to
+// both stdout and stderr so the reply (rows, or the ERROR text parseErr reads) is delimited exactly.
+const MARK = "@@td195-end@@";
+let session: ChildProcessWithoutNullStreams | null = null;
+let chain: Promise<unknown> = Promise.resolve();
+const psql = (q: string): Promise<{ out: string; err: string; ok: boolean }> => {
+  const job = chain.then(() => new Promise<{ out: string; err: string; ok: boolean }>((resolve, reject) => {
+    const s = session!;
+    let out = "", err = "";
+    const done = () => {
+      if (!out.endsWith(MARK + "\n") || !err.endsWith(MARK + "\n")) return;
+      s.stdout.off("data", onOut); s.stderr.off("data", onErr); s.off("error", reject); s.off("exit", onExit);
+      out = out.slice(0, -(MARK.length + 1)); err = err.slice(0, -(MARK.length + 1));
+      resolve({ out, err, ok: !/(^|\n)ERROR:/.test(err) });
+    };
+    const onOut = (d: Buffer) => { out += d.toString("utf8"); done(); };
+    const onErr = (d: Buffer) => { err += d.toString("utf8"); done(); };
+    const onExit = () => reject(new Error("psql session exited"));
+    s.stdout.on("data", onOut); s.stderr.on("data", onErr); s.once("error", reject); s.once("exit", onExit);
+    s.stdin.write(q + ";\n\\echo " + MARK + "\n\\warn " + MARK + "\n");
+  }));
+  chain = job.catch(() => undefined);
+  return job;
+};
+const must = async (q: string) => { const r = await psql(q); if (!r.ok) throw new Error(`${q.slice(0, 80)}: ${r.err}`); return r.out.trim(); };
+const stored = async (where = "true") =>
+  JSON.parse(await must(`SELECT coalesce(json_agg(t ORDER BY tx_signature, asset_index, leg_index), '[]') FROM (SELECT id, tx_signature, asset_index, leg_index, trader, size::text AS size FROM trades WHERE ${where}) t`)) as
     { id: string; tx_signature: string | null; asset_index: number; leg_index: number; trader: string; size: string }[];
 
 const SIG = (c: string) => c.repeat(64) + "AbCdEfGhJkLmNpQrStUvWxYz"; // 88 chars, base58 alphabet
@@ -139,12 +168,12 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     const cp = spawnSync("cp", [process.platform === "darwin" ? "-cR" : "-R", tmpl, cluster]);
     if (cp.status !== 0) { fs.rmSync(cluster, { recursive: true, force: true }); fs.cpSync(tmpl, cluster, { recursive: true }); fs.chmodSync(cluster, 0o700); }
     for (const [c, a] of [
-      ["pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses=''`, "start"]],
+      ["pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses='' ${FAST_PG}`, "start"]],
     ] as [string, string[]][]) { const r = run(c, a); if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`); }
     pg.sql = psql;
     // Baseline trades + later columns.
     // One psql round trip for all three statements (each spawn costs ~1 s under load).
-    must(`CREATE TABLE trades (
+    mustOnce(`CREATE TABLE trades (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), slab_address TEXT NOT NULL, trader TEXT NOT NULL,
       side TEXT CHECK (side IS NULL OR side IN ('long','short')), size NUMERIC, price NUMERIC, fee NUMERIC DEFAULT 0,
       tx_signature TEXT, asset_index INTEGER NOT NULL DEFAULT 0, leg_index SMALLINT NOT NULL DEFAULT 0,
@@ -157,13 +186,17 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
       + `INSERT INTO trades (id, slab_address, trader, tx_signature, asset_index, leg_index) VALUES ` +
       SEED.map(([id, s, a, l, t]) => `('${id}', '${t === "slab2" ? "Slab2222" : "Slab1111"}', '${t}', ${s === null ? "NULL" : `'${s}'`}, ${a}, ${l})`).join(", ") + ";\n"
       + `CREATE INDEX uq_trades_sig_asset_leg ON trades (tx_signature, asset_index, leg_index)`);
-    const m = psql(fs.readFileSync(MIG, "utf8").replace(/;\s*$/, ""));
+    const m = psqlOnce(fs.readFileSync(MIG, "utf8").replace(/;\s*$/, ""));
     migErr = m.ok ? "" : m.err;
+    session = spawn(path.join(BIN, "psql"), PSQL_ARGS(), { env: { ...process.env, LC_ALL: "C", LANG: "C" } });
+    session.on("error", () => {}); session.stdin.on("error", () => {});
+    session.stdin.write("\\set VERBOSITY verbose\n");
   }, 60_000);
   // Throwaway cluster: -m immediate skips the shutdown checkpoint (which blew the default 10 s hook timeout under
   // load). The hook timeout matches beforeAll, and the temp dirs are removed even if the stop throws or fails.
   afterAll(() => {
     try {
+      if (session) { session.stdin.end(); session = null; }
       if (cluster) run("pg_ctl", ["-D", cluster, "-w", "-t", "50", "-m", "immediate", "stop"]);
     } finally {
       for (const d of [data, sock]) if (d) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -174,8 +207,8 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     expect(migErr).toBe("");
   });
 
-  it("backfill keeps exactly one row per key, the lowest id, and never a distinct leg/asset/case", () => {
-    const seeded = stored("tx_signature LIKE 'seed%' OR tx_signature LIKE 'SEED%' OR tx_signature IS NULL");
+  it("backfill keeps exactly one row per key, the lowest id, and never a distinct leg/asset/case", async () => {
+    const seeded = await stored("tx_signature LIKE 'seed%' OR tx_signature LIKE 'SEED%' OR tx_signature IS NULL");
     expect(seeded.map((r) => [r.tx_signature, r.asset_index, r.leg_index, r.trader])).toEqual([
       ["SEEDC", 0, 0, "lower"],
       ["seedA", 0, 0, "first"],
@@ -188,8 +221,8 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     ]);
   });
 
-  it("the built index is exactly (tx_signature, asset_index, leg_index), unique, non-partial, NULLS NOT DISTINCT", () => {
-    const def = must(`SELECT pg_get_indexdef('uq_trades_sig_asset_leg'::regclass)`);
+  it("the built index is exactly (tx_signature, asset_index, leg_index), unique, non-partial, NULLS NOT DISTINCT", async () => {
+    const def = await must(`SELECT pg_get_indexdef('uq_trades_sig_asset_leg'::regclass)`);
     expect(def).toBe("CREATE UNIQUE INDEX uq_trades_sig_asset_leg ON public.trades USING btree (tx_signature, asset_index, leg_index) NULLS NOT DISTINCT");
   });
 
@@ -197,16 +230,16 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     const legs = [row({ leg_index: 0 }), row({ leg_index: 1, size: "20" }), row({ asset_index: 1, size: "30" })];
     const first = await insertTradeRows(legs);
     expect(new Set(first.map(tradeKey))).toEqual(new Set(legs.map(tradeKey)));
-    expect(stored(`tx_signature = '${SIG("a")}'`).map((r) => [r.asset_index, r.leg_index, r.size])).toEqual([[0, 0, "10"], [0, 1, "20"], [1, 0, "30"]]);
+    expect((await stored(`tx_signature = '${SIG("a")}'`)).map((r) => [r.asset_index, r.leg_index, r.size])).toEqual([[0, 0, "10"], [0, 1, "20"], [1, 0, "30"]]);
     const again = await insertTradeRows(legs.map((l) => ({ ...l, size: "999" })));
     expect(again).toEqual([]);
-    expect(stored(`tx_signature = '${SIG("a")}'`).map((r) => r.size)).toEqual(["10", "20", "30"]); // not overwritten
+    expect((await stored(`tx_signature = '${SIG("a")}'`)).map((r) => r.size)).toEqual(["10", "20", "30"]); // not overwritten
   });
 
   it("batch: a re-delivery mixing one stored leg with one new leg stores and returns only the new one", async () => {
     const out = await insertTradeRows([row({ leg_index: 0 }), row({ leg_index: 2, size: "40" })]);
     expect(out.map(tradeKey)).toEqual([tradeKey(row({ leg_index: 2 }))]);
-    expect(stored(`tx_signature = '${SIG("a")}'`)).toHaveLength(4);
+    expect(await stored(`tx_signature = '${SIG("a")}'`)).toHaveLength(4);
   });
 
   it("signatures are stored byte-for-byte: case-only and long-shared-prefix sigs are distinct trades", async () => {
@@ -214,28 +247,28 @@ describe.skipIf(!HAVE_PG)("GH#195 dedup against a real Postgres (stored rows, re
     const rows = [row({ tx_signature: upper }), row({ tx_signature: lower }), row({ tx_signature: prefixTwin })];
     const out = await insertTradeRows(rows);
     expect(out).toHaveLength(3);
-    const got = stored(`tx_signature IN ('${upper}', '${lower}', '${prefixTwin}')`).map((r) => r.tx_signature).sort();
+    const got = (await stored(`tx_signature IN ('${upper}', '${lower}', '${prefixTwin}')`)).map((r) => r.tx_signature).sort();
     expect(got).toEqual([upper, lower, prefixTwin].sort());
     expect(await insertTradeRow(row({ tx_signature: lower, leg_index: 5 }))).toBe(true);
-    expect(stored(`tx_signature = '${lower}'`)).toHaveLength(2);
+    expect(await stored(`tx_signature = '${lower}'`)).toHaveLength(2);
   });
 
   it("single-row: a duplicate leg returns false and stores nothing; a real DB error throws", async () => {
     const r = row({ tx_signature: SIG("c") });
     expect(await insertTradeRow(r)).toBe(true);
     expect(await insertTradeRow({ ...r, size: "1" })).toBe(false);
-    expect(stored(`tx_signature = '${SIG("c")}'`).map((x) => x.size)).toEqual(["10"]);
+    expect((await stored(`tx_signature = '${SIG("c")}'`)).map((x) => x.size)).toEqual(["10"]);
     await expect(insertTradeRow(row({ tx_signature: SIG("d"), trader: null as unknown as string }))).rejects.toThrow(/insertTradeRow failed/);
     await expect(insertTradeRows([row({ tx_signature: SIG("d"), trader: null as unknown as string })])).rejects.toThrow(/insertTradeRows failed/);
   });
 
   it("a missing or empty signature is refused before the DB and nothing is stored", async () => {
-    const before = Number(must(`SELECT count(*) FROM trades`));
+    const before = Number(await must(`SELECT count(*) FROM trades`));
     for (const s of [null, ""]) {
       await expect(insertTradeRow(row({ tx_signature: s }))).rejects.toThrow(/GH#195/);
       await expect(insertTradeRows([row({ tx_signature: s, leg_index: 9 })])).rejects.toThrow(/GH#195/);
     }
-    expect(Number(must(`SELECT count(*) FROM trades`))).toBe(before);
+    expect(Number(await must(`SELECT count(*) FROM trades`))).toBe(before);
   });
 
   it("tradeKey never collides across signature case, separators, leg or asset", () => {
