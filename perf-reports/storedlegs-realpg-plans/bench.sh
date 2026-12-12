@@ -20,10 +20,12 @@ restart() {
   for _ in $(seq 1 100); do [ -f "$D/data/postmaster.pid" ] || break; sleep 0.1; done
   launchctl submit -l idx-slrp-pg -- "$H/pg-start.sh" "$D" "$PORT"
   for _ in $(seq 1 100); do "$BIN/pg_isready" -h "$D" -p $PORT -q && break; sleep 0.1; done
+  # PREWARM=<index>: load that index into shared_buffers after the restart (pg_prewarm), as a resident index would be
+  [ -n "${PREWARM:-}" ] && "${P[@]}" -qAtc "select pg_prewarm('$PREWARM')" < /dev/null > /dev/null
 }
 EX="EXPLAIN (ANALYZE, BUFFERS, SETTINGS)"
-# ---- warm
-for c in $CASES; do
+# ---- warm (SKIPWARM=1 skips)
+for c in $([ -n "${SKIPWARM:-}" ] || echo $CASES); do
   s=$(stmt "$c"); a=$(arg "$c" 0)
   args=(-f "$H/queries.sql" -c "EXECUTE $s($a)")
   for r in $(seq 1 20); do args+=(-c "SELECT '== run $r'" -c "$EX EXECUTE $s($a)"); done

@@ -1,0 +1,14 @@
+offset rep 1 pages 101 total_exec_ms 1059.3
+offset rep 2 pages 101 total_exec_ms 1050.6
+offset rep 3 pages 101 total_exec_ms 1054.7
+offset rep 4 pages 101 total_exec_ms 1052.6
+offset rep 5 pages 101 total_exec_ms 1052.0
+offset rep 6 pages 101 total_exec_ms 1052.5
+offset rep 7 pages 101 total_exec_ms 1028.5
+keyset rep 1 pages 101 total_exec_ms 256.4
+keyset rep 2 pages 101 total_exec_ms 285.4
+keyset rep 3 pages 101 total_exec_ms 109.6
+keyset rep 4 pages 101 total_exec_ms 171.6
+keyset rep 5 pages 101 total_exec_ms 275.7
+keyset rep 6 pages 101 total_exec_ms 255.1
+keyset rep 7 pages 101 total_exec_ms 174.9

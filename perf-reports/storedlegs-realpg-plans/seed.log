@@ -1,0 +1,72 @@
+Timing is on.
+SET
+Time: 0.158 ms
+SET
+Time: 0.092 ms
+ setseed 
+---------
+ 
+(1 row)
+
+Time: 0.410 ms
+INSERT 0 200
+Time: 9.893 ms
+SELECT 8
+Time: 21.615 ms
+               name               |     con     
+----------------------------------+-------------
+ brin_trades_created_at           | 
+ idx_trades_network               | 
+ idx_trades_position_lookup_cover | 
+ idx_trades_slab                  | 
+ idx_trades_trader_created        | 
+ idx_trades_volume_24h            | 
+ trades_pkey                      | trades_pkey
+ uq_trades_sig_asset_leg          | 
+(8 rows)
+
+Time: 5.369 ms
+DO
+Time: 23.143 ms
+SELECT 5002000
+Time: 16686.332 ms (00:16.686)
+INSERT 0 5002000
+Time: 41346.532 ms (00:41.347)
+DROP TABLE
+Time: 51.697 ms
+RESET
+Time: 3.413 ms
+SET
+Time: 2.445 ms
+DO
+Time: 58314.368 ms (00:58.314)
+VACUUM
+Time: 548.255 ms
+VACUUM
+Time: 10.900 ms
+ trades  | traders | markets |   txs   | markers 
+---------+---------+---------+---------+---------
+ 5002000 |   50001 |     200 | 4348139 |   48850
+(1 row)
+
+Time: 50898.757 ms (00:50.899)
+               idx                |  size   
+----------------------------------+---------
+ trades_pkey                      | 150 MB
+ idx_trades_slab                  | 330 MB
+ idx_trades_trader_created        | 329 MB
+ idx_trades_network               | 330 MB
+ brin_trades_created_at           | 64 kB
+ idx_trades_volume_24h            | 444 MB
+ uq_trades_sig_asset_leg          | 632 MB
+ idx_trades_position_lookup_cover | 1328 MB
+(8 rows)
+
+Time: 3.090 ms
+  heap   
+---------
+ 1447 MB
+(1 row)
+
+Time: 0.090 ms
+./psql.sh -f seed.sql  0.01s user 0.02s system 0% cpu 2:48.02 total
