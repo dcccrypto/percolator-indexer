@@ -1,3 +1,3 @@
-# WIP: dedup keep-lowest row quality report (J-20261212)
+# dedup keep-lowest row quality (J-20261212)
 
-Harness: pg.sh (scratch PG16 /tmp/dkl/pg :55621), apply.sh, replay.sql. Report: REPORT.md (in progress).
+Read REPORT.md. Rerun: `./pg.sh start && ./run.sh <migrations dir>` (scratch PG16 /tmp/dkl/pg :55621, ~10 s), then apply the later migrations and run `operator_suspects.sql` (read-only).

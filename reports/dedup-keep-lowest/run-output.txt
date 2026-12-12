@@ -1,0 +1,135 @@
+psql:/Users/khubair/agent-work/wt/J-20261212-IDX-REPORT-DEDUPKEEPLOWESTROWQUALITY/reports/dedup-keep-lowest/supabase_stub.sql:35: WARNING:  wal_level is insufficient to publish logical changes
+HINT:  Set wal_level to "logical" before creating subscriptions.
+ wr 
+----
+ 
+(1 row)
+
+ wr 
+----
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_b 
+------
+ 
+(1 row)
+
+ tx_c 
+------
+ 
+(1 row)
+
+ tx_c 
+------
+ 
+(1 row)
+
+ tx_c 
+------
+ 
+(1 row)
+
+ tx_d 
+------
+ 
+(1 row)
+
+ tx_d 
+------
+ 
+(1 row)
+
+psql:/Users/khubair/agent-work/wt/J-20261212-IDX-REPORT-DEDUPKEEPLOWESTROWQUALITY/reports/dedup-keep-lowest/seed.sql:167: NOTICE:  invariant ok: same non-NULL key -> 23505
+ rows_before_migration | nullsig_rows 
+-----------------------+--------------
+                  8030 |         8002
+(1 row)
+
+== applying 20260903120000_trades_dedup_nulls_and_backfill.sql verbatim
+DELETE 4001
+DROP INDEX
+CREATE INDEX
+COMMENT
+ rows_after_migration 
+----------------------
+                 4029
+(1 row)
+
+== A. NULL-sig same-key pairs (500 per class): who survives step 1
+          cls           | pairs | survivor_first_written | survivor_second_written | survivor_correct | survivor_worse 
+------------------------+-------+------------------------+-------------------------+------------------+----------------
+ A1_price0              |   500 |                    234 |                     266 |              266 |            234
+ A1_price0_goodfirst    |   500 |                    268 |                     232 |              268 |            232
+ A2_nullsize            |   500 |                    266 |                     234 |              234 |            266
+ A2_nullsize_goodfirst  |   500 |                    234 |                     266 |              234 |            266
+ A3_unitprice           |   500 |                    229 |                     271 |              271 |            229
+ A3_unitprice_goodfirst |   500 |                    247 |                     253 |              247 |            253
+ A4_wrongside           |   500 |                    239 |                     261 |              261 |            239
+ A4_wrongside_goodfirst |   500 |                    243 |                     257 |              243 |            257
+
+== A0. Is "lowest id" the first-written row? (all A pairs, id is UUID gen_random_uuid())
+ pairs | lowest_id_is_first_written | pct  
+-------+----------------------------+------
+  4000 |                       1960 | 49.0
+
+== Per-class (A5, B, C, D): writes, rows before/after step 1, survivors vs truth
+           cls           | true_fills | fills_before | markers_before | fills_after | markers_after |                                        surviving_fills                                         |                                 write_seq                                 
+-------------------------+------------+--------------+----------------+-------------+---------------+------------------------------------------------------------------------------------------------+---------------------------------------------------------------------------
+ A5_distinct_nullsig     |          2 |            2 |              0 |           1 |             0 | hyp_s1[SLAB1 leg0 long 1000000 @85.187279 OK]                                                  | hyp_s1:stored > hyp_s2:stored
+ B1_poll_batch_first     |          1 |            2 |              1 |           2 |             1 | poll[SLAB1 leg0 long 1000000 @85.301 WRONG] webhook[SLAB1 leg1 long 1000000 @85.187279 OK]     | poll:stored > poll:stored > webhook:conflict_dropped > webhook:stored
+ B2_poll_single_first    |          1 |            1 |              2 |           1 |             2 | webhook[SLAB1 leg1 long 1000000 @85.187279 OK]                                                 | poll:stored > poll:exists_skip > webhook:stored > webhook:stored
+ B3_webhook_first_batch  |          1 |            1 |              2 |           1 |             2 | webhook[SLAB1 leg1 long 1000000 @85.187279 OK]                                                 | webhook:stored > webhook:stored > poll:stored > poll:conflict_dropped
+ B4_webhook_first_single |          1 |            1 |              2 |           1 |             2 | webhook[SLAB1 leg1 long 1000000 @85.187279 OK]                                                 | webhook:stored > webhook:stored > poll:stored > poll:exists_skip
+ B5_stream_first         |          1 |            2 |              1 |           2 |             1 | stream[SLAB1 leg0 long 1000000 @85187279 WRONG] webhook[SLAB1 leg1 long 1000000 @85.187279 OK] | stream:stored > stream:stored > webhook:conflict_dropped > webhook:stored
+ B6_webhook_first_stream |          1 |            1 |              2 |           1 |             2 | webhook[SLAB1 leg1 long 1000000 @85.187279 OK]                                                 | webhook:stored > webhook:stored > stream:conflict_dropped > stream:stored
+ B7_poll_price0_first    |          1 |            2 |              1 |           2 |             1 | poll[SLAB1 leg0 long 1000000 @0 WRONG] webhook[SLAB1 leg1 long 1000000 @85.187279 OK]          | poll:stored > poll:stored > webhook:conflict_dropped > webhook:stored
+ C1_stream_first         |          1 |            1 |              0 |           1 |             0 | stream[SLAB1 leg0 long 1000000 @85187279 WRONG]                                                | stream:stored > webhook:conflict_dropped > poll:exists_skip
+ C2_poll0_first          |          1 |            1 |              0 |           1 |             0 | poll[SLAB1 leg0 long 1000000 @0 WRONG]                                                         | poll:stored > webhook:conflict_dropped
+ C3_webhook_first        |          1 |            1 |              0 |           1 |             0 | webhook[SLAB1 leg0 long 1000000 @85.187279 OK]                                                 | webhook:stored > poll:exists_skip > stream:conflict_dropped
+ D1_poll_slab2_first     |          2 |            2 |              0 |           2 |             0 | poll[SLAB2 leg0 short 2500000 @12.61 WRONG] webhook[SLAB2 leg1 short 2500000 @12.5 OK]         | poll:stored > webhook:conflict_dropped > webhook:stored
+ D2_webhook_first        |          2 |            2 |              0 |           2 |             0 | webhook[SLAB1 leg0 long 1000000 @85.187279 OK] webhook[SLAB2 leg1 short 2500000 @12.5 OK]      | webhook:stored > webhook:stored > poll:exists_skip
+
+== Step 1 deletions by class
+          cls           | deleted_by_step1 
+------------------------+------------------
+ A1_price0              |              500
+ A1_price0_goodfirst    |              500
+ A2_nullsize            |              500
+ A2_nullsize_goodfirst  |              500
+ A3_unitprice           |              500
+ A3_unitprice_goodfirst |              500
+ A4_wrongside           |              500
+ A4_wrongside_goodfirst |              500
+ A5_distinct_nullsig    |                1
+
