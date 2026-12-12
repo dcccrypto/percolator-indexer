@@ -1,0 +1,5 @@
+kind	count	max	max	count
+deposit	129	3000000000	2979756843	0
+execute_redeem	18	999999999	997701296	0
+request_redeem	21	0	2979756843	0
+(3 rows)

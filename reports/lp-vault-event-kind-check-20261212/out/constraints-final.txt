@@ -1,0 +1,5 @@
+lp_vault_events|lp_vault_events_collateral_atoms_check|CHECK ((collateral_atoms >= (0)::numeric))
+lp_vault_events|lp_vault_events_kind_check|CHECK ((kind = ANY (ARRAY['deposit'::text, 'request_redeem'::text, 'cancel_redeem'::text, 'execute_redeem'::text])))
+lp_vault_events|lp_vault_events_lp_amount_check|CHECK (((lp_amount IS NULL) OR (lp_amount >= (0)::numeric)))
+lp_vault_events|lp_vault_events_pkey|PRIMARY KEY (signature, ix_index)
+lp_vault_positions|lp_vault_positions_pkey|PRIMARY KEY (network, registry, user_wallet)

@@ -1,0 +1,34 @@
+lp_vault_events|signature|text|||NO
+lp_vault_events|ix_index|integer|32|0|NO
+lp_vault_events|network|text|||NO
+lp_vault_events|kind|text|||NO
+lp_vault_events|program_id|text|||NO
+lp_vault_events|market_slab|text|||YES
+lp_vault_events|registry|text|||NO
+lp_vault_events|user_wallet|text|||NO
+lp_vault_events|lp_mint|text|||YES
+lp_vault_events|collateral_atoms|numeric|40|0|NO
+lp_vault_events|lp_amount|numeric|40|0|YES
+lp_vault_events|domain|smallint|16|0|YES
+lp_vault_events|slot|bigint|64|0|NO
+lp_vault_events|block_time|timestamp with time zone|||YES
+lp_vault_events|created_at|timestamp with time zone|||NO
+lp_vault_positions|network|text|||NO
+lp_vault_positions|registry|text|||NO
+lp_vault_positions|user_wallet|text|||NO
+lp_vault_positions|market_slab|text|||YES
+lp_vault_positions|lp_mint|text|||YES
+lp_vault_positions|lp_shares|numeric|40|0|NO
+lp_vault_positions|pending_redeem_shares|numeric|40|0|NO
+lp_vault_positions|cost_basis_atoms|numeric|40|0|NO
+lp_vault_positions|realized_pnl_atoms|numeric|40|0|NO
+lp_vault_positions|total_deposited_atoms|numeric|40|0|NO
+lp_vault_positions|total_redeemed_atoms|numeric|40|0|NO
+lp_vault_positions|basis_known|boolean|||NO
+lp_vault_positions|inconsistency|text|||YES
+lp_vault_positions|transfer_detected_slot|bigint|64|0|YES
+lp_vault_positions|onchain_lp_shares|numeric|40|0|YES
+lp_vault_positions|reconciled_slot|bigint|64|0|YES
+lp_vault_positions|event_count|integer|32|0|NO
+lp_vault_positions|updated_slot|bigint|64|0|NO
+lp_vault_positions|updated_at|timestamp with time zone|||NO

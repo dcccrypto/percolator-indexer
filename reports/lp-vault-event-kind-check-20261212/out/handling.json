@@ -1,0 +1,190 @@
+[
+ {
+  "scenario": "control: all 3 rows valid",
+  "ticks": [
+   {
+    "tick": 1,
+    "tickThrew": null,
+    "cursor": "hC3",
+    "pgRows": "hC1,hC2,hC3",
+    "pgCallsThisTick": [
+     "hC1:ok",
+     "hC2:ok",
+     "hC3:ok"
+    ],
+    "position_lp_shares": "6000000"
+   },
+   {
+    "tick": 2,
+    "tickThrew": null,
+    "cursor": "hC3",
+    "pgRows": "hC1,hC2,hC3",
+    "pgCallsThisTick": [],
+    "position_lp_shares": "6000000"
+   },
+   {
+    "tick": 3,
+    "tickThrew": null,
+    "cursor": "hC3",
+    "pgRows": "hC1,hC2,hC3",
+    "pgCallsThisTick": [],
+    "position_lp_shares": "6000000"
+   },
+   {
+    "tick": 4,
+    "tickThrew": null,
+    "cursor": "hC3",
+    "pgRows": "hC1,hC2,hC3",
+    "pgCallsThisTick": [],
+    "position_lp_shares": "6000000"
+   }
+  ]
+ },
+ {
+  "scenario": "22003: decoder-reachable shape domain=40000 (u16 > smallint)",
+  "ticks": [
+   {
+    "tick": 1,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hD1",
+    "pgCallsThisTick": [
+     "hD1:ok",
+     "hD2:22003 value \"40000\" is out of range for type smallint"
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 2,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hD1",
+    "pgCallsThisTick": [
+     "hD1:ok",
+     "hD2:22003 value \"40000\" is out of range for type smallint"
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 3,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hD1",
+    "pgCallsThisTick": [
+     "hD1:ok",
+     "hD2:22003 value \"40000\" is out of range for type smallint"
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 4,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hD1",
+    "pgCallsThisTick": [
+     "hD1:ok",
+     "hD2:22003 value \"40000\" is out of range for type smallint"
+    ],
+    "position_lp_shares": null
+   }
+  ]
+ },
+ {
+  "scenario": "23514 (synthetic): tx 2 row kind rewritten to 'junior_withdraw'",
+  "ticks": [
+   {
+    "tick": 1,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hK1",
+    "pgCallsThisTick": [
+     "hK1:ok",
+     "hK2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_kind_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 2,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hK1",
+    "pgCallsThisTick": [
+     "hK1:ok",
+     "hK2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_kind_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 3,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hK1",
+    "pgCallsThisTick": [
+     "hK1:ok",
+     "hK2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_kind_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 4,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hK1",
+    "pgCallsThisTick": [
+     "hK1:ok",
+     "hK2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_kind_check\""
+    ],
+    "position_lp_shares": null
+   }
+  ]
+ },
+ {
+  "scenario": "23514 (synthetic): tx 2 row collateral_atoms rewritten to '-1'",
+  "ticks": [
+   {
+    "tick": 1,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hN1",
+    "pgCallsThisTick": [
+     "hN1:ok",
+     "hN2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_collateral_atoms_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 2,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hN1",
+    "pgCallsThisTick": [
+     "hN1:ok",
+     "hN2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_collateral_atoms_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 3,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hN1",
+    "pgCallsThisTick": [
+     "hN1:ok",
+     "hN2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_collateral_atoms_check\""
+    ],
+    "position_lp_shares": null
+   },
+   {
+    "tick": 4,
+    "tickThrew": null,
+    "cursor": null,
+    "pgRows": "hN1",
+    "pgCallsThisTick": [
+     "hN1:ok",
+     "hN2:23514 new row for relation \"lp_vault_events\" violates check constraint \"lp_vault_events_collateral_atoms_check\""
+    ],
+    "position_lp_shares": null
+   }
+  ]
+ }
+]
