@@ -88,10 +88,10 @@ describe("recordV22LogEvents", () => {
     expect(logWarn).not.toHaveBeenCalled();
   });
 
-  it("a non-V22EventWriteError insert rejection is an unexpected bug: warns once with the Error message, no retry, no counter metric", async () => {
+  it("a non-V22EventWriteError insert rejection is an unexpected bug reported as write_failed (retryable, not not_applicable): warns once with the Error message, no retry, no counter metric", async () => {
     insertV22Events.mockRejectedValueOnce(new Error("db down"));
     const r = await recordV22LogEvents({ ...base, signature: "SIGFAILED1234567890", logMessages: logs(EX.fill_clipped_tradecpi.b64), wrapperInstructions: [ix(10)] });
-    expect(r).toEqual({ status: "not_applicable", rows: 0 });
+    expect(r).toEqual({ status: "write_failed", rows: 0 });
     expect(insertV22Events).toHaveBeenCalledTimes(1);
     expect(logWarn).toHaveBeenCalledTimes(1);
     const [msg, ctx] = logWarn.mock.calls[0];
@@ -122,7 +122,7 @@ describe("recordV22LogEvents", () => {
 
   it("decoder throwing (hostile isKnownMarket) is also caught and the call resolves", async () => {
     const r = await recordV22LogEvents({ ...base, isKnownMarket: () => { throw new Error("registry gone"); }, logMessages: logs(EX.fill_clipped_tradecpi.b64), wrapperInstructions: [ix(10)] });
-    expect(r).toEqual({ status: "not_applicable", rows: 0 });
+    expect(r).toEqual({ status: "write_failed", rows: 0 });
     expect(logWarn.mock.calls[0][1]).toMatchObject({ error: "registry gone" });
   });
 
@@ -130,5 +130,24 @@ describe("recordV22LogEvents", () => {
     insertV22Events.mockRejectedValueOnce(new V22EventWriteError("connection reset"));
     const r = await recordV22LogEvents({ ...base, logMessages: logs(EX.fill_clipped_tradecpi.b64), wrapperInstructions: [ix(10)] });
     expect(r).toEqual({ status: "write_failed", rows: 1, slab: M });
+  });
+
+  it("NEVER throws, and an unexpected insert error is a retryable write_failed, not not_applicable (a plain Error and a TypeError)", async () => {
+    for (const e of [new Error("db down"), new TypeError("Cannot read properties of undefined")]) {
+      logWarn.mockClear();
+      insertV22Events.mockRejectedValueOnce(e);
+      await expect(recordV22LogEvents({ ...base, logMessages: logs(EX.fill_clipped_tradecpi.b64), wrapperInstructions: [ix(10)] })).resolves.toEqual({ status: "write_failed", rows: 0 });
+      expect(logWarn).toHaveBeenCalledWith(expect.stringContaining("failed"), expect.objectContaining({ error: e.message }));
+    }
+  });
+
+  it("a throw inside the decode is write_failed, not not_applicable, and is logged (non-Error values too)", async () => {
+    for (const thrown of [new Error("boom"), "string-thrown"]) {
+      logWarn.mockClear();
+      const input = { ...base, wrapperInstructions: [ix(10)], get logMessages(): unknown { throw thrown; } };
+      await expect(recordV22LogEvents(input)).resolves.toEqual({ status: "write_failed", rows: 0 });
+      expect(logWarn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: thrown instanceof Error ? thrown.message : thrown }));
+    }
+    expect(insertV22Events).not.toHaveBeenCalled();
   });
 });
