@@ -9,8 +9,8 @@ import { describe, it, expect } from 'vitest';
 import { cycle } from '../helpers/statsCollectorCycleHarness.js';
 
 describe('StatsCollector cycle bench (50 markets)', () => {
-  it('makes a constant number of DB and RPC calls per cycle, independent of market count', async () => {
-    // Measured on b9ad44d: 5 DB calls, 3 RPC calls for 50 markets. Batched, so a per-market call
+  it('makes exactly 5 DB calls and 3 RPC calls for a 50-market cycle (batched, not per market)', async () => {
+    // Measured on d55fbca: 5 DB calls, 3 RPC calls for 50 markets. Batched, so a per-market call
     // (db >= 55) fails this.
     const r = await cycle();
     expect({ db: r.db, rpc: r.rpc }).toEqual({ db: 5, rpc: 3 });
