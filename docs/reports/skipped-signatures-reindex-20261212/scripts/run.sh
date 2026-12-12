@@ -5,7 +5,11 @@
 export PATH=/opt/homebrew/bin:/usr/bin:/bin
 WT=$1; SECS=${2:-1800}
 H=$(cd "$(dirname "$0")" && pwd)
-O=/tmp/ssn/run; mkdir -p $O/home
+O=/tmp/ssn/run
+# launchctl submit relaunches the job when it exits: a second start would truncate the first run's logs. Run once only;
+# `launchctl remove <label>` after $O/done appears. (Learned the hard way on 2026-12-12.)
+[ -e $O/t0 ] && exit 0
+mkdir -p $O/home
 JWT=$(cat /tmp/ssn/16/service_role.jwt)
 node $H/fwd.mjs 58116 $O/rpc-stats.json & FPID=$!
 node $H/restproxy.mjs 58117 58016 > $O/ssig-http.jsonl 2>&1 & PPID2=$!
