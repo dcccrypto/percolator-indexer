@@ -20,7 +20,11 @@ vi.mock("../../src/parsers/lotScale.js", async (orig) => {
   const actual = await orig<typeof import("../../src/parsers/lotScale.js")>();
   return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
 });
-vi.mock("../../src/parsers/percolatorTxParser.js", () => ({ parsePercolatorFills: m.fills, parsePercolatorLiquidations: m.liqs }));
+vi.mock("../../src/parsers/percolatorTxParser.js", async (orig) => ({
+  parsePercolatorFills: m.fills,
+  parsePercolatorLiquidations: m.liqs,
+  computeFeeUsd: (await orig<typeof import("../../src/parsers/percolatorTxParser.js")>()).computeFeeUsd,
+}));
 vi.mock("../../src/parsers/markPrice.js", () => ({ readMarkPriceE6: m.readMark }));
 vi.mock("../../src/parsers/v22Events.js", () => ({ decodeV22Events: () => [], rawInstructionsFromParsedTx: () => [] }));
 vi.mock("../../src/services/v22LogEvents.js", () => ({ recordV22LogEvents: vi.fn() }));
