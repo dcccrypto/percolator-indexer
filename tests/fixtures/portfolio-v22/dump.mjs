@@ -33,7 +33,7 @@ const accounts = j.result.value
   .sort((a, b) => (a.pubkey < b.pubkey ? -1 : 1));
 const out = {
   source: `devnet getProgramAccounts (read-only) program ${PROGRAM}, filters dataSize 10607 + VERSION 19 @8 + kind 2 @10`,
-  rpc: RPC,
+  rpc: new URL(RPC).host, // host only: never commit a keyed RPC URL
   commitment: "confirmed",
   slot: j.result.context.slot,
   fetchedAt: new Date().toISOString(),

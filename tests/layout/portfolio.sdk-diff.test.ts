@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
-import { parsePortfolioV17, type PortfolioV17 } from "@percolatorct/sdk";
+import { parsePortfolioV17, resolvePortfolioLayout, type PortfolioV17 } from "@percolatorct/sdk";
 import { decodePortfolio, type DecodedPortfolio } from "../../src/layout/portfolio.js";
 import { LAYOUT_V22, REAL_PORTFOLIO_V21, buildPortfolio } from "../helpers/v22Fixtures.js";
 
@@ -41,7 +41,7 @@ const offsets = (fields: readonly F[], base = 0): { off: Record<string, number>;
 };
 const HEADER_LEN = 16; // v16_program.rs:158
 const PROVENANCE: readonly F[] = [["market_group_id", 32], ["portfolio_account_id", 32], ["owner", 32], ["version", 2], ["layout_discriminator", 2]]; // v16.rs:10257-10263
-const BODY_HEAD: readonly F[] = [ // v16.rs:33723-33738, up to legs
+const BODY_HEAD: readonly F[] = [ // v16.rs:33723-33743, up to legs
   ["provenance_header", 100], ["owner", 32], ["capital", 16], ["pnl", 16], ["reserved_pnl", 16],
   ["residual_crystallized_loss_atoms_total", 16], ["residual_spent_principal_atoms_total", 16], ["residual_received_atoms_total", 16],
   ["funding_long_paid_atoms_total", 16], ["funding_long_received_atoms_total", 16], ["funding_short_paid_atoms_total", 16],
@@ -84,7 +84,11 @@ interface RefPortfolio {
 }
 type Outcome<T> = { ok: true; v: T } | { ok: false; why: string };
 
-/** The program's structural decode (header + body + legs, bool/side strictness); not the full validate_active_leg. */
+/**
+ * The program's STRUCTURAL decode: length, header, discriminator, field offsets, bool/side 0/1 strictness. It does not run
+ * the program's semantic checks (bitmap == active flags / HiddenLeg, v16.rs:9129-9140; validate_active_leg :35193), so
+ * many mutated legs below are ones the real program would refuse; they test the byte reads, not program acceptance.
+ */
 function progDecode(d: Uint8Array): Outcome<RefPortfolio> {
   if (d.length !== PROG.accountLen) return { ok: false, why: "len" };
   if (u(d, 0, 8) !== 0x5045_5243_5631_3600n || Number(u(d, 8, 2)) !== PROG.version || d[10] !== PROG.kindPortfolio) return { ok: false, why: "header" };
@@ -108,7 +112,7 @@ function progDecode(d: Uint8Array): Outcome<RefPortfolio> {
     return {
       ok: true,
       v: {
-        version: PROG.version, accountLen: d.length, legStride: PROG.legStride,
+        version: PROG.version, accountLen: PROG.accountLen, legStride: PROG.legStride,
         marketGroupId: key(d, PV.off.market_group_id), portfolioAccountId: key(d, PV.off.portfolio_account_id), provenanceOwner: key(d, PV.off.owner),
         owner: key(d, BH.off.owner), capital: u(d, BH.off.capital, 16), pnl: i128(d, BH.off.pnl), reservedPnl: u(d, BH.off.reserved_pnl, 16),
         feeCredits: i128(d, BH.off.fee_credits), cancelDepositEscrow: u(d, BH.off.cancel_deposit_escrow, 16), lastFeeSlot: u(d, BH.off.last_fee_slot, 8),
@@ -154,7 +158,7 @@ export function diffOne(input: string, d: Uint8Array, withProg = true): { mismat
   add("marketGroupId", iv.marketGroupId, sv.marketGroupId.toBase58(), pv?.marketGroupId);
   add("capital", iv.capital, sv.capital, pv?.capital);
   add("pnl", iv.pnl, sv.pnl, pv?.pnl);
-  add("version", iv.version, iv.version, pv?.version); // SDK exposes VERSION only through its layout table: header byte compare below
+  add("version", iv.version, resolvePortfolioLayout(d, { parser: "sdk-diff" }).version, pv?.version);
   add("accountLen", iv.accountLen, d.length, pv?.accountLen);
   add("legStride", iv.legStride, iv.legStride, pv?.legStride);
   if (withProg && pv) {
@@ -162,6 +166,9 @@ export function diffOne(input: string, d: Uint8Array, withProg = true): { mismat
     add("raw.portfolioAccountId", sv.portfolioAccountId.toBase58(), sv.portfolioAccountId.toBase58(), pv.portfolioAccountId);
     add("raw.provenanceOwner", sv.provenanceOwner.toBase58(), sv.provenanceOwner.toBase58(), pv.provenanceOwner);
     add("raw.reservedPnl", sv.reservedPnl, sv.reservedPnl, pv.reservedPnl);
+    for (const [f, k] of [["residual_crystallized_loss_atoms_total", "residualCrystallizedLossAtomsTotal"], ["residual_spent_principal_atoms_total", "residualSpentPrincipalAtomsTotal"], ["residual_received_atoms_total", "residualReceivedAtomsTotal"], ["funding_long_paid_atoms_total", "fundingLongPaidAtomsTotal"], ["funding_long_received_atoms_total", "fundingLongReceivedAtomsTotal"], ["funding_short_paid_atoms_total", "fundingShortPaidAtomsTotal"], ["funding_short_received_atoms_total", "fundingShortReceivedAtomsTotal"]] as const) {
+      add(`raw.${k}`, sv[k], sv[k], u(d, BH.off[f], 16));
+    }
     add("raw.feeCredits", sv.feeCredits, sv.feeCredits, pv.feeCredits);
     add("raw.cancelDepositEscrow", sv.cancelDepositEscrow, sv.cancelDepositEscrow, pv.cancelDepositEscrow);
     add("raw.lastFeeSlot", sv.lastFeeSlot, sv.lastFeeSlot, pv.lastFeeSlot);
@@ -218,6 +225,7 @@ const legOff = (slot: number, f: string): number => PROG.legsOff + slot * PROG.l
 const U64_MAX = (1n << 64n) - 1n, U128_MAX = (1n << 128n) - 1n, I128_MAX = (1n << 127n) - 1n, I128_MIN = -(1n << 127n), U32_MAX = 0xffff_ffffn;
 const setLeg = (d: Uint8Array, slot: number, v: { assetIndex?: bigint; marketId?: bigint; side?: number; basis?: bigint; band?: number; rent?: bigint; active?: number }): void => {
   d[legOff(slot, "active")] = v.active ?? 1;
+  wr(d, BH.off.active_bitmap, 8, u(d, BH.off.active_bitmap, 8) | (1n << BigInt(slot))); // set this slot's bitmap bit (other mutations may still leave bitmap/flags out of step)
   if (v.assetIndex !== undefined) wr(d, legOff(slot, "asset_index"), 4, v.assetIndex);
   if (v.marketId !== undefined) wr(d, legOff(slot, "market_id"), 8, v.marketId);
   if (v.side !== undefined) d[legOff(slot, "side")] = v.side;
@@ -285,6 +293,8 @@ describe("portfolio decode: indexer vs SDK vs program struct (rc23)", () => {
     const SOURCE_DOMAIN: readonly F[] = [["domain", 4], ["market_id", 8], ...Array.from({ length: 7 }, (_, i) => [`a${i}`, 16] as F), ["fee_last_slot", 8], ...Array.from({ length: 4 }, (_, i) => [`b${i}`, 16] as F)]; // v16.rs:33643-33662
     expect(offsets(SOURCE_DOMAIN).len).toBe(196);
     expect(BH.len + 16 * 217 + 32 * 196).toBeLessThan(10_463);
+    // v16_program.rs:806-866: engine body (HEADER_LEN + 10,463) + matcher config 104 + portfolio id/sequence/expiry 3 x 8.
+    expect(HEADER_LEN + 10_463 + 104 + 3 * 8).toBe(PROG.accountLen);
   });
 
   it(`(a) committed fixtures: v2.1 capture (idx vs SDK) + ${synthetic.length} v2.2 buildPortfolio cases (3-way): 0 mismatches`, () => {
@@ -313,7 +323,7 @@ describe("portfolio decode: indexer vs SDK vs program struct (rc23)", () => {
     expect(legs).toBe(27);
   });
 
-  it(`(c) seeded boundary mutations x ${BASES.length} bases: indexer == SDK on every shared field; deviations from the program are only the pinned ones`, () => {
+  it(`(c) seeded boundary mutations x ${BASES.length} bases: indexer == SDK on every shared field; deviations from the structural program reader are only the pinned ones`, () => {
     const idxVsSdk: Mismatch[] = [];
     const vsProg = new Map<string, Set<string>>(); // mutation -> distinct "field: idx/sdk vs prog" rows
     let cases = 0, accepted = 0;
@@ -339,10 +349,10 @@ describe("portfolio decode: indexer vs SDK vs program struct (rc23)", () => {
     const lenRows = idxVsSdk.filter((m) => m.field === "accept");
     expect(new Set(lenRows.map((m) => m.input.split(" ~ ").pop()))).toEqual(new Set(["len-1", "len+1"]));
     expect(lenRows.every((m) => m.idx === REFUSE && m.sdk === ACCEPT && m.prog === REFUSE && m.matchesProg === "indexer")).toBe(true);
-    // 2) Divergences from the program are exactly: the length rows above, and bytes the program's decode_bool /
+    // 2) Divergences from the structural program reader are exactly: the length rows above, and bytes the program's decode_bool /
     //    decode_side would reject (unreachable: only the program writes these accounts). Both off-chain readers
     //    accept those and agree with each other.
-    const unexpected = [...vsProg.keys()].filter((k) => !LENIENT.test(k) && k !== "len-1" && k !== "len+1");
+    const unexpected = [...vsProg.keys()].filter((k) => !LENIENT.test(k));
     expect(unexpected).toEqual([]);
     for (const [k, rows] of vsProg) {
       if (!LENIENT.test(k)) continue;
