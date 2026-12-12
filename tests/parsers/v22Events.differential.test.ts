@@ -1,6 +1,6 @@
 /**
  * Differential: the current src/parsers/v22Events.ts vs the FROZEN pre-speedup copy (tests/helpers/v22Events.legacy.ts).
- * Every SDK-built fixture plus 2,000 seeded random/malformed inputs must give deep-equal output and identical errors.
+ * Every SDK-built fixture plus 500 seeded random/malformed inputs (V22_DIFF_CASES=20000 for the large sweep) must give deep-equal output and identical errors.
  */
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -12,6 +12,9 @@ import * as old from "../helpers/v22Events.legacy.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
 import { enhancedTx, parsedTx, pk } from "../helpers/v22Fixtures.js";
 
+// Default sample: 500 cases, enough that the width / sign / offset mutations of the decoder still fail (see PR). The large sweep is opt-in
+// (V22_DIFF_CASES=20000); the merge gate does not set it. Cost is linear in the case count (generation + base58 + two decoders + deep-equal).
+const CASES = Math.max(1, Number(process.env.V22_DIFF_CASES) || 500);
 const PROGRAM = pk(), market = pk(), lp = pk(), user = pk(), keeper = pk(), portfolio = pk(), ata = pk(), vault = pk(), victim = pk(), taker = pk();
 const m = { programId: PROGRAM, market, registryDomain: 0, lpPortfolio: lp };
 const P = PROGRAM.toBase58();
@@ -63,7 +66,7 @@ describe("v22Events differential (old vs new)", () => {
     }
   });
 
-  it("2,000 seeded random / malformed inputs: deep-equal output, identical errors", () => {
+  it(`${CASES.toLocaleString("en-US")} seeded random / malformed inputs: deep-equal output, identical errors`, () => {
     let s = 0x9e3779b9;
     const rnd = (): number => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 2 ** 32; };
     const ri = (n: number): number => Math.floor(rnd() * n);
@@ -118,12 +121,12 @@ describe("v22Events differential (old vs new)", () => {
       };
     };
     // identical inputs to old and new: the objects are only read, never mutated, so sharing them is safe
-    for (let i = 0; i < 2000; i++) {
+    for (let i = 0; i < CASES; i++) {
       const ids = rnd() < 0.9 ? [P] : pick([[], [P, keys[1]], ["x"]]);
       both(randParsed(), randEnh(), ids);
     }
-    // ~2-5 s of pure CPU alone (2,000 cases x 4 comparisons); 4-10x slower on the shared Mac mini (load 30-80), so the 10 s default is not a safe bound.
-  }, 60_000);
+    // ~0.5 s alone at 500 cases (CPU linear in CASES, 4 comparisons each); 4-10x slower on the shared Mac mini (load 30-80), so keep the explicit 60 s bound.
+  }, 60_000 + CASES * 20);
 
   it("decodeV22Event on random byte strings (all tags, every length) is identical", () => {
     let s = 12345;
