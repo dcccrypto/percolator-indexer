@@ -106,7 +106,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
 describe("(1) repeated X-Forwarded-For header lines", () => {
-  it("node-server + Hono join two lines with ', ' in arrival order; the last line's last hop is the key", async () => {
+  it("Node (incoming.headers, read by node-server + Hono) joins two lines with ', ' in arrival order; the last line's last hop is the key", async () => {
     seenKeys.length = 0;
     const r = await rawPost(["X-Forwarded-For: 6.6.6.6", "X-Forwarded-For: 1.1.1.1, 203.0.113.7"]);
     expect(r.status).toBe(200);
@@ -114,7 +114,7 @@ describe("(1) repeated X-Forwarded-For header lines", () => {
     expect(seenKeys).toEqual(["203.0.113.7"]);
   });
 
-  it("an edge that appends (to the last line or as a new last line) keeps the key; caller rotating its own lines cannot", async () => {
+  it("an edge that appends a new last line keeps the key; caller rotating its own lines cannot", async () => {
     seenKeys.length = 0;
     const statuses: number[] = [];
     for (let i = 0; i < 6; i++) {
@@ -195,7 +195,7 @@ describe("(4) chain exactly depth long vs depth+1", () => {
 });
 
 describe("(5) depth 0 / missing remoteAddress", () => {
-  it("depth 0 + no remoteAddress -> every caller shares 'unknown-ip', and one flooder 429s the rest", async () => {
+  it("depth 0 + no remoteAddress -> every caller shares 'unknown-ip', and a shared key lets one flooder 429 the rest", async () => {
     const keys = new Set(
       ["1.1.1.1", "2.2.2.2", undefined].map((x) =>
         clientIp({ header: h(x ? { "x-forwarded-for": x } : {}), remoteAddress: undefined, depth: 0 }),
@@ -222,7 +222,7 @@ describe("(5) depth 0 / missing remoteAddress", () => {
     for (const raw of [undefined, "", "  ", "x", "-1", "9"]) expect(trustedProxyDepth(raw, () => {})).toBe(1);
   });
 
-  it("over a real socket getConnInfo returns the peer address, so 'unknown-ip' needs depth 0 AND a missing peer", async () => {
+  it("over a real socket getConnInfo returns the peer address, so 'unknown-ip' needs a missing peer (plus depth 0 or no valid chosen hop)", async () => {
     seenKeys.length = 0;
     const d0 = makeApp(0, 100);
     const srv = await new Promise<ReturnType<typeof serve>>((r) => {
