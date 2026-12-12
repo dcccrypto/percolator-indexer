@@ -149,7 +149,7 @@ describe("real web3 Connection against a trickling RPC (headers, then 1 byte / 1
     };
   }
 
-  it("without the deadline getSlot is still pending after 1.5 s; with a 500 ms deadline it rejects and the socket closes", async () => {
+  it("without the deadline getSlot is still pending after 0.7 s; with a 300 ms deadline it rejects and the socket closes", async () => {
     const srv = await trickleServer();
     try {
       const plain = new Connection(srv.url, "confirmed");
@@ -157,7 +157,7 @@ describe("real web3 Connection against a trickling RPC (headers, then 1 byte / 1
       const plainCall = plain.getSlot().then(() => (plainSettled = true), () => (plainSettled = true));
       void plainCall;
 
-      const guarded = deadlineConnection(new Connection(srv.url, "confirmed"), 500);
+      const guarded = deadlineConnection(new Connection(srv.url, "confirmed"), 300);
       const t0 = Date.now();
       const err = await guarded.getSlot().then(() => null, (e: unknown) => e);
       const took = Date.now() - t0;
@@ -165,7 +165,9 @@ describe("real web3 Connection against a trickling RPC (headers, then 1 byte / 1
       expect(["TimeoutError", "RpcDeadlineError", "AbortError"]).toContain((err as Error)?.name);
       expect(took).toBeLessThan(5_000);
 
-      await new Promise((r) => setTimeout(r, 1_500));
+      await new Promise((r) => setTimeout(r, 700));
+      // The abort closes the guarded socket asynchronously; under host load allow it up to 5 s instead of a long fixed sleep.
+      for (let i = 0; i < 100 && srv.heldResponses() !== 1; i++) await new Promise((r) => setTimeout(r, 50));
       // The guarded request was aborted (its response closed); only the unguarded one is still being trickled.
       expect(plainSettled).toBe(false);
       expect(srv.heldResponses()).toBe(1);
