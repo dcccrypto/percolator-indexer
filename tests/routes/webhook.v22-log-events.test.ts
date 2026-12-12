@@ -3,7 +3,7 @@
  * with `logMessages` present the wrapper's FILL is recorded for a registered market; without them nothing is attempted and
  * nothing is claimed (no events_unknown marker for a feed that never carries logs).
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
@@ -11,15 +11,26 @@ import { encodeBase58 } from "../../src/lib/base58.js";
 const W = vi.hoisted(() => "FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD");
 // Payloads here are hand-built and not modelled as RPC transactions: the chain "confirms" each one as sent (D1 lookup is tested in tests/lib/webhookChainTx.test.ts).
 vi.mock("../../src/lib/webhookChainTx.js", async (orig) => (await import("../helpers/chainTxEcho.js")).chainTxEchoModule(orig as never));
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
-  return { ...actual, config: { ...actual.config, allProgramIds: ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"], webhookSecret: "s3cret" }, eventBus: { publish: vi.fn() }, getConnection: vi.fn(() => ({ getAccountInfo: vi.fn(async () => null) })), withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()), captureException: vi.fn() };
+// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for nine names.
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { createLogger } = await import("@percolatorct/shared/dist/logger.js");
+  return {
+    config: { allProgramIds: ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"], webhookSecret: "s3cret" },
+    eventBus: { publish: vi.fn() },
+    getConnection: vi.fn(() => ({ getAccountInfo: vi.fn(async () => null) })),
+    getSupabase: () => { throw new Error("shared stub: getSupabase() called; mock the db module instead"); },
+    withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
+    captureException: vi.fn(),
+    createLogger,
+    decodeBase58,
+    parseTradeSize,
+  };
 });
 vi.mock("../../src/db/insertTradeRow.js", () => ({ insertTradeRow: vi.fn(), insertTradeRows: vi.fn(async () => []), tradeKey: () => "k" }));
 const { insertV22Events } = vi.hoisted(() => ({ insertV22Events: vi.fn(async (rows: unknown[]) => rows.length) }));
 vi.mock("../../src/db/insertV22Events.js", () => ({ insertV22Events }));
 
-import { webhookRoutes } from "../../src/routes/webhook.js";
 import { noteMarketLayout, resetMarketLayoutNotes } from "../../src/layout/marketVersions.js";
 import { LAYOUT_V22, buildMarket } from "../helpers/v22Fixtures.js";
 
@@ -40,6 +51,10 @@ const send = (body: unknown[], known: string[]) => {
 };
 const logs = (...t: string[]): string[] => [`Program ${W} invoke [1]`, ...t.map((x) => `Program data: ${x}`), `Program ${W} success`];
 const written = () => insertV22Events.mock.calls.flatMap((c) => c[0] as Array<{ kind: string }>).map((r) => r.kind);
+
+// Load the route (the cold import) once, outside the per-test timeout.
+let webhookRoutes: typeof import("../../src/routes/webhook.js").webhookRoutes;
+beforeAll(async () => { ({ webhookRoutes } = await import("../../src/routes/webhook.js")); }, 120_000);
 
 beforeEach(() => { insertV22Events.mockClear(); resetMarketLayoutNotes(); });
 

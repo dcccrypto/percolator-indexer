@@ -10,7 +10,7 @@
  * Pins the unwrap at src/routes/webhook.ts (`unwrapEvictAndTradeIx` in extractTradesFromEnhancedTx). Without it a 119
  * delivery can store 0 rows (lost fill), the victim as trader, the wrong market, or the fill on leg 1.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 
 const H = vi.hoisted(() => ({ PROGRAMS: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB", "6kpg2wi7vwkn7E9rvodXSktYRhna8TWjiZrC1dBek6NM"] }));
@@ -25,15 +25,21 @@ vi.mock("../../src/parsers/lotScale.js", async (orig) => {
   const actual = await orig<typeof import("../../src/parsers/lotScale.js")>();
   return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
 });
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for nine names.
+// The route tree reads only the names below; decodeBase58 / parseTradeSize / createLogger are the real helpers (deep import).
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { createLogger } = await import("@percolatorct/shared/dist/logger.js");
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: H.PROGRAMS, webhookSecret: "s3cret" },
+    config: { allProgramIds: H.PROGRAMS, webhookSecret: "s3cret" },
     eventBus: { publish: vi.fn(), emit: vi.fn(), on: vi.fn() },
     getConnection: vi.fn(() => ({ getAccountInfo, getParsedTransactions })),
+    getSupabase: () => { throw new Error("shared stub: getSupabase() called; mock the db module instead"); },
     withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     captureException: vi.fn(),
+    createLogger,
+    decodeBase58,
+    parseTradeSize,
   };
 });
 vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: vi.fn(async () => undefined) }));
@@ -53,8 +59,11 @@ vi.mock("../../src/db/insertV22Events.js", async (orig) => ({
 }));
 import { decodeBase58 } from "@percolatorct/shared";
 import { insertTradeRows } from "../../src/db/insertTradeRow.js";
-import { webhookRoutes } from "../../src/routes/webhook.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
+
+// Load the route (the cold import) once, outside the per-test timeout.
+let webhookRoutes: typeof import("../../src/routes/webhook.js").webhookRoutes;
+beforeAll(async () => { ({ webhookRoutes } = await import("../../src/routes/webhook.js")); }, 120_000);
 
 const enhanced = JSON.parse(readFileSync(new URL("../fixtures/tradecpi/helius-enhanced.json", import.meta.url), "utf8")).txs as Record<string, any>;
 const PARTIAL = JSON.parse(readFileSync(new URL("../fixtures/tradecpi/partial.json", import.meta.url), "utf8"));
