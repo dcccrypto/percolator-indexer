@@ -5,7 +5,7 @@ Base: `origin/feat/v22-indexer` = `d55fbca015cc29d06ebdaf27cf08f682da8bb24a`. Li
 
 ## Verdict
 
-- **Every indexer write to `markets` honours `metadata_source='manual'`.** Across 152 manual-row checks in 7 scenarios, symbol/name/logo_url changed 0 times. The writers were the real exported ones, driven by a scratch vitest harness through supabase-js -> real PostgREST 16.6 -> a fresh PG16 with 25/25 migrations applied. Only the RPC (a fake Connection on a cached devnet dump) and the DAS/DexScreener fetches were mocked.
+- **Every indexer write to `markets` honours `metadata_source='manual'`.** Across 152 manual-row checks in 7 scenarios, symbol/name/logo_url changed 0 times. The writers were the real exported ones, driven by a scratch vitest harness through supabase-js -> real PostgREST 16.6 -> a fresh PG16 with 25/25 migrations applied. Mocked: the RPC (a fake Connection on a cached devnet dump), the DAS/DexScreener fetches, and `@percolatorct/shared` swapped for `scripts/shared-stub.ts` (logger, withRetry, getNetwork, getConnection; getSupabase is the real supabase-js behind a /rest/v1-stripping pass-through proxy). None of these changes what a write sends.
 - **The guard is in the SQL WHERE clause, not only the candidate filter.** A human PATCH landed between the refresh pass's candidate SELECT and its UPDATE, and it survived. Direct `updateAutoMarketMetadata` calls on manual rows returned `false` and changed 0 rows.
 - **The re-measure matches 4c17b26 exactly.** That was the earlier job, IDX-REPORT-MANUALMETADATAREALPG on 2026-12-11. `git diff --stat 4c17b26 d55fbca -- src supabase scripts package.json` is empty: there are no writer, migration or dependency changes since then, only test files. All counts below were measured again on d55fbca.
 - I opened no PR, because no overwrite exists to give a failing-first test.
@@ -15,7 +15,7 @@ Base: `origin/feat/v22-indexer` = `d55fbca015cc29d06ebdaf27cf08f682da8bb24a`. Li
 | # | path (file:line) | write | guard | can change symbol/name/logo_url? |
 |---|---|---|---|---|
 | W1 | `insertMarketRow` `src/db/insertMarketRow.ts:81` (POST, `metadata_source:'auto'` :83) | INSERT only; on 23505 it reads the row back (:108) and never writes | n/a: INSERT never touches an existing row | no |
-| W1b | registration pass `StatsCollector.registerNewMarkets` -> `doSyncMarkets` (missing-only filter, then W1) | INSERT via W1 | as W1 | no |
+| W1b | registration pass `StatsCollector.registerNewMarkets` `StatsCollector.ts:699` -> `doSyncMarkets` :710 (missing-only filter) -> W1 at :988 | INSERT via W1 | as W1 | no |
 | W2 | metadata refresh `refreshMarketMetadata` `src/services/StatsCollector.ts:491`, candidate `.eq("metadata_source","auto")` :494 | SELECT, then W2b | y (candidate filter plus SQL fence) | only on auto rows |
 | W2b | `updateAutoMarketMetadata` `src/db/insertMarketRow.ts:169` | UPDATE symbol,name,logo_url | **y**: `.eq("metadata_source","auto")` :173 in the WHERE | only on auto rows |
 | W3 | sweep re-enable `StatsCollector.ts:1121` | UPDATE indexer_excluded,status | excludes the 3 columns | no |
@@ -27,6 +27,7 @@ Base: `origin/feat/v22-indexer` = `d55fbca015cc29d06ebdaf27cf08f682da8bb24a`. Li
 | - | migration `20260726191000_clear_guessed_sol_metadata.sql:24` | one-shot UPDATE to UNKNOWN | `metadata_source='auto'` in the predicate | only on auto rows (see M1) |
 
 - No `upsert(... onConflict)` targets `markets` anywhere in src. The only upsert near it is W7, which goes to `market_stats`.
+- `@percolatorct/shared` exports `insertMarket` (writes `markets`), but src never imports it (`git grep insertMarket -- src` hits only comments).
 - Nothing calls `.rpc` to write markets. The only `.rpc` is `volume_24h_by_slab`, which is read-only.
 
 ## Real PG: manual-row before/after per path
@@ -37,7 +38,7 @@ The seeded manual identity is `MAN<i> / Manual market <i> / https://img.invalid/
 |---|---|---|---|---|---|
 | W1 | R1: direct `insertMarketRow` with EVIL identity + logo on 4 manual slabs -> `exists`, `exists_retired`, `exists_other_network`, `exists` | 4 | y | unchanged | none |
 | W1b | R2: `registerNewMarkets`, all 71 devnet markets (65 inserted as `UNKNOWN`/auto) | 6 | y | unchanged | none |
-| W2 | F1: refresh with DexScreener resolving every CA; human PATCH fired mid-pass | 15 | y | unchanged; race row final `HUMAN / Human edit mid-pass / human.png / manual` | none (11 auto rows got new identity) |
+| W2 | F1: refresh with DexScreener resolving every CA; human PATCH fired mid-pass | 15 | y | unchanged; race row final `HUMAN / Human edit mid-pass / human.png / manual` | none (10 auto rows got new identity from the indexer; the 11th auto diff is the race row, changed by the human PATCH while the indexer's UPDATE matched 0) |
 | W2b | F1: `updateAutoMarketMetadata(EVIL)` on 2 manual + race row -> `false` x3 | 16 | y | unchanged | none |
 | W3 | C1A: real `collect()`, all rows excluded | 37 | excludes cols | unchanged | `indexer_excluded` true->false x33, `status` active->paused x13, `updated_at` |
 | W4-W6 | C1B: real `collect()` pass B | 37 | excludes cols | unchanged | `status` ->paused x13, ->closed x4, `indexer_excluded` false->true x4, `updated_at` |
