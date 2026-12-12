@@ -19,9 +19,12 @@ vi.mock('@percolatorct/shared', () => ({
   decodeBase58: vi.fn(),
   parseTradeSize: vi.fn(),
 }));
+// vi.resetModules() re-runs this factory for every load(); cache the real SDK so
+// its (large) module graph is evaluated once, not once per case.
+const sdkCache = vi.hoisted(() => ({ real: undefined as undefined | Record<string, unknown> }));
 vi.mock('@percolatorct/sdk', async (importOriginal) => ({
   // v2.2: the indexer's layout code uses the REAL SDK layout tables; tests override only what they stub.
-  ...(await importOriginal<typeof import('@percolatorct/sdk')>()),
+  ...(sdkCache.real ??= await importOriginal<typeof import('@percolatorct/sdk')>()),
   parseEngine: vi.fn(), parseConfig: vi.fn(), parseParams: vi.fn(), parseAllAccounts: vi.fn(),
   isV17Account: vi.fn(), parseWrapperConfigV17: vi.fn(), parseAssetOracleProfileV17: vi.fn(),
   detectSlabLayout: vi.fn(),
@@ -33,23 +36,26 @@ vi.mock('@percolatorct/sdk', async (importOriginal) => ({
 // it.each row is not charged the cold import (load() re-evaluates after resetModules).
 beforeAll(async () => { await import('../../src/services/StatsCollector.js'); }, 120_000);
 
-async function load(name: string, v: string) {
+// Both interval vars are read at module scope, so one fresh import per env value
+// proves both constants (half the loads of one import per variable).
+async function load(v: string) {
   vi.resetModules();
-  vi.stubEnv(name, v);
+  vi.stubEnv('STATS_COLLECT_INTERVAL_MS', v);
+  vi.stubEnv('STATS_AUTOCLOSE_INTERVAL_MS', v);
   return import('../../src/services/StatsCollector.js');
 }
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe('interval env parsing', () => {
   it.each(['0x10', '1e3', '1.5', '2147483648', '86400001', '99999999999', '-5', '0', 'abc', ' '])('rejects %j', async (v) => {
-    const m = await load('STATS_COLLECT_INTERVAL_MS', v);
+    const m = await load(v);
     expect(m.COLLECT_INTERVAL_MS).toBe(60_000);
-    const a = await load('STATS_AUTOCLOSE_INTERVAL_MS', v);
-    expect(a.AUTOCLOSE_INTERVAL_MS).toBe(600_000);
+    expect(m.AUTOCLOSE_INTERVAL_MS).toBe(600_000);
   });
   it.each([['5000', 5000], [' 30000 ', 30000], ['86400000', 86_400_000]])('accepts %j', async (v, n) => {
-    expect((await load('STATS_COLLECT_INTERVAL_MS', v)).COLLECT_INTERVAL_MS).toBe(n);
-    expect((await load('STATS_AUTOCLOSE_INTERVAL_MS', v)).AUTOCLOSE_INTERVAL_MS).toBe(n);
+    const m = await load(v);
+    expect(m.COLLECT_INTERVAL_MS).toBe(n);
+    expect(m.AUTOCLOSE_INTERVAL_MS).toBe(n);
   });
   it('unset keeps defaults', async () => {
     vi.resetModules();
