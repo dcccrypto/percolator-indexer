@@ -7,6 +7,8 @@
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 H=$(cd "$(dirname "$0")" && pwd); . "$H/env.sh"
 NAME=$1; MIN=${2:-60}; O=$H/out/$NAME; mkdir -p "$O" "$D/home"
+# launchctl submit restarts the job when it exits: never run twice into the same out dir (a rerun truncates the DB).
+[ -e "$O/start" ] && { sleep 3600; exit 0; }
 P() { "$PG/psql" -h "$D" -p "$PGPORT_S" -U postgres -d "$DB" -X -q -v ON_ERROR_STOP=1 "$@"; }
 P -c "TRUNCATE trades, v22_events, skipped_signatures, trade_indexer_cursor, market_stats, lp_vault_events, lp_vault_positions, lp_vault_sync_cursor, markets CASCADE" > "$O/truncate.log" 2>&1
 PREST_PORT=$PREST_PORT D=$D DB=$DB PGPORT_S=$PGPORT_S bash "$H/prest.sh" > "$O/prest.log" 2>&1 & PREST_PID=$!
