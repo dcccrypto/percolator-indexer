@@ -13,7 +13,9 @@
  * Per asset it compares (a) the price the poll (TradeIndexerPolling.readMarkPriceFromSlab), stream (readMarkPriceE6)
  * and webhook (parseMarkPriceE6FromAccountBytes) paths store when the fallback runs, against (b) the SDK decode
  * of that asset's oracle profile (parseAssetOracleProfileV17(...).markEwmaE6, recorded in the fixture at capture
- * time and re-decoded here), plus a literal-offset read (profile +168) that does not go through the SDK parser.
+ * time and re-decoded here), plus a literal profile +168 read. The slot/profile offsets come from the SDK geometry,
+ * so they are anchored to chain separately: each asset's profile mark is within 1% of its own effective_price (a
+ * different on-chain field), and the cfg mark @248 equals asset 0's profile mark.
  *
  * Today the fallback is not reached on any of the 15 assets: every effective_price is in (0, 1e12). So the
  * fallback is forced by overwriting the asset's effective_price with 0 and with 1e12 (the two rejected cases).
@@ -32,7 +34,7 @@ vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: 
 import { TradeIndexerPolling } from "../../src/services/TradeIndexer.js";
 import { readAssetEffectivePriceE6, readMarkPriceE6 } from "../../src/parsers/markPrice.js";
 import { parseMarkPriceE6FromAccountBytes } from "../../src/routes/webhook.js";
-import { perTokenPrice, resetLotExpCache } from "../../src/parsers/lotScale.js";
+import { resetLotExpCache } from "../../src/parsers/lotScale.js";
 
 interface LiveAsset { asset: number; lot_exp: number; effective_price_e6: string; sdk_profile_mark_ewma_e6: string }
 interface LiveMarket { slab: string; len: number; slot_count: number; cfg_mark_ewma_248_e6: string; data: string; assets: LiveAsset[] }
@@ -99,11 +101,13 @@ describe("live devnet capture 2026-12-12 (slot 532411277): every v2.2 multi-asse
     expect(notEffective.map((c) => c.label)).toEqual([]);
   });
 
-  it.each(cases)("$label: SDK profile decode at capture == re-decode == literal profile+168 read", (c) => {
+  it.each(cases)("$label: SDK profile decode at capture == re-decode == literal profile+168 read, and within 1% of effective_price", (c) => {
     const d = Buffer.from(c.data, "base64");
     expect(d.readBigUInt64LE(effOff(d, c.asset)).toString()).toBe(c.effective_price_e6);
     expect(parseAssetOracleProfileV17(d, profileOff(d, c.asset)).markEwmaE6.toString()).toBe(c.sdk_profile_mark_ewma_e6);
     expect(d.readBigUInt64LE(profileOff(d, c.asset) + PROFILE_EWMA_OFF).toString()).toBe(c.sdk_profile_mark_ewma_e6);
+    const mark = Number(c.sdk_profile_mark_ewma_e6), eff = Number(c.effective_price_e6);
+    expect(Math.abs(mark - eff) / eff).toBeLessThan(0.01);
   });
 
   for (const [why, forced] of [["0", 0n], ["1e12 (out of range)", PRICE_CAP]] as const) {
@@ -113,7 +117,8 @@ describe("live devnet capture 2026-12-12 (slot 532411277): every v2.2 multi-asse
       expect(readAssetEffectivePriceE6(d, c.asset)).toBeNull(); // the fallback is what runs
       const mark = BigInt(c.sdk_profile_mark_ewma_e6);
       expect(mark > 0n && mark < PRICE_CAP).toBe(true);
-      const perToken = perTokenPrice(mark, c.lot_exp);
+      expect(c.lot_exp).toBe(0); // every captured asset; per-token = e6 / 1e6 (lot_exp > 0 is not on devnet today)
+      const perToken = Number(mark) / 1_000_000;
       expect(await allPaths(d, c.slab, c.asset)).toEqual({ poll: perToken, stream: Number(mark), webhook: perToken });
     });
   }
