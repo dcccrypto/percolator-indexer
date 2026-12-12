@@ -79,22 +79,30 @@ const conn = fakeConnection();
 const supa = fakeSupabase();
 
 vi.mock("dotenv/config", () => ({}));
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
-  return {
-    ...actual,
-    config: { ...actual.config, webhookUrl: "", rpcUrl: "", programId: "11111111111111111111111111111111", allProgramIds: ["11111111111111111111111111111111"] },
-    createLogger: () => h.logger,
-    initSentry: () => {},
-    captureException: () => {},
-    addBreadcrumb: () => {},
-    getSupabase: () => supa,
-    getConnection: () => conn,
-    withRetry: async (fn: () => Promise<unknown>) => fn(),
-    sendCriticalAlert: async () => {},
-    sendInfoAlert: async () => {},
-  };
-});
+// The health path only needs these few exports of @percolatorct/shared. Stubbing the package (instead of spreading the
+// real one) keeps its heavy transitive imports (Sentry, supabase-js, ...) out of this file's import, which was ~8 s.
+// Anything else src reads on this path would throw "no export defined on the mock", so a new dependency cannot slip in.
+vi.mock("@percolatorct/shared", () => ({
+  config: { webhookUrl: "", rpcUrl: "", programId: "11111111111111111111111111111111", allProgramIds: ["11111111111111111111111111111111"] },
+  createLogger: () => h.logger,
+  initSentry: () => {},
+  captureException: () => {},
+  addBreadcrumb: () => {},
+  getSupabase: () => supa,
+  getConnection: () => conn,
+  getPrimaryConnection: () => conn,
+  getFallbackConnection: () => conn,
+  withRetry: async (fn: () => Promise<unknown>) => fn(),
+  sendCriticalAlert: async () => {},
+  sendInfoAlert: async () => {},
+  decodeBase58: () => new Uint8Array(),
+  parseTradeSize: () => ({ sizeValue: 0n, side: "long" }),
+  eventBus: { on() {}, off() {}, emit() {}, publish() {}, subscribe() {} },
+  createAtlasWs: () => ({ start() {}, stop() {}, close() {} }),
+  AtlasWs: class { start() {} stop() {} close() {} },
+}));
+// index.ts imports ./lib/sentryScrub.js, which imports @sentry/node (~2.5 s); SENTRY_DSN is empty here so it is never called.
+vi.mock("@sentry/node", () => ({ getClient: () => undefined, getGlobalScope: () => ({ addEventProcessor() {} }) }));
 vi.mock("@hono/node-server", () => ({
   serve: (opts: { fetch: (req: Request) => Promise<Response> }, cb?: (i: { port: number }) => void) => {
     h.fetch = opts.fetch;
