@@ -1,5 +1,5 @@
 import { breakerAlertPolls, createBreakerTracker, fetchParsedTxsTolerant } from "../lib/tolerantTxFetch.js";
-import { recordSkippedSignatures } from "../lib/skippedSignatures.js";
+import { recordSkippedSignatures, type SkippedSignature } from "../lib/skippedSignatures.js";
 import { Connection, PublicKey, type ParsedTransactionWithMeta } from "@solana/web3.js";
 import { IX_TAG, detectSlabLayout, isV17Account, parseWrapperConfigV17, V17_HEADER_LEN } from "@percolatorct/sdk";
 import { config, getConnection, getMarkets, eventBus, decodeBase58, withRetry, createLogger, captureException } from "@percolatorct/shared";
@@ -33,6 +33,14 @@ class CtxReadRetry extends Error {
 const breakerTracker = createBreakerTracker(breakerAlertPolls(), (slab, polls) => {
   logger.error("ALERT: cursor held by the mass-skip circuit breaker for consecutive polls: signatures are unreadable and are NOT being skipped; investigate the RPC / reader", { slab, consecutivePolls: polls });
   captureException(new Error(`indexer cursor held by mass-skip breaker for ${polls} consecutive polls (slab ${slab})`), { tags: { context: "indexer-breaker-held" }, extra: { slab, polls } });
+});
+
+/** Skip signatures buffered in the currently held poll window, per slab (what a held window would have recorded on commit). */
+const heldWindowPending = new Map<string, string[]>();
+/** Alert when a slab's trade window has stayed held (not committed) for K consecutive polls. Mass-skip holds are excluded (breakerTracker covers them). */
+const heldWindowTracker = createBreakerTracker(breakerAlertPolls(), (slab, polls) => {
+  logger.error("ALERT: trade cursor held for consecutive polls: this window has not committed, so its trades are not indexed past the hold and skips found in it are not yet recorded", { slab, consecutivePolls: polls, pendingSkips: heldWindowPending.get(slab) ?? [] });
+  captureException(new Error(`indexer trade window held for ${polls} consecutive polls (slab ${slab})`), { tags: { context: "indexer-window-held" }, extra: { slab, polls, pendingSkips: heldWindowPending.get(slab) ?? [] } });
 });
 
 /**
@@ -296,13 +304,16 @@ export class TradeIndexerPolling {
     if (validSigs.length === 0) {
       // No valid txs in this window but signatures were fetched — safe to advance.
       this.lastSignature.set(slabAddress, signatures[0].signature);
+      heldWindowTracker.clear(slabAddress);
+      heldWindowPending.delete(slabAddress);
       return;
     }
 
     let indexed = 0;
     let batchFailed = false;
     let holdCursor = false;
-    const pass: { earlier: Set<string>; incomplete: boolean; stored?: Map<string, StoredLeg[]> | null } = { earlier: new Set<string>(), incomplete: false }; // oldest-first: everything in `earlier` precedes the current tx
+    let massSkipHeld = false;
+    const pass: { earlier: Set<string>; incomplete: boolean; stored?: Map<string, StoredLeg[]> | null; skips?: SkippedSignature[] } = { earlier: new Set<string>(), incomplete: false, skips: [] }; // oldest-first: everything in `earlier` precedes the current tx
 
     // Fetch transactions in Helius-supported historical batches instead of
     // parallel single-tx calls. This reduces request bursts and avoids 429 loops.
@@ -318,11 +329,13 @@ export class TradeIndexerPolling {
       );
       if (fetched.skipped.length > 0) {
         pass.incomplete = true; // an unreadable earlier tx may have changed a position unseen
-        // Durable + loud: FULL signature and slab, counter, DB table (or JSONL fallback). Re-index from there.
-        await recordSkippedSignatures(
-          fetched.skipped.map((sk) => ({ signature: sk.signature, source: "trade-indexer" as const, slab: slabAddress, error: sk.error })),
+        // Durable + loud, but only once this window commits: buffered here, written at the commit below.
+        // A re-fetched (abandoned) window would otherwise record rows for signatures the cursor never passed.
+        pass.skips!.push(
+          ...fetched.skipped.map((sk) => ({ signature: sk.signature, source: "trade-indexer" as const, slab: slabAddress, error: sk.error })),
         );
       }
+      if (fetched.massSkip) massSkipHeld = true;
       if (fetched.massSkip) breakerTracker.held(slabAddress);
       else if (!fetched.failed) breakerTracker.clear(slabAddress);
       if (fetched.massSkip) {
@@ -379,12 +392,24 @@ export class TradeIndexerPolling {
     // #147: Only commit the cursor after the full batch is fetched and processed.
     // If any batch fetch failed we leave the cursor in place so the next poll retries.
     if (!batchFailed && !holdCursor) {
+      if (pass.skips && pass.skips.length > 0) await recordSkippedSignatures(pass.skips);
       this.lastSignature.set(slabAddress, signatures[0].signature);
+      heldWindowTracker.clear(slabAddress);
+      heldWindowPending.delete(slabAddress);
+    } else if (!massSkipHeld) {
+      heldWindowPending.set(slabAddress, (pass.skips ?? []).map((s) => s.signature));
+      heldWindowTracker.held(slabAddress);
     }
 
     if (indexed > 0) {
       logger.info("Trades indexed", { count: indexed, slabAddress: slabAddress.slice(0, 8) });
     }
+  }
+
+  /** Buffer a skip row into the poll window when there is one (written on commit); else record at once. */
+  private async recordSkip(pass: { skips?: SkippedSignature[] }, row: SkippedSignature): Promise<void> {
+    if (pass.skips) pass.skips.push(row);
+    else await recordSkippedSignatures([row]);
   }
 
   private async processTransaction(
@@ -396,7 +421,7 @@ export class TradeIndexerPolling {
      * Oldest-first pass state: signatures of this slab's window already indexed before this one, and
      * whether any earlier one could not be (failed / unreadable / skipped), which makes a tag 44 unresolvable.
      */
-    pass: { earlier: Set<string>; incomplete: boolean; stored?: Map<string, StoredLeg[]> | null } = { earlier: new Set(), incomplete: false },
+    pass: { earlier: Set<string>; incomplete: boolean; stored?: Map<string, StoredLeg[]> | null; skips?: SkippedSignature[] } = { earlier: new Set(), incomplete: false },
   ): Promise<boolean> {
     if (!tx.meta || tx.meta.err) return false;
 
@@ -560,7 +585,7 @@ export class TradeIndexerPolling {
         touched.add(reduceKey);
         if (!resolution.ok) {
           // Never a warn-only miss: durable + loud + retryable (skipped_signatures, #212).
-          await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: resolution.reason }]);
+          await this.recordSkip(pass, { signature, source: "trade-indexer", slab: slabAddress, error: resolution.reason });
           continue;
         }
         const price = await resolveFallbackPrice(reduce.assetIndex); // tag 44: no matcher CPI, effective_price is its only exact source
@@ -768,7 +793,7 @@ export class TradeIndexerPolling {
 
     if (unverified.length > 0) {
       // Fill not decodable (or strict policy): nothing written, signature kept for re-index.
-      await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: `TradeCpi ${unverified[0]}`.slice(0, 480) }]);
+      await this.recordSkip(pass, { signature, source: "trade-indexer", slab: slabAddress, error: `TradeCpi ${unverified[0]}`.slice(0, 480) });
     }
     if (retryNeeded) {
       // Transport failure reading the matcher context: do not write a size that can never be

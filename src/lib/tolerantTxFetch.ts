@@ -99,7 +99,7 @@ export interface TxFetcher<T> {
 export interface TolerantFetchResult<T> {
   /** Same length and order as the input; null = not found OR skipped. */
   txs: (T | null)[];
-  /** Signatures skipped because they are unreadable by this client. */
+  /** Signatures skipped because they are unreadable by this client. Always empty when `failed` is true (a failed batch accepts no skips). */
   skipped: { signature: string; error: string }[];
   /** True if a non-poison failure happened: the caller must NOT advance its cursor. */
   failed: boolean;
@@ -142,7 +142,7 @@ export async function fetchParsedTxsTolerant<T>(
           txs.push(null);
           continue;
         }
-        return { txs: [...txs, ...sigs.slice(txs.length).map(() => null)], skipped, failed: true, error: err };
+        return { txs: [...txs, ...sigs.slice(txs.length).map(() => null)], skipped: [], failed: true, error: err };
       }
     }
     if (!skipsAcceptable(skipped.length, readOk)) {
