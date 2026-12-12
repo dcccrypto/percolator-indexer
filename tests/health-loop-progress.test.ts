@@ -137,13 +137,23 @@ async function health(): Promise<{ code: number; status: string }> {
   return out!;
 }
 
-/** Advance `min` fake minutes, sampling /health every 15 s; returns the seconds until the first non-200, or null. */
-async function secondsUntilUnhealthy(min: number): Promise<number | null> {
-  for (let s = 15; s <= min * 60; s += 15) {
-    await vi.advanceTimersByTimeAsync(15_000);
+/**
+ * Advance `min` fake minutes, sampling /health every `stepS` seconds (default 15); returns the seconds until the
+ * first non-200, or null. The healthy controls pass a coarser step: a stall persists, so sampling once a minute still
+ * catches it, and each sample costs real CPU in the loops that run on the fake clock.
+ */
+async function secondsUntilUnhealthy(min: number, stepS = 15): Promise<number | null> {
+  for (let s = stepS; s <= min * 60; s += stepS) {
+    await vi.advanceTimersByTimeAsync(stepS * 1000);
     if ((await health()).code !== 200) return s;
   }
   return null;
+}
+
+/** The stall-budget check used by both stall tests. */
+function expectDetectedWithin(t: number | null, budgetS: number): void {
+  expect(t).not.toBeNull();
+  expect(t!).toBeLessThanOrEqual(budgetS);
 }
 
 beforeEach(() => {
@@ -174,13 +184,13 @@ afterEach(() => {
 describe("HEALTH-STALL: /health reflects loop progress, not only loop activity", { timeout: 120_000 }, () => {
   it("control: a healthy indexer stays 200 ok for 30 minutes", async () => {
     await loadIndex();
-    expect(await secondsUntilUnhealthy(30)).toBeNull();
+    expect(await secondsUntilUnhealthy(30, 60)).toBeNull();
   });
 
   it("control: no markets to poll is not a stall (200 ok for 30 minutes)", async () => {
     h.marketRows = false;
     await loadIndex();
-    expect(await secondsUntilUnhealthy(30)).toBeNull();
+    expect(await secondsUntilUnhealthy(30, 60)).toBeNull();
   });
 
   it("every trade-poll read held (deadline rejects each): 503 degraded within the 15-min budget, ok again after", async () => {
@@ -189,8 +199,7 @@ describe("HEALTH-STALL: /health reflects loop progress, not only loop activity",
     h.fault = "trade-reads-hang";
     // Before the fix: null after 30 minutes (each failed pass beat in `finally`, and each failed market beat too).
     const t = await secondsUntilUnhealthy(30);
-    expect(t).not.toBeNull();
-    expect(t!).toBeLessThanOrEqual(15 * 60 + 60);
+    expectDetectedWithin(t, 15 * 60 + 60);
     expect((await health()).status).toBe("degraded");
     h.fault = "none";
     await vi.advanceTimersByTimeAsync(6 * 60_000); // the next 5-min poll pass succeeds
@@ -203,11 +212,22 @@ describe("HEALTH-STALL: /health reflects loop progress, not only loop activity",
     h.fault = "stats-throws";
     // Before the fix: null after 30 minutes (collect() beat in `finally` even when it threw).
     const t = await secondsUntilUnhealthy(30);
-    expect(t).not.toBeNull();
-    expect(t!).toBeLessThanOrEqual(10 * 60 + 60);
+    expectDetectedWithin(t, 10 * 60 + 60);
     expect((await health()).status).toBe("degraded");
     h.fault = "none";
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect(await health()).toEqual({ code: 200, status: "ok" });
+  });
+
+  it("negative control: the stall budget is enforced (a threshold ignored or loosened makes the check fail)", async () => {
+    await loadIndex();
+    expect(await secondsUntilUnhealthy(3)).toBeNull();
+    h.fault = "stats-throws";
+    const t = await secondsUntilUnhealthy(30);
+    expectDetectedWithin(t, 10 * 60 + 60); // the real budget holds
+    // Detection is not instant: a stall is only reported after the budget, so a tighter threshold must fail.
+    expect(() => expectDetectedWithin(t, 60)).toThrow();
+    // And a run that never reports a stall (what the pre-fix code did) must fail the same check.
+    expect(() => expectDetectedWithin(null, 10 * 60 + 60)).toThrow();
   });
 });
