@@ -1,0 +1,52 @@
+diff --git a/tests/services/EventStreamService.indexing.test.ts b/tests/services/EventStreamService.indexing.test.ts
+index 7dff613..909eda3 100644
+--- a/tests/services/EventStreamService.indexing.test.ts
++++ b/tests/services/EventStreamService.indexing.test.ts
+@@ -93,7 +93,7 @@ beforeEach(() => {
+   m.rawIxs.mockReturnValue([]);
+   m.decodeV22.mockReturnValue([]);
+   m.insertV22.mockResolvedValue(undefined);
+-  m.recordLog.mockResolvedValue(undefined);
++  m.recordLog.mockResolvedValue({ status: "not_applicable", rows: 0 });
+   m.skipped.mockResolvedValue(undefined);
+   m.blocked.mockReturnValue(false);
+   m.insertRows.mockImplementation(async (rows: any[]) => rows);
+diff --git a/tests/services/EventStreamService.legParity.test.ts b/tests/services/EventStreamService.legParity.test.ts
+index 3affafa..eb9c789 100644
+--- a/tests/services/EventStreamService.legParity.test.ts
++++ b/tests/services/EventStreamService.legParity.test.ts
+@@ -16,7 +16,7 @@ vi.mock("../../src/db/insertTradeRow.js", () => ({
+ }));
+ vi.mock("../../src/parsers/markPrice.js", () => ({ readMarkPriceE6: vi.fn(async () => 2_000_000) }));
+ vi.mock("../../src/db/insertV22Events.js", () => ({ insertV22Events: vi.fn() }));
+-vi.mock("../../src/services/v22LogEvents.js", () => ({ recordV22LogEvents: vi.fn() }));
++vi.mock("../../src/services/v22LogEvents.js", () => ({ recordV22LogEvents: vi.fn(async () => ({ status: "not_applicable", rows: 0 })) }));
+ vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: vi.fn() }));
+ vi.mock("../../src/blocklist.js", () => ({ isBlockedSlab: () => false }));
+ 
+diff --git a/tests/services/EventStreamService.streamLegIndex.killers.test.ts b/tests/services/EventStreamService.streamLegIndex.killers.test.ts
+index 2a071d9..eea30fe 100644
+--- a/tests/services/EventStreamService.streamLegIndex.killers.test.ts
++++ b/tests/services/EventStreamService.streamLegIndex.killers.test.ts
+@@ -23,7 +23,7 @@ vi.mock("../../src/parsers/lotScale.js", async (orig) => {
+ vi.mock("../../src/parsers/percolatorTxParser.js", () => ({ parsePercolatorFills: m.fills, parsePercolatorLiquidations: m.liqs }));
+ vi.mock("../../src/parsers/markPrice.js", () => ({ readMarkPriceE6: m.readMark }));
+ vi.mock("../../src/parsers/v22Events.js", () => ({ decodeV22Events: () => [], rawInstructionsFromParsedTx: () => [] }));
+-vi.mock("../../src/services/v22LogEvents.js", () => ({ recordV22LogEvents: vi.fn() }));
++vi.mock("../../src/services/v22LogEvents.js", () => ({ recordV22LogEvents: vi.fn(async () => ({ status: "not_applicable", rows: 0 })) }));
+ vi.mock("../../src/parsers/matcherFill.js", () => ({ resolveCpiLeg: m.resolveCpi }));
+ vi.mock("../../src/lib/matcherCtx.js", () => ({ makeMatcherContextReader: () => vi.fn() }));
+ vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: m.skipped }));
+diff --git a/tests/services/TradeIndexer.processTx.test.ts b/tests/services/TradeIndexer.processTx.test.ts
+index d4546bb..6860cd2 100644
+--- a/tests/services/TradeIndexer.processTx.test.ts
++++ b/tests/services/TradeIndexer.processTx.test.ts
+@@ -37,7 +37,7 @@ vi.mock('../../src/db/storedLegs.js', async (orig) => ({
+ vi.mock('../../src/parsers/matcherFill.js', async (orig) => ({ ...(await orig<typeof import('../../src/parsers/matcherFill.js')>()), resolveCpiLeg: m.resolveCpiLeg }));
+ vi.mock('../../src/parsers/markPrice.js', () => ({ readAssetEffectivePriceE6: m.effective }));
+ vi.mock('../../src/lib/skippedSignatures.js', () => ({ recordSkippedSignatures: m.skipped, assertSkippedSignatureSinkReady: vi.fn() }));
+-vi.mock('../../src/services/v22LogEvents.js', () => ({ recordV22LogEvents: vi.fn() }));
++vi.mock('../../src/services/v22LogEvents.js', () => ({ recordV22LogEvents: vi.fn(async () => ({ status: "not_applicable", rows: 0 })) }));
+ 
+ import { TradeIndexerPolling } from '../../src/services/TradeIndexer.js';
+ 
