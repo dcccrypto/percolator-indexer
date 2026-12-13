@@ -1,0 +1,273 @@
+{
+  "queryTrades M6 (newest first) -> TradeHistory display": [
+    {
+      "id": "00000000-0000-0000-0006-000000000012",
+      "raw": "0.000003200000000000000000",
+      "shown": 3.1999999999999997e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000011",
+      "raw": "0.000003100000000000000000",
+      "shown": 3.1e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000010",
+      "raw": "0.000003000000000000000000",
+      "shown": 3e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000009",
+      "raw": "0.000002900000000000000000",
+      "shown": 2.9e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000008",
+      "raw": "0.000002800000000000000000",
+      "shown": 2.7999999999999998e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000007",
+      "raw": "0.000002700000000000000000",
+      "shown": 2.7e-12
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000006",
+      "raw": "2.6",
+      "shown": 0.0000026
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000005",
+      "raw": "2.5",
+      "shown": 0.0000025
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000004",
+      "raw": "2.4",
+      "shown": 0.0000024
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000003",
+      "raw": "2.3",
+      "shown": 0.0000023
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000002",
+      "raw": "2.2",
+      "shown": 0.0000022
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000001",
+      "raw": "2.1",
+      "shown": 0.0000021000000000000002
+    },
+    {
+      "id": "00000000-0000-0000-0006-000000000000",
+      "raw": "2.0",
+      "shown": 0.000002
+    }
+  ],
+  "queryTraderTradesPage A -> dashboard raw": {
+    "total": 7,
+    "prices": [
+      "2.6",
+      "2.5",
+      "2.4",
+      "2.3",
+      "2.2",
+      "2.1",
+      "2.0"
+    ]
+  },
+  "queryTraderTradesPage B -> dashboard raw": {
+    "total": 6,
+    "prices": [
+      "0.000003200000000000000000",
+      "0.000003100000000000000000",
+      "0.000003000000000000000000",
+      "0.000002900000000000000000",
+      "0.000002800000000000000000",
+      "0.000002700000000000000000"
+    ]
+  },
+  "queryCandlesAggregated 1h anchor": {
+    "nBars": 12,
+    "firstClose": 0.0000021,
+    "lastClose": 0.0000032,
+    "maxHigh": 0.0000032,
+    "minLow": 0.0000021,
+    "volSum": 39000000,
+    "anchorDependent": false,
+    "closes": [
+      0.0000021,
+      0.0000022,
+      0.0000023,
+      0.0000024,
+      0.0000025,
+      0.0000026,
+      0.0000027,
+      0.0000028,
+      0.0000029,
+      0.000003,
+      0.0000031,
+      0.0000032
+    ]
+  },
+  "queryLastTradeSeed anchor": {
+    "price": 0.0000032,
+    "anchorDependent": false
+  },
+  "queryCandlesAggregated 1h anchorNull": {
+    "nBars": 12,
+    "firstClose": 0.0000021,
+    "lastClose": 0.0000032,
+    "maxHigh": 0.0000032,
+    "minLow": 0.0000021,
+    "volSum": 39000000,
+    "anchorDependent": false,
+    "closes": [
+      0.0000021,
+      0.0000022,
+      0.0000023,
+      0.0000024,
+      0.0000025,
+      0.0000026,
+      0.0000027,
+      0.0000028,
+      0.0000029,
+      0.000003,
+      0.0000031,
+      0.0000032
+    ]
+  },
+  "queryLastTradeSeed anchorNull": {
+    "price": 0.0000032,
+    "anchorDependent": false
+  },
+  "queryCandlesAggregated 1h lotUnknown": {
+    "nBars": 12,
+    "firstClose": 0.0000021,
+    "lastClose": 0.0000032,
+    "maxHigh": 0.0000032,
+    "minLow": 0.0000021,
+    "volSum": 39000000,
+    "anchorDependent": false,
+    "closes": [
+      0.0000021,
+      0.0000022,
+      0.0000023,
+      0.0000024,
+      0.0000025,
+      0.0000026,
+      0.0000027,
+      0.0000028,
+      0.0000029,
+      0.000003,
+      0.0000031,
+      0.0000032
+    ]
+  },
+  "queryLastTradeSeed lotUnknown": {
+    "price": 0.0000032,
+    "anchorDependent": false
+  },
+  "queryStatsAggregate (all markets)": {
+    "marketCount": 2,
+    "uniqueTraders": 3,
+    "trades24h": 16,
+    "volume24hRaw": "625"
+  },
+  "queryLeaderboard 24h": [
+    {
+      "trader": "PLXTraderC111111111111111111111111111111111",
+      "tradeCount": 4,
+      "totalVolume": 600,
+      "lastTradeAt": "2026-12-13T14:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderA111111111111111111111111111111111",
+      "tradeCount": 6,
+      "totalVolume": 25.55,
+      "lastTradeAt": "2026-12-13T05:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderB111111111111111111111111111111111",
+      "tradeCount": 6,
+      "totalVolume": 0.00008495,
+      "lastTradeAt": "2026-12-13T19:22:51.056Z"
+    }
+  ],
+  "queryLeaderboard 7d": [
+    {
+      "trader": "PLXTraderC111111111111111111111111111111111",
+      "tradeCount": 4,
+      "totalVolume": 600,
+      "lastTradeAt": "2026-12-13T14:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderA111111111111111111111111111111111",
+      "tradeCount": 7,
+      "totalVolume": 26.05,
+      "lastTradeAt": "2026-12-13T05:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderB111111111111111111111111111111111",
+      "tradeCount": 6,
+      "totalVolume": 0.00008495,
+      "lastTradeAt": "2026-12-13T19:22:51.056Z"
+    }
+  ],
+  "queryLeaderboard alltime": [
+    {
+      "trader": "PLXTraderC111111111111111111111111111111111",
+      "tradeCount": 4,
+      "totalVolume": 600,
+      "lastTradeAt": "2026-12-13T14:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderA111111111111111111111111111111111",
+      "tradeCount": 7,
+      "totalVolume": 26.05,
+      "lastTradeAt": "2026-12-13T05:22:51.056Z"
+    },
+    {
+      "trader": "PLXTraderB111111111111111111111111111111111",
+      "tradeCount": 6,
+      "totalVolume": 0.00008495,
+      "lastTradeAt": "2026-12-13T19:22:51.056Z"
+    }
+  ],
+  "queryTraderStatsAggregate A": {
+    "totalTrades": 7,
+    "longTrades": 4,
+    "shortTrades": 3,
+    "totalVolume": "26050000",
+    "totalFees": "0",
+    "feesRecorded": 0,
+    "tradesMissingPrice": 0,
+    "uniqueMarkets": 1,
+    "firstTradeAt": "2026-12-12T14:22:51.056Z",
+    "lastTradeAt": "2026-12-13T05:22:51.056Z"
+  },
+  "queryTraderStatsAggregate B": {
+    "totalTrades": 6,
+    "longTrades": 3,
+    "shortTrades": 3,
+    "totalVolume": "84",
+    "totalFees": "0",
+    "feesRecorded": 0,
+    "tradesMissingPrice": 0,
+    "uniqueMarkets": 1,
+    "firstTradeAt": "2026-12-13T14:22:51.056Z",
+    "lastTradeAt": "2026-12-13T19:22:51.056Z"
+  },
+  "tradeFeed poll": {
+    "n": 1
+  },
+  "tradeFeed emitted": [
+    {
+      "id": "00000000-0000-0000-0006-000000000012",
+      "price": 0.0000032,
+      "priceLotExp": 0
+    }
+  ]
+}
