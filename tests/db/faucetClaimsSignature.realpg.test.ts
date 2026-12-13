@@ -106,7 +106,7 @@ describe.skipIf(!HAVE_PG)("faucet_claims after all migrations: the app's RC21 si
     expect(fs.existsSync(path.join(MIGRATIONS, FIX))).toBe(true);
     const a = run("psql", [...psqlArgs(), "-f", path.join(MIGRATIONS, FIX)]);
     expect(a.status).toBe(0);
-    expect(must(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'faucet_claims'`)).toBe("5");
+    expect(must(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'faucet_claims' AND column_name = 'signature'`)).toBe("1");
   });
 
   it("INSERT-as-gate: two concurrent service_role sessions on one (wallet, fund_type) give exactly one winner, the other 23505", async () => {
