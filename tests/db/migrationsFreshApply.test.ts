@@ -31,8 +31,8 @@ describe("supabase/migrations fresh apply", () => {
   });
 
   it("no markets column is added after the last markets_with_stats rebuild (the baseline view must replay)", () => {
-    // The baseline's CREATE OR REPLACE VIEW markets_with_stats AS SELECT m.*, s.* re-expands m.* on every
-    // apply. A markets column added after the view was last rebuilt shifts the s.* columns, and a second
+    // The baseline's CREATE OR REPLACE VIEW markets_with_stats AS SELECT m.*, s.volume_24h, ... re-expands m.* on every
+    // apply. A markets column added after the view was last rebuilt shifts the s.* columns that follow it, and a second
     // apply of the baseline fails: "cannot change name of view column "volume_24h" to ..." (measured on
     // PG16 with a later ADD COLUMN, and on a DB where keeper_status was added by hand after the view).
     // So every file that adds a markets column must be followed (in it or a later file) by a DROP+CREATE
