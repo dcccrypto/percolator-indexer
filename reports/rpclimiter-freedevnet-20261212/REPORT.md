@@ -9,7 +9,13 @@ No src edits and no PR. Harness: `run.mts` (live), `sim.mts` (clock), `summarize
 - **Confound:** another agent job's devnet fetcher (`scratch-mfsdk/fetch.mjs`, pid 60060, not mine) shared this IP during the runs (`out/other-alive.log`, alive in every 10 s sample of r1x). Before the runs, public devnet already answered `getSlot` with 429 "Connection rate limits exceeded". These numbers are "free devnet from a shared IP", which is what the indexer gets on a shared host.
 
 ## Results per rate
-RESULTS_TABLE
+| run | interval (target) | wall s | HTTP req / RPC calls | HTTP req/s | 429 (HTTP + in-body) | other err | wire p50/p95 ms (200 only) | logical calls ok/n, p50/p95 ms | tx fetched (tx/s) | limiter saw 429 | market steps ok/total | call-start gap p50 ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| r05x | 250 ms (4.0/s) | 626 | 363 / 3369 | 0.58 | 291 + 58 = 96.14% | 0 | gSFA 390/1240; batch -/- | gSFA 14/14 1253/4242; gPTs 0/84 | 0 (0/s) | 84 | 0/14 | 8547 |
+| r1x | 125 ms (8.0/s) | 604 | 363 / 3351 | 0.6 | 311 + 39 = 96.42% | 0 | gSFA 452/577; batch -/- | gSFA 13/13 1121/8383; gPTs 0/78 | 0 (0/s) | 78 | 0/13 | 8436 |
+| r2x | 62 ms (16.1/s) | 601 | 348 / 3165 | 0.58 | 282 + 53 = 96.26% | 0 | gSFA 447/631; batch -/- | gSFA 13/14 1074/8272; gPTs 0/78 | 0 (0/s) | 79 | 0/13 | 8521 |
+
+All three runs: 0 tx/s. The 429 share (96.1–96.4%), HTTP req/s (0.58–0.60) and call-start gap (8.4–8.5 s) do not move with the interval.
 
 Wire p50/p95 counts only clean 200 answers ("-" = none clean). A logical call is one limiter slot; web3's internal retries inside it are extra HTTP requests.
 
@@ -19,7 +25,7 @@ Wire p50/p95 counts only clean 200 answers ("-" = none clean). A logical call is
 - The limiter saw 78 rate-limit errors against 350 wire 429s (22%). Its backoff (500 ms, push of the shared slot) applies only after web3 has given up.
 - Idle time after a call ending in a limiter-level 429 was p50 1003 ms: withRetry's 1 s floor dominates the limiter's 500 ms. After a clean call it was 0 ms. The call-start gap p50 was 8.4 s against the configured 125 ms. The configured rate never binds on this endpoint: the loop spends its time in retry sleeps (0.6 HTTP req/s at an 8/s target).
 
-**Fairness across markets:** no single market is starved. They all starve equally. Markets run in a fixed sequence, and a failed step holds that market's cursor and moves on (no skip, no reorder). At 1x every market got 1–2 steps and committed 0 (max no-progress = whole run for all 8). The 60-call burst at 300 s (60/60 answered 429) does not show in the buckets because the loop was already at ~96% 429. A burst cannot pin one market, because the order is fixed and every market gets its turn after each step. Uneven luck within one run would show in `markets[].fail`. It did not: 1–2 failures each.
+**Fairness across markets:** no single market is starved. They all starve equally. Markets run in a fixed sequence, and a failed step holds that market's cursor and moves on (no skip, no reorder). At every rate every market got 1–2 steps and committed 0 (max no-progress = whole run for all 8). The 60-call burst at 300 s (60/60 answered 429) does not show in the buckets because the loop was already at ~96% 429. A burst cannot pin one market, because the order is fixed and every market gets its turn after each step. Uneven luck within one run would show in `markets[].fail`. It did not: 1–2 failures each.
 
 **Clock-step guard (`sim.mts`, real RpcLimiter, fake mono/wall clocks, 80 ms calls, 125 ms interval):**
 
@@ -30,10 +36,10 @@ Wire p50/p95 counts only clean 200 answers ("-" = none clean). A logical call is
 | +60 s wall jump, timers advance | 1 / 4 | 125 / 125 | 8 / 8 | 125 (excl. the sleep) |
 | −60 s NTP step | 1 / 4 | 125 / 125 | 8 / 8 | 205 |
 
-The guard holds: a backward step costs at most one extra call time, never a 60 s stall. A forward jump with paused timers lets reserved-but-sleeping callers overlap new ones for about 1 s (12 starts in 1 s with 4 callers, 9 with 1). That overshoot is bounded and one-off. TradeIndexer has one caller in flight (sequential poll and prefetch), so live impact is at most one early call. Not a bug. The live jump run (`jump1x`) was LIVE_JUMP.
+The guard holds: a backward step costs at most one extra call time, never a 60 s stall. A forward jump with paused timers lets reserved-but-sleeping callers overlap new ones for about 1 s (12 starts in 1 s with 4 callers, 9 with 1). That overshoot is bounded and one-off. TradeIndexer has one caller in flight (sequential poll and prefetch), so live impact is at most one early call. Not a bug. The live jump run (`jump1x`) was stopped unrun (over budget). The sim covers it.
 
 ## Recommended rate
-None of the three settings gets under 1% 429 on free public devnet from this host, and tx/s does not depend on the setting: 0 tx fetched at every rate, because the loop never gets past the batch fetch. The interval is not what limits throughput here. What limits it:
+**None of 62/125/250 ms gets under 1% 429** on free public devnet from this host, and tx/s does not depend on the setting: 0 tx fetched at every rate, because the loop never gets past the batch fetch. The interval is not what limits throughput here. What limits it:
 1. One limiter slot is one *logical* call, but `getParsedTransactions(10)` is a JSON-RPC batch of 10 `getTransaction`. Devnet counts it as 10 calls against its per-method limit (`TradeIndexer.ts:204` TX_BATCH_SIZE 10, `rpcLimiter.ts:92` PACED list). At 125 ms that allows up to 80 getTransaction/s on the wire.
 2. The hidden web3 retries above.
 
