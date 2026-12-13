@@ -1,0 +1,17 @@
+BEGIN
+                                                            QUERY PLAN                                                             
+-----------------------------------------------------------------------------------------------------------------------------------
+ Insert on lp_vault_positions  (cost=0.00..1.00 rows=0 width=0) (actual time=98.261..98.262 rows=0 loops=1)
+   Conflict Resolution: UPDATE
+   Conflict Arbiter Indexes: lp_vault_positions_pkey
+   Tuples Inserted: 0
+   Conflicting Tuples: 500
+   Buffers: shared hit=7297 dirtied=20 written=20
+   ->  Function Scan on json_populate_recordset  (cost=0.00..1.00 rows=100 width=439) (actual time=3.162..26.286 rows=500 loops=1)
+ Planning:
+   Buffers: shared hit=68
+ Planning Time: 0.209 ms
+ Execution Time: 98.462 ms
+(11 rows)
+
+ROLLBACK

@@ -49,7 +49,7 @@ q1() { P -At -c "$1"; }
 # ---- inputs ----
 HOTREG=$(q1 "select registry from lp_vault_positions group by 1 order by count(*) desc, 1 limit 1")
 MEDREG=$(q1 "with g as (select registry, count(*) c from lp_vault_positions group by 1) select registry from g order by c, registry offset (select count(*)/2 from g) limit 1")
-read -r HOTPR HOTPU HOTPN < <(q1 "select registry||' '||user_wallet||' '||event_count from lp_vault_positions order by event_count desc, 1,2 limit 1")
+read -r HOTPR HOTPU HOTPN < <(q1 "select registry||' '||user_wallet||' '||event_count from lp_vault_positions order by event_count desc, registry, user_wallet limit 1")
 read -r MEDPR MEDPU MEDPN < <(q1 "select registry||' '||user_wallet||' '||event_count from lp_vault_positions order by event_count, registry, user_wallet offset 50000 limit 1")
 read -r P99R P99U P99N < <(q1 "select registry||' '||user_wallet||' '||event_count from lp_vault_positions order by event_count desc, registry, user_wallet offset 1000 limit 1")
 HOTOPEN=$(q1 "select count(*) from lp_vault_positions where network='$N' and registry='$HOTREG' and (lp_shares>0 or onchain_lp_shares>0)")

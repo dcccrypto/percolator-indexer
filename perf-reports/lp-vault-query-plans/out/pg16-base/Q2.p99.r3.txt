@@ -1,0 +1,22 @@
+                                                                                                    QUERY PLAN                                                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=38.08..38.10 rows=1 width=32) (actual time=0.953..0.954 rows=1 loops=1)
+   Buffers: shared hit=132
+   ->  Subquery Scan on _t  (cost=2.71..38.04 rows=17 width=226) (actual time=0.158..0.641 rows=113 loops=1)
+         Buffers: shared hit=132
+         ->  Limit  (cost=2.71..37.87 rows=17 width=266) (actual time=0.153..0.603 rows=113 loops=1)
+               Buffers: shared hit=132
+               ->  Incremental Sort  (cost=2.71..37.87 rows=17 width=266) (actual time=0.152..0.596 rows=113 loops=1)
+                     Sort Key: lp_vault_events.slot, lp_vault_events.signature, lp_vault_events.ix_index
+                     Presorted Key: lp_vault_events.slot
+                     Full-sort Groups: 4  Sort Method: quicksort  Average Memory: 33kB  Peak Memory: 33kB
+                     Buffers: shared hit=132
+                     ->  Index Scan using idx_lp_vault_events_position on lp_vault_events  (cost=0.55..37.10 rows=17 width=266) (actual time=0.028..0.535 rows=113 loops=1)
+                           Index Cond: ((network = 'devnet'::text) AND (registry = 'b37433910bcb25e4f6a875a54a0e63943489c055d1ca'::text) AND (user_wallet = 'c95912231fafe3f1f8c7849ef2542c9bb52619c4f6d9'::text))
+                           Buffers: shared hit=120
+ Planning:
+   Buffers: shared hit=204
+ Planning Time: 0.677 ms
+ Execution Time: 0.997 ms
+(18 rows)
+

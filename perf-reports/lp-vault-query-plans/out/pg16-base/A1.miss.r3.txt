@@ -1,0 +1,13 @@
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.42..8.47 rows=1 width=251) (actual time=0.021..0.021 rows=0 loops=1)
+   Buffers: shared hit=3
+   ->  Index Scan using idx_lp_vault_positions_market_user on lp_vault_positions  (cost=0.42..8.47 rows=1 width=251) (actual time=0.020..0.020 rows=0 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (market_slab = '60651d1a418aff312c1be95866d1af3b6e49d4e3b952'::text) AND (user_wallet = 'nobody'::text))
+         Buffers: shared hit=3
+ Planning:
+   Buffers: shared hit=162
+ Planning Time: 0.792 ms
+ Execution Time: 0.041 ms
+(9 rows)
+

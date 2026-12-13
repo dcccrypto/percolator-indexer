@@ -1,0 +1,13 @@
+                                                                                           QUERY PLAN                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=8.48..8.50 rows=1 width=32) (actual time=0.070..0.071 rows=1 loops=1)
+   Buffers: shared hit=7
+   ->  Index Scan using lp_vault_positions_pkey on lp_vault_positions  (cost=0.42..8.44 rows=1 width=295) (actual time=0.033..0.034 rows=1 loops=1)
+         Index Cond: ((network = 'devnet'::text) AND (registry = '90c1be7f26697e1190a9cea38326f886798ae2c82d15'::text) AND (user_wallet = '344b84ffaf2f7e1b6099cb3acff1de065d7d715d3cf9'::text))
+         Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=198
+ Planning Time: 2.978 ms
+ Execution Time: 0.124 ms
+(9 rows)
+
