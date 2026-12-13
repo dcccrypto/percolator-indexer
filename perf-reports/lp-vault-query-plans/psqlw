@@ -1,0 +1,2 @@
+#!/bin/bash
+exec /opt/homebrew/opt/postgresql@${PGV:-16}/bin/psql -h ${LVQP_D:-/tmp/idx-lvqp-1213} -p ${LVQP_PORT:-55671} -U postgres -X -d lvqp "$@"
