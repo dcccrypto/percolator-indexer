@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { Keypair, Message, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
+import { Message, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
 import {
   encodeDepositToLpVault,
   encodeExecuteRedemption,
@@ -92,7 +93,8 @@ const loadTx = (sig: string): NormTx => normalizeRpcTransaction(sig, loadRpc(sig
 
 // ── synthetic builders ──────────────────────────────────────────────────────
 
-const pk = (): string => Keypair.generate().publicKey.toBase58();
+// Any 32 bytes is a valid address for these fixtures; skipping ed25519 key derivation keeps account generation cheap.
+const pk = (): string => new PublicKey(randomBytes(32)).toBase58();
 const u64le = (v: bigint): Uint8Array => {
   const b = new Uint8Array(8);
   new DataView(b.buffer).setBigUint64(0, v, true);
@@ -380,6 +382,9 @@ class FakeChain implements LpVaultChain {
   raceSig: SigInfo | null = null;
   /** getTransaction call count (#231: proves what a pass did and did not re-read). */
   reads = 0;
+  private index = new Map<string, number>();
+  private indexed: SigInfo[] | null = null;
+  private indexedLen = -1;
 
   add(tx: NormTx): void {
     this.txs.set(tx.signature, tx);
@@ -387,13 +392,24 @@ class FakeChain implements LpVaultChain {
   }
   async listRegistries(): Promise<RegistryInfo[]> { return [FXUC]; }
   async getSignatures(_a: string, o: { until?: string; before?: string; limit: number }): Promise<SigInfo[]> {
-    let list = this.sigs;
-    if (o.before) list = list.slice(list.findIndex((s) => s.signature === o.before) + 1);
+    // Index lookups instead of findIndex + whole-list slice copies: the 20_001-junk drain pages the full list ~220 times.
+    const at = (sig: string): number => {
+      if (this.indexed !== this.sigs || this.indexedLen !== this.sigs.length) {
+        this.index = new Map(this.sigs.map((s, i) => [s.signature, i]));
+        this.indexed = this.sigs;
+        this.indexedLen = this.sigs.length;
+      }
+      return this.index.get(sig) ?? -1;
+    };
+    let start = 0;
+    let end = this.sigs.length;
+    if (o.before) start = at(o.before) + 1; // unknown `before` -> index -1 -> from 0, same as findIndex + 1
     if (o.until) {
-      const i = list.findIndex((s) => s.signature === o.until);
-      if (i >= 0) list = list.slice(0, i);
+      const i = at(o.until);
+      if (i >= start) end = i; // i < start (or -1): `until` not within the remaining list -> no cut
     }
-    return list.slice(0, o.limit);
+    const list = this.sigs.slice(start, Math.min(end, start + o.limit));
+    return list;
   }
   async getTransaction(sig: string): Promise<NormTx | null> { this.reads++; return this.txs.get(sig) ?? null; }
   async getClaim(): Promise<OnchainClaim> {
