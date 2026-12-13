@@ -4,9 +4,10 @@ dockerfilePath = "Dockerfile"
 
 [deploy]
 startCommand = "node dist/index.js"
-# /health (src/index.ts:228) is 503 until start() is ready and when the RPC/DB probe or a polling loop is stale.
-# The platform reads it at deploy time only: a new deploy that never turns healthy is not promoted.
-# It does not restart a live service that goes unhealthy; only a process exit triggers the restart policy.
+# /health (src/index.ts:228) is 503 until start() is ready, when getSlot fails, when the DB probe throws or
+# times out, or when a polling loop is stale. Checked at deploy time only, on the port in PORT: the server
+# listens on INDEXER_PORT (default 3002), so PORT must equal it. A deploy that never turns healthy is not
+# promoted. A live service that goes unhealthy is not restarted; only a process exit triggers the restart policy.
 healthcheckPath = "/health"
 healthcheckTimeout = 300
 restartPolicyType = "ON_FAILURE"
