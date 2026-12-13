@@ -30,6 +30,29 @@ describe("supabase/migrations fresh apply", () => {
     expect(files.indexOf(adds[0])).toBeLessThan(check);
   });
 
+  it("no markets column is added after the last markets_with_stats rebuild (the baseline view must replay)", () => {
+    // The baseline's CREATE OR REPLACE VIEW markets_with_stats AS SELECT m.*, s.* re-expands m.* on every
+    // apply. A markets column added after the view was last rebuilt shifts the s.* columns, and a second
+    // apply of the baseline fails: "cannot change name of view column "volume_24h" to ..." (measured on
+    // PG16 with a later ADD COLUMN, and on a DB where keeper_status was added by hand after the view).
+    // So every file that adds a markets column must be followed (in it or a later file) by a DROP+CREATE
+    // of the view; today that is 20260726190000 and 20260726191500, both before 20260726192000.
+    const addsMarketsColumn = /ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?markets\b[^;]*?\bADD\s+(?!CONSTRAINT\b)/gi;
+    const rebuildsView = /DROP VIEW IF EXISTS (?:public\.)?markets_with_stats\b[^;]*;\s+CREATE VIEW (?:public\.)?markets_with_stats\b/gi;
+    let notRebuilt: string[] = [];
+    const adders: string[] = [];
+    for (const f of files) {
+      const sql = noStrings(live(f));
+      const lastAdd = Math.max(-1, ...[...sql.matchAll(addsMarketsColumn)].map((m) => m.index ?? -1));
+      const lastRebuild = Math.max(-1, ...[...sql.matchAll(rebuildsView)].map((m) => m.index ?? -1));
+      if (lastAdd >= 0) adders.push(f);
+      if (lastAdd >= 0) notRebuilt.push(f);
+      if (lastRebuild > lastAdd) notRebuilt = [];
+    }
+    expect(adders).toEqual(expect.arrayContaining(["20260726190000_market_metadata_source.sql", "20260726191500_markets_keeper_status_column.sql"]));
+    expect(notRebuilt).toEqual([]);
+  });
+
   it("20261012090000 adds size_provenance and its CHECK idempotently", () => {
     const sql = live("20261012090000_trade_size_provenance.sql");
     expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS size_provenance TEXT;/);
