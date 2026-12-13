@@ -1,0 +1,32 @@
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Insert on lp_vault_events  (cost=15129.00..21244.34 rows=0 width=0) (actual time=17854.311..17854.315 rows=0 loops=1)
+   Conflict Resolution: NOTHING
+   Conflict Arbiter Indexes: lp_vault_events_pkey
+   Tuples Inserted: 30000
+   Conflicting Tuples: 0
+   Buffers: shared hit=347855 read=11835 dirtied=6280 written=1201, temp read=2601 written=2601
+   WAL: records=92790 bytes=16725012
+   ->  Hash Join  (cost=15129.00..21244.34 rows=15663 width=385) (actual time=2306.965..5497.809 rows=30000 loops=1)
+         Hash Cond: ((k.network = p.network) AND (k.registry = p.registry) AND (k.user_wallet = p.user_wallet))
+         Buffers: shared hit=1973 read=4542, temp read=2601 written=2601
+         ->  Hash Join  (cost=5477.00..7662.25 rows=30000 width=101) (actual time=834.612..1554.771 rows=30000 loops=1)
+               Hash Cond: (((g.g * 7919) % 100000) = k.k)
+               Buffers: shared read=1664, temp read=784 written=784
+               ->  Function Scan on generate_series g  (cost=0.00..300.00 rows=30000 width=4) (actual time=2.112..4.547 rows=30000 loops=1)
+               ->  Hash  (cost=2664.00..2664.00 rows=100000 width=101) (actual time=832.381..832.382 rows=100000 loops=1)
+                     Buckets: 65536  Batches: 2  Memory Usage: 7002kB
+                     Buffers: shared read=1664, temp written=739
+                     ->  Seq Scan on lp_vault_positions_keys k  (cost=0.00..2664.00 rows=100000 width=101) (actual time=0.033..371.107 rows=100000 loops=1)
+                           Buffers: shared read=1664
+         ->  Hash  (cost=5851.00..5851.00 rows=100000 width=142) (actual time=1471.349..1471.349 rows=100000 loops=1)
+               Buckets: 65536  Batches: 4  Memory Usage: 4778kB
+               Buffers: shared hit=1973 read=2878, temp written=1480
+               ->  Seq Scan on lp_vault_positions p  (cost=0.00..5851.00 rows=100000 width=142) (actual time=0.018..638.450 rows=100000 loops=1)
+                     Buffers: shared hit=1973 read=2878
+ Planning:
+   Buffers: shared hit=362 read=14
+ Planning Time: 2.445 ms
+ Execution Time: 17854.722 ms
+(28 rows)
+

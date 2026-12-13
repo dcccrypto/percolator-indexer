@@ -1,0 +1,24 @@
+                                                                                                                QUERY PLAN                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=585.29..585.30 rows=1 width=32) (actual time=47.629..47.630 rows=1 loops=1)
+   Buffers: shared hit=971
+   ->  Subquery Scan on _t  (cost=2.50..584.55 rows=293 width=226) (actual time=0.183..24.727 rows=1000 loops=1)
+         Buffers: shared hit=971
+         ->  Limit  (cost=2.50..581.62 rows=293 width=266) (actual time=0.176..24.353 rows=1000 loops=1)
+               Buffers: shared hit=971
+               ->  Incremental Sort  (cost=2.50..581.62 rows=293 width=266) (actual time=0.175..24.292 rows=1000 loops=1)
+                     Sort Key: lp_vault_events.slot, lp_vault_events.signature, lp_vault_events.ix_index
+                     Presorted Key: lp_vault_events.slot
+                     Full-sort Groups: 32  Sort Method: quicksort  Average Memory: 33kB  Peak Memory: 33kB
+                     Buffers: shared hit=971
+                     ->  Index Scan using idx_lp_vault_events_position on lp_vault_events  (cost=0.55..568.44 rows=293 width=266) (actual time=0.052..23.902 rows=1001 loops=1)
+                           Index Cond: ((network = 'devnet'::text) AND (registry = '90c1be7f26697e1190a9cea38326f886798ae2c82d15'::text) AND (user_wallet = '344b84ffaf2f7e1b6099cb3acff1de065d7d715d3cf9'::text) AND (slot >= 414912846))
+                           Filter: (ROW(slot, signature, ix_index) > ROW(414912846, '22acd79d721215768541181beb53c43568d0ac9cb0fd22cc09973498f5c7cea31475887e5dfe5be23809bffe'::text, 0))
+                           Rows Removed by Filter: 1
+                           Buffers: shared hit=959
+ Planning:
+   Buffers: shared hit=212
+ Planning Time: 48.667 ms
+ Execution Time: 47.700 ms
+(20 rows)
+

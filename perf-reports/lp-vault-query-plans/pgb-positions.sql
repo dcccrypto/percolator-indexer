@@ -9,7 +9,7 @@ SELECT network, registry, user_wallet, market_slab, lp_mint,
        CASE WHEN random() < 0.1 THEN 0 ELSE lp_shares + 1 END, pending_redeem_shares,
        cost_basis_atoms, realized_pnl_atoms, total_deposited_atoms + 1, total_redeemed_atoms, basis_known, inconsistency,
        transfer_detected_slot, onchain_lp_shares, 530000000, event_count + 1, 530000000, now()
-FROM lp_vault_positions_keys WHERE k = :k
+FROM lp_vault_positions p JOIN lp_vault_positions_keys kk USING (network, registry, user_wallet) WHERE kk.k = :k
 ON CONFLICT (network, registry, user_wallet) DO UPDATE SET
   market_slab = EXCLUDED.market_slab, lp_mint = EXCLUDED.lp_mint, lp_shares = EXCLUDED.lp_shares,
   pending_redeem_shares = EXCLUDED.pending_redeem_shares, cost_basis_atoms = EXCLUDED.cost_basis_atoms,

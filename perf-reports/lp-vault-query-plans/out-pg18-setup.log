@@ -1,0 +1,66 @@
+waiting for server to start.... done
+server started
+psql:/Users/khubair/agent-work/wt/J-20261213-IDX-PERF-REPORT-LPVAULTQUERYPLANSREALPG/perf-reports/lp-vault-query-plans/stub.sql:37: WARNING:  "wal_level" is insufficient to publish logical changes
+HINT:  Set "wal_level" to "logical" before creating subscriptions.
+migrations applied:       25
+idx_lp_vault_events_position : CREATE INDEX idx_lp_vault_events_position ON public.lp_vault_events USING btree (network, registry, user_wallet, slot)
+idx_lp_vault_positions_market_user : CREATE INDEX idx_lp_vault_positions_market_user ON public.lp_vault_positions USING btree (network, market_slab, user_wallet)
+lp_vault_events_pkey : CREATE UNIQUE INDEX lp_vault_events_pkey ON public.lp_vault_events USING btree (signature, ix_index)
+lp_vault_positions_pkey : CREATE UNIQUE INDEX lp_vault_positions_pkey ON public.lp_vault_positions USING btree (network, registry, user_wallet)
+lp_vault_sync_cursor_pkey : CREATE UNIQUE INDEX lp_vault_sync_cursor_pkey ON public.lp_vault_sync_cursor USING btree (network, registry)
+ setseed 
+---------
+ 
+(1 row)
+
+psql:seed.sql:13: NOTICE:  table "s_reg" does not exist, skipping
+psql:seed.sql:13: NOTICE:  table "s_wallet" does not exist, skipping
+psql:seed.sql:13: NOTICE:  table "s_pos" does not exist, skipping
+DROP TABLE
+SELECT 60
+ALTER TABLE
+UPDATE 60
+UPDATE 1
+SELECT 80000
+SELECT 100000
+ALTER TABLE
+UPDATE 100000
+UPDATE 100000
+INSERT 0 1005545
+INSERT 0 100000
+VACUUM
+VACUUM
+     t     |  count  
+-----------+---------
+ positions |  100000
+ open      |   64869
+ events    | 1005545
+(3 rows)
+
+                   registry                   |  pos  |   ev   
+----------------------------------------------+-------+--------
+ b37433910bcb25e4f6a875a54a0e63943489c055d1ca | 33802 | 352088
+ c8a7c7c976ffbde6b49cc0c637798c33ad87b1ec5f60 | 13728 | 150708
+ 70787ffa399780871348267dc346c40fefabc30264bf |  8104 |  78413
+ 28733f2b98c28d18e80ea7b6b3fd11c9c437755e7679 |  5575 |  55610
+ 766536548816baf5668fa354770e4e44049e41194ecc |  4171 |  39660
+(5 rows)
+
+ maxev | med 
+-------+-----
+  8666 |   2
+(1 row)
+
+     sz     |              relname               
+------------+------------------------------------
+ 209 MB     | idx_lp_vault_events_position
+ 17 MB      | idx_lp_vault_positions_market_user
+ 405 MB     | lp_vault_events
+ 156 MB     | lp_vault_events_pkey
+ 30 MB      | lp_vault_positions
+ 17 MB      | lp_vault_positions_pkey
+ 0 bytes    | lp_vault_sync_cursor
+ 8192 bytes | lp_vault_sync_cursor_pkey
+(8 rows)
+
+SEED18DONE

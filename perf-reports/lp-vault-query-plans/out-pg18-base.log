@@ -1,0 +1,149 @@
+hot registry b37433910bcb25e4f6a875a54a0e63943489c055d1ca open=21889 ; median registry fbbe6e32094267ff9b12b074910a2e940dc07e707a7d open=249 ; all open=64869
+hot position 90c1be7f26697e1190a9cea38326f886798ae2c82d15/344b84ffaf2f7e1b6099cb3acff1de065d7d715d3cf9 events=8666 ; p99 position events=113 ; median position events=2
+Q2.p99 median=0.931ms (loadEvents p99 position)
+Q2.med median=0.157ms (loadEvents median position)
+Q2.hot TOTAL=1585.378ms over 9 pages
+Q3 median=0.132ms (loadPosition)
+Q5.med median=4.419ms (listOpenPositions median registry)
+Q5.hot TOTAL=7910.303ms over 22 pages
+Q6 TOTAL=42299.879ms over 65 pages
+loadEventsMany chunks: 649
+Q7.c0.p0 median=14.270ms (loadEventsMany chunk 0 page 1)
+Q7.c0.p1 median=4.754ms (loadEventsMany chunk 0 page 2)
+Q7.c162.p0 median=27.147ms (loadEventsMany chunk 162 page 1)
+Q7.c162.p1 median=25.456ms (loadEventsMany chunk 162 page 2)
+Q7.c324.p0 median=26.034ms (loadEventsMany chunk 324 page 1)
+Q7.c324.p1 median=5.544ms (loadEventsMany chunk 324 page 2)
+Q7.c486.p0 median=5.427ms (loadEventsMany chunk 486 page 1)
+Q7.c486.p1 median=3.182ms (loadEventsMany chunk 486 page 2)
+Q7.c647.p0 median=32.143ms (loadEventsMany chunk 647 page 1)
+Q7.c647.p1 median=5.253ms (loadEventsMany chunk 647 page 2)
+Q7.c648.p0 median=4.166ms (loadEventsMany chunk 648 page 1)
+Q7.c648.p1 median=1.400ms (loadEventsMany chunk 648 page 2)
+A1.hit median=0.073ms (app earn position (hit))
+A1.miss median=0.052ms (app earn position (miss))
+Q1 median=0.648ms (upsertEvents 3 rows (1 dup))
+Q4 median=0.675ms (writePosition 1 row)
+Q8 median=133.746ms (writePositions 500 rows)
+
+id            desc                                             median_ms  min_ms                  max_ms    shared_hit  shared_read  plan
+Q2.p99        loadEvents p99 position                          0.931      0.806                   2.639     132         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.med        loadEvents median position                       0.157      0.150                   0.208     18          0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p0     loadEvents hot position page 0                   11.174     8.049                   184.429   976         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p1     loadEvents hot position page 1                   49.033     10.073                  134.391   1929        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p2     loadEvents hot position page 2                   75.353     16.846                  177.957   2884        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p3     loadEvents hot position page 3                   148.622    21.619                  222.466   3831        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p4     loadEvents hot position page 4                   183.809    86.039                  219.944   4788        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p5     loadEvents hot position page 5                   255.650    233.128                 364.957   5750        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p6     loadEvents hot position page 6                   263.089    115.205                 456.210   6705        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p7     loadEvents hot position page 7                   404.751    264.104                 552.630   7655        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.p8     loadEvents hot position page 8                   193.897    126.793                 480.161   8293        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q2.hot.TOTAL  loadEvents hot position (all pages)              1585.378   sum of 9 page medians
+Q3            loadPosition                                     0.132      0.118                   0.142     7           0            Index Scan using lp_vault_positions_pkey
+Q5.med        listOpenPositions median registry                4.419      3.201                   15.094    415         0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 157
+Q5.hot.p0     listOpenPositions hot registry page 0            102.139    71.838                  137.856   1605        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 569
+Q5.hot.p1     listOpenPositions hot registry page 1            197.155    91.186                  252.209   3152        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 1084
+Q5.hot.p2     listOpenPositions hot registry page 2            218.259    167.968                 244.825   4726        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 1628
+Q5.hot.p3     listOpenPositions hot registry page 3            236.222    81.142                  271.618   6322        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 2189
+Q5.hot.p4     listOpenPositions hot registry page 4            246.391    201.530                 274.565   7896        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 2730
+Q5.hot.p5     listOpenPositions hot registry page 5            362.882    313.320                 609.185   9427        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 3229
+Q5.hot.p6     listOpenPositions hot registry page 6            172.407    128.204                 320.723   11049       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 3820
+Q5.hot.p7     listOpenPositions hot registry page 7            376.858    274.285                 427.730   12646       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 4384
+Q5.hot.p8     listOpenPositions hot registry page 8            380.401    304.517                 641.580   14223       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 4927
+Q5.hot.p9     listOpenPositions hot registry page 9            372.994    295.205                 514.108   15841       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 5513
+Q5.hot.p10    listOpenPositions hot registry page 10           334.135    236.627                 500.409   17370       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 6010
+Q5.hot.p11    listOpenPositions hot registry page 11           390.270    260.118                 666.714   18953       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 6563
+Q5.hot.p12    listOpenPositions hot registry page 12           355.449    302.142                 416.177   20501       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 7079
+Q5.hot.p13    listOpenPositions hot registry page 13           480.673    296.296                 562.253   22046       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 7594
+Q5.hot.p14    listOpenPositions hot registry page 14           442.587    265.661                 854.409   23598       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 8115
+Q5.hot.p15    listOpenPositions hot registry page 15           514.608    356.109                 590.593   25189       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 8674
+Q5.hot.p16    listOpenPositions hot registry page 16           497.255    343.350                 608.253   26780       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 9232
+Q5.hot.p17    listOpenPositions hot registry page 17           355.940    291.655                 384.661   28349       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 9767
+Q5.hot.p18    listOpenPositions hot registry page 18           461.503    334.734                 579.657   29940       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 10327
+Q5.hot.p19    listOpenPositions hot registry page 19           483.637    390.619                 627.766   31523       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 10876
+Q5.hot.p20    listOpenPositions hot registry page 20           437.457    401.958                 460.110   33123       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 11443
+Q5.hot.p21    listOpenPositions hot registry page 21           491.081    427.008                 647.275   34509       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 11913
+Q5.hot.TOTAL  listOpenPositions hot registry (all pages)       7910.303   sum of 22 page medians
+Q6.p0         listOpenPositionsMany 60 registries page 0       30.037     13.909                  36.415    1538        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 504
+Q6.p1         listOpenPositionsMany 60 registries page 1       97.885     47.327                  132.761   3070        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 1006
+Q6.p2         listOpenPositionsMany 60 registries page 2       198.161    76.488                  277.251   4646        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 1548
+Q6.p3         listOpenPositionsMany 60 registries page 3       259.307    216.481                 333.738   6287        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 2156
+Q6.p4         listOpenPositionsMany 60 registries page 4       368.969    322.042                 663.124   7874        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 2709
+Q6.p5         listOpenPositionsMany 60 registries page 5       296.109    267.662                 377.817   9431        0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 3236
+Q6.p6         listOpenPositionsMany 60 registries page 6       315.888    297.091                 739.030   11005       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 3781
+Q6.p7         listOpenPositionsMany 60 registries page 7       390.875    349.071                 502.459   12607       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 4351
+Q6.p8         listOpenPositionsMany 60 registries page 8       371.331    295.699                 494.065   14177       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 4888
+Q6.p9         listOpenPositionsMany 60 registries page 9       358.675    252.668                 413.658   15724       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 5402
+Q6.p10        listOpenPositionsMany 60 registries page 10      394.270    194.361                 516.521   17284       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 5930
+Q6.p11        listOpenPositionsMany 60 registries page 11      471.253    420.231                 619.055   18889       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 6503
+Q6.p12        listOpenPositionsMany 60 registries page 12      486.394    377.779                 891.253   20464       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 7047
+Q6.p13        listOpenPositionsMany 60 registries page 13      342.983    165.816                 938.636   22027       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 7579
+Q6.p14        listOpenPositionsMany 60 registries page 14      268.304    135.969                 438.518   23545       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 8066
+Q6.p15        listOpenPositionsMany 60 registries page 15      244.668    165.520                 444.358   25084       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 8572
+Q6.p16        listOpenPositionsMany 60 registries page 16      545.322    200.770                 596.762   26621       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 9077
+Q6.p17        listOpenPositionsMany 60 registries page 17      497.724    133.232                 560.304   28258       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 9681
+Q6.p18        listOpenPositionsMany 60 registries page 18      252.752    180.327                 454.944   29838       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 10229
+Q6.p19        listOpenPositionsMany 60 registries page 19      232.565    87.304                  603.613   31364       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 10725
+Q6.p20        listOpenPositionsMany 60 registries page 20      274.945    216.862                 462.741   32972       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 11300
+Q6.p21        listOpenPositionsMany 60 registries page 21      307.899    90.604                  850.583   34502       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 11796
+Q6.p22        listOpenPositionsMany 60 registries page 22      673.566    262.310                 697.927   36047       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 12312
+Q6.p23        listOpenPositionsMany 60 registries page 23      743.427    272.557                 1011.735  37602       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 12838
+Q6.p24        listOpenPositionsMany 60 registries page 24      665.049    530.693                 871.024   39166       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 13369
+Q6.p25        listOpenPositionsMany 60 registries page 25      525.045    376.691                 802.020   40761       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 13932
+Q6.p26        listOpenPositionsMany 60 registries page 26      710.479    628.018                 766.500   42343       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 14482
+Q6.p27        listOpenPositionsMany 60 registries page 27      535.579    414.961                 659.182   43891       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 14998
+Q6.p28        listOpenPositionsMany 60 registries page 28      717.455    412.033                 933.167   45469       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 15544
+Q6.p29        listOpenPositionsMany 60 registries page 29      578.158    460.490                 1947.501  47085       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 16126
+Q6.p30        listOpenPositionsMany 60 registries page 30      1189.140   1018.007                2416.846  48643       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 16652
+Q6.p31        listOpenPositionsMany 60 registries page 31      887.227    451.750                 1898.212  50182       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 17161
+Q6.p32        listOpenPositionsMany 60 registries page 32      769.506    694.982                 1176.151  51797       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 17742
+Q6.p33        listOpenPositionsMany 60 registries page 33      875.326    625.299                 1128.184  53391       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 18302
+Q6.p34        listOpenPositionsMany 60 registries page 34      810.276    564.682                 946.259   54918       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 18798
+Q6.p35        listOpenPositionsMany 60 registries page 35      1307.299   862.560                 1629.579  56502       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 19351
+Q6.p36        listOpenPositionsMany 60 registries page 36      492.372    294.260                 890.592   58126       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 19941
+Q6.p37        listOpenPositionsMany 60 registries page 37      731.939    387.388                 1158.293  59690       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 20473
+Q6.p38        listOpenPositionsMany 60 registries page 38      563.500    422.653                 1016.020  61297       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 21045
+Q6.p39        listOpenPositionsMany 60 registries page 39      795.464    249.944                 1351.768  62856       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 21574
+Q6.p40        listOpenPositionsMany 60 registries page 40      223.834    141.303                 347.226   64405       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 22091
+Q6.p41        listOpenPositionsMany 60 registries page 41      594.245    214.569                 700.308   65935       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 22591
+Q6.p42        listOpenPositionsMany 60 registries page 42      482.216    241.875                 775.370   67534       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 23159
+Q6.p43        listOpenPositionsMany 60 registries page 43      744.638    305.427                 1243.376  69073       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 23667
+Q6.p44        listOpenPositionsMany 60 registries page 44      312.979    151.990                 486.530   70644       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 24207
+Q6.p45        listOpenPositionsMany 60 registries page 45      165.567    134.964                 496.083   72253       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 24782
+Q6.p46        listOpenPositionsMany 60 registries page 46      142.263    128.312                 198.933   73834       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 25330
+Q6.p47        listOpenPositionsMany 60 registries page 47      136.152    121.488                 149.765   75398       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 25862
+Q6.p48        listOpenPositionsMany 60 registries page 48      131.544    126.884                 213.723   77002       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 26433
+Q6.p49        listOpenPositionsMany 60 registries page 49      155.102    131.243                 184.926   78577       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 26976
+Q6.p50        listOpenPositionsMany 60 registries page 50      649.872    153.006                 878.536   80160       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 27524
+Q6.p51        listOpenPositionsMany 60 registries page 51      866.355    740.494                 1164.454  81699       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 28033
+Q6.p52        listOpenPositionsMany 60 registries page 52      833.916    743.645                 1225.018  83364       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 28667
+Q6.p53        listOpenPositionsMany 60 registries page 53      685.798    238.841                 1516.821  84926       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 29196
+Q6.p54        listOpenPositionsMany 60 registries page 54      221.110    163.448                 682.653   86489       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 29726
+Q6.p55        listOpenPositionsMany 60 registries page 55      540.483    182.096                 983.518   88055       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 30259
+Q6.p56        listOpenPositionsMany 60 registries page 56      836.626    643.079                 959.603   89658       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 30829
+Q6.p57        listOpenPositionsMany 60 registries page 57      1690.919   1582.155                1853.208  91220       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 31357
+Q6.p58        listOpenPositionsMany 60 registries page 58      1981.543   1728.697                2098.593  92807       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 31914
+Q6.p59        listOpenPositionsMany 60 registries page 59      1904.050   1555.566                2071.401  94439       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 32513
+Q6.p60        listOpenPositionsMany 60 registries page 60      1939.099   1805.609                2125.122  96027       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 33066
+Q6.p61        listOpenPositionsMany 60 registries page 61      1662.095   1289.213                2353.482  97567       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 33574
+Q6.p62        listOpenPositionsMany 60 registries page 62      1595.740   1187.595                1780.499  99152       0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 34127
+Q6.p63        listOpenPositionsMany 60 registries page 63      1890.881   976.647                 3221.162  100721      0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 34666
+Q6.p64        listOpenPositionsMany 60 registries page 64      1335.729   1056.743                1704.019  102081      0            Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 35131
+Q6.TOTAL      listOpenPositionsMany 60 registries (all pages)  42299.879  sum of 65 page medians
+Q7.c0.p0      loadEventsMany chunk 0 page 1                    14.270     9.013                   959.570   965         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c0.p1      loadEventsMany chunk 0 page 2                    4.754      3.894                   31.273    965         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c162.p0    loadEventsMany chunk 162 page 1                  27.147     9.495                   858.894   1054        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c162.p1    loadEventsMany chunk 162 page 2                  25.456     6.694                   132.283   1242        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c324.p0    loadEventsMany chunk 324 page 1                  26.034     6.873                   909.259   1053        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c324.p1    loadEventsMany chunk 324 page 2                  5.544      3.855                   10.842    1063        0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c486.p0    loadEventsMany chunk 486 page 1                  5.427      5.273                   920.371   834         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c486.p1    loadEventsMany chunk 486 page 2                  3.182      2.960                   4.147     834         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c647.p0    loadEventsMany chunk 647 page 1                  32.143     9.078                   118.855   585         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c647.p1    loadEventsMany chunk 647 page 2                  5.253      2.417                   11.000    585         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c648.p0    loadEventsMany chunk 648 page 1                  4.166      2.197                   12.246    341         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+Q7.c648.p1    loadEventsMany chunk 648 page 2                  1.400      1.387                   1.709     341         0            Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_even
+A1.hit        app earn position (hit)                          0.073      0.067                   0.171     4           0            Limit;Index Scan using idx_lp_vault_positions_market_user
+A1.miss       app earn position (miss)                         0.052      0.048                   0.054     3           0            Limit;Index Scan using idx_lp_vault_positions_market_user
+Q1            upsertEvents 3 rows (1 dup)                      0.648      0.634                   2.025     62          2            Insert on lp_vault_events;Insert
+Q4            writePosition 1 row                              0.675      0.549                   3.810     28          0            Insert on lp_vault_positions;Insert
+Q8            writePositions 500 rows                          133.746    122.300                 284.396   7300        0            Insert on lp_vault_positions;Insert

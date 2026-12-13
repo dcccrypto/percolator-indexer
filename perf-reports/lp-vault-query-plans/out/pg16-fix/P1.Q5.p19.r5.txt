@@ -1,0 +1,17 @@
+                                                                             QUERY PLAN                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=7579.45..7579.46 rows=1 width=32) (actual time=461.696..461.697 rows=1 loops=1)
+   Buffers: shared hit=20312
+   ->  Subquery Scan on _t  (cost=7188.62..7576.94 rows=1000 width=272) (actual time=299.588..302.491 rows=1000 loops=1)
+         Buffers: shared hit=20312
+         ->  Limit  (cost=7188.62..7566.94 rows=1000 width=472) (actual time=299.546..301.961 rows=1000 loops=1)
+               Buffers: shared hit=20312
+               ->  Index Scan using idx_lpvp_open on lp_vault_positions  (cost=0.41..11117.16 rows=29384 width=472) (actual time=1.063..301.292 rows=20000 loops=1)
+                     Index Cond: ((network = 'devnet'::text) AND (registry = 'b37433910bcb25e4f6a875a54a0e63943489c055d1ca'::text))
+                     Buffers: shared hit=20312
+ Planning:
+   Buffers: shared hit=225
+ Planning Time: 0.881 ms
+ Execution Time: 465.338 ms
+(13 rows)
+

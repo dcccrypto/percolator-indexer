@@ -1,0 +1,26 @@
+                                                                          QUERY PLAN                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Insert on lp_vault_positions  (cost=0.42..7093.22 rows=0 width=0) (actual time=3523.499..3523.500 rows=0 loops=1)
+   Conflict Resolution: UPDATE
+   Conflict Arbiter Indexes: lp_vault_positions_pkey
+   Tuples Inserted: 0
+   Conflicting Tuples: 5000
+   Buffers: shared hit=102145 read=2831 dirtied=2954
+   WAL: records=26982 fpi=1916 bytes=14529603
+   ->  Nested Loop  (cost=0.42..7093.22 rows=261 width=349) (actual time=0.043..1354.882 rows=5000 loops=1)
+         Buffers: shared hit=22260
+         WAL: records=1507 bytes=90335
+         ->  Seq Scan on lp_vault_positions_keys k  (cost=0.00..3164.00 rows=500 width=101) (actual time=0.010..50.395 rows=5000 loops=1)
+               Filter: ((k % 20) = 3)
+               Rows Removed by Filter: 95000
+               Buffers: shared hit=1664
+         ->  Index Scan using lp_vault_positions_pkey on lp_vault_positions p  (cost=0.42..7.85 rows=1 width=279) (actual time=0.231..0.231 rows=1 loops=5000)
+               Index Cond: ((network = k.network) AND (registry = k.registry) AND (user_wallet = k.user_wallet))
+               Buffers: shared hit=20287
+               WAL: records=1507 bytes=90335
+ Planning:
+   Buffers: shared hit=336 read=2
+ Planning Time: 1.891 ms
+ Execution Time: 3523.679 ms
+(22 rows)
+

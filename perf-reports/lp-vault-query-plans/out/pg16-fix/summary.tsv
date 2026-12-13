@@ -1,0 +1,298 @@
+id	desc	median_ms	min_ms	max_ms	shared_hit	shared_read	plan
+K2.p0	loadEvents hot keyset page 0	5.773	5.514	24.784	976	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position
+K2.p1	loadEvents hot keyset page 1	28.996	5.701	72.649	971	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p2	loadEvents hot keyset page 2	15.190	10.411	73.328	974	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p3	loadEvents hot keyset page 3	33.570	8.040	98.145	966	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p4	loadEvents hot keyset page 4	28.089	16.140	67.717	976	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p5	loadEvents hot keyset page 5	12.534	6.223	49.141	980	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p6	loadEvents hot keyset page 6	16.862	14.907	109.493	972	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p7	loadEvents hot keyset page 7	18.983	8.139	37.599	966	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.p8	loadEvents hot keyset page 8	13.861	5.558	21.955	656	0	Limit;Incremental Sort;Sort;Sort Method: quicksort  ;Index Scan using idx_lp_vault_events_position;Rows Removed by Filter: 1
+K2.TOTAL	loadEvents hot keyset (all pages)	173.858			8437		sum of 9 page medians
+K5.p0	listOpenPositions hot keyset page 0	31.616	15.236	69.314	1901	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 569
+K5.p1	listOpenPositions hot keyset page 1	93.364	35.943	194.055	1610	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 515
+K5.p2	listOpenPositions hot keyset page 2	54.799	34.205	77.926	1577	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 544
+K5.p3	listOpenPositions hot keyset page 3	94.818	29.190	117.656	1599	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 561
+K5.p4	listOpenPositions hot keyset page 4	22.795	16.227	103.912	1577	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 541
+K5.p5	listOpenPositions hot keyset page 5	119.654	21.092	244.340	1534	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 499
+K5.p6	listOpenPositions hot keyset page 6	81.178	15.203	93.030	1625	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 591
+K5.p7	listOpenPositions hot keyset page 7	89.475	73.369	132.292	1600	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 564
+K5.p8	listOpenPositions hot keyset page 8	113.639	59.473	166.276	1580	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 543
+K5.p9	listOpenPositions hot keyset page 9	164.834	78.312	275.837	1621	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 586
+K5.p10	listOpenPositions hot keyset page 10	156.544	28.944	241.157	1532	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 497
+K5.p11	listOpenPositions hot keyset page 11	149.487	40.323	189.567	1586	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 553
+K5.p12	listOpenPositions hot keyset page 12	60.590	17.301	81.379	1551	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 516
+K5.p13	listOpenPositions hot keyset page 13	79.436	54.509	109.080	1548	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 515
+K5.p14	listOpenPositions hot keyset page 14	48.254	13.098	84.963	1555	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 521
+K5.p15	listOpenPositions hot keyset page 15	48.090	16.231	102.833	1594	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 559
+K5.p16	listOpenPositions hot keyset page 16	79.329	27.542	337.413	1594	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 558
+K5.p17	listOpenPositions hot keyset page 17	34.420	28.496	51.182	1572	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 535
+K5.p18	listOpenPositions hot keyset page 18	138.057	20.450	217.035	1594	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 560
+K5.p19	listOpenPositions hot keyset page 19	72.404	21.612	122.280	1586	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 549
+K5.p20	listOpenPositions hot keyset page 20	54.610	16.021	124.530	1603	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 567
+K5.p21	listOpenPositions hot keyset page 21	61.831	39.106	118.744	1389	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 470
+K5.TOTAL	listOpenPositions hot keyset (all pages)	1849.224			34928		sum of 22 page medians
+K6.p0	listOpenPositionsMany keyset page 0	56.933	14.265	108.939	1538	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 504
+K6.p1	listOpenPositionsMany keyset page 1	34.433	12.547	47.993	1535	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 502
+K6.p2	listOpenPositionsMany keyset page 2	76.359	62.589	154.868	1579	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 542
+K6.p3	listOpenPositionsMany keyset page 3	65.471	23.033	105.818	1644	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 608
+K6.p4	listOpenPositionsMany keyset page 4	94.454	66.232	153.598	1590	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 553
+K6.p5	listOpenPositionsMany keyset page 5	51.966	13.631	93.706	1560	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 527
+K6.p6	listOpenPositionsMany keyset page 6	96.837	19.043	136.806	1577	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 545
+K6.p7	listOpenPositionsMany keyset page 7	116.537	70.580	185.093	1605	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 570
+K6.p8	listOpenPositionsMany keyset page 8	60.595	15.430	98.842	1573	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 537
+K6.p9	listOpenPositionsMany keyset page 9	65.942	15.178	148.583	1550	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 514
+K6.p10	listOpenPositionsMany keyset page 10	83.346	69.705	149.155	1563	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 528
+K6.p11	listOpenPositionsMany keyset page 11	64.241	17.196	120.679	1608	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 573
+K6.p12	listOpenPositionsMany keyset page 12	129.575	43.998	169.784	1578	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 544
+K6.p13	listOpenPositionsMany keyset page 13	105.467	22.922	158.990	1566	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 532
+K6.p14	listOpenPositionsMany keyset page 14	78.007	51.232	133.982	1521	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 487
+K6.p15	listOpenPositionsMany keyset page 15	173.661	123.587	208.418	1542	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 506
+K6.p16	listOpenPositionsMany keyset page 16	149.770	15.962	356.773	1540	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 505
+K6.p17	listOpenPositionsMany keyset page 17	204.601	93.941	219.575	1640	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 604
+K6.p18	listOpenPositionsMany keyset page 18	130.395	46.752	152.576	1583	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 548
+K6.p19	listOpenPositionsMany keyset page 19	232.877	55.032	451.201	1529	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 496
+K6.p20	listOpenPositionsMany keyset page 20	30.514	17.026	90.799	1611	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 575
+K6.p21	listOpenPositionsMany keyset page 21	160.331	95.194	325.735	1533	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 496
+K6.p22	listOpenPositionsMany keyset page 22	191.980	67.610	358.765	1548	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 516
+K6.p23	listOpenPositionsMany keyset page 23	148.347	55.753	159.203	1558	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 526
+K6.p24	listOpenPositionsMany keyset page 24	110.869	30.625	161.375	1567	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 531
+K6.p25	listOpenPositionsMany keyset page 25	83.365	52.990	224.439	1598	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 563
+K6.p26	listOpenPositionsMany keyset page 26	86.134	21.059	133.831	1585	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 550
+K6.p27	listOpenPositionsMany keyset page 27	128.278	39.762	261.315	1551	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 516
+K6.p28	listOpenPositionsMany keyset page 28	85.504	17.970	108.409	1581	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 546
+K6.p29	listOpenPositionsMany keyset page 29	116.407	64.746	181.153	1619	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 582
+K6.p30	listOpenPositionsMany keyset page 30	66.190	32.537	89.726	1918	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 526
+K6.p31	listOpenPositionsMany keyset page 31	96.063	39.192	132.645	1542	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 509
+K6.p32	listOpenPositionsMany keyset page 32	83.064	56.178	147.233	1618	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 581
+K6.p33	listOpenPositionsMany keyset page 33	45.356	32.691	71.084	1597	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 560
+K6.p34	listOpenPositionsMany keyset page 34	43.172	36.985	121.409	1530	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 496
+K6.p35	listOpenPositionsMany keyset page 35	73.426	55.556	153.017	1587	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 553
+K6.p36	listOpenPositionsMany keyset page 36	74.412	61.110	184.589	1627	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 590
+K6.p37	listOpenPositionsMany keyset page 37	93.845	17.803	148.891	1567	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 532
+K6.p38	listOpenPositionsMany keyset page 38	82.774	20.195	129.932	1610	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 572
+K6.p39	listOpenPositionsMany keyset page 39	71.700	37.734	103.427	1562	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 529
+K6.p40	listOpenPositionsMany keyset page 40	92.889	80.648	168.084	1552	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 517
+K6.p41	listOpenPositionsMany keyset page 41	160.357	97.383	271.758	1533	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 500
+K6.p42	listOpenPositionsMany keyset page 42	150.206	82.998	232.850	1602	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 568
+K6.p43	listOpenPositionsMany keyset page 43	170.179	21.659	193.177	1542	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 508
+K6.p44	listOpenPositionsMany keyset page 44	192.801	45.714	383.942	1574	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 540
+K6.p45	listOpenPositionsMany keyset page 45	58.240	20.913	70.506	1612	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 575
+K6.p46	listOpenPositionsMany keyset page 46	130.555	60.340	193.284	1584	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 548
+K6.p47	listOpenPositionsMany keyset page 47	165.917	45.675	205.863	1567	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 532
+K6.p48	listOpenPositionsMany keyset page 48	34.915	21.578	185.700	1607	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 571
+K6.p49	listOpenPositionsMany keyset page 49	60.689	12.164	193.735	1578	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 543
+K6.p50	listOpenPositionsMany keyset page 50	95.972	39.921	122.662	1586	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 548
+K6.p51	listOpenPositionsMany keyset page 51	45.007	11.975	49.309	1542	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 509
+K6.p52	listOpenPositionsMany keyset page 52	17.327	12.769	47.553	1668	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 634
+K6.p53	listOpenPositionsMany keyset page 53	18.521	12.774	39.561	1565	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 529
+K6.p54	listOpenPositionsMany keyset page 54	16.474	11.238	42.309	1566	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 530
+K6.p55	listOpenPositionsMany keyset page 55	21.740	11.155	44.233	1569	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 533
+K6.p56	listOpenPositionsMany keyset page 56	20.333	11.506	28.626	1606	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 570
+K6.p57	listOpenPositionsMany keyset page 57	23.190	13.919	42.181	1565	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 528
+K6.p58	listOpenPositionsMany keyset page 58	77.657	21.362	268.106	1590	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 557
+K6.p59	listOpenPositionsMany keyset page 59	150.101	47.658	198.116	1635	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 599
+K6.p60	listOpenPositionsMany keyset page 60	71.606	53.877	150.995	1591	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 553
+K6.p61	listOpenPositionsMany keyset page 61	112.938	75.453	161.062	1543	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 508
+K6.p62	listOpenPositionsMany keyset page 62	66.295	45.981	138.328	1588	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 553
+K6.p63	listOpenPositionsMany keyset page 63	144.480	92.189	151.923	1572	0	Limit;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 539
+K6.p64	listOpenPositionsMany keyset page 64	4901.481	4860.484	9531.727	74121	0	Limit;Sort;Sort;Sort Method: quicksort  ;Index Scan using lp_vault_positions_pkey;Rows Removed by Filter: 465
+K6.TOTAL	listOpenPositionsMany keyset (all pages)	10943.068			175388		sum of 65 page medians
+E1.Q2.p0	loadEvents hot OFFSET +E1 page 0	35.173	6.105	92.379	962	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p1	loadEvents hot OFFSET +E1 page 1	14.475	7.649	22.705	1914	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p2	loadEvents hot OFFSET +E1 page 2	29.147	11.174	53.779	2869	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p3	loadEvents hot OFFSET +E1 page 3	210.206	13.022	290.970	3816	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p4	loadEvents hot OFFSET +E1 page 4	93.148	45.351	115.263	4773	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p5	loadEvents hot OFFSET +E1 page 5	224.295	153.466	388.901	5734	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p6	loadEvents hot OFFSET +E1 page 6	262.023	199.483	504.643	6687	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p7	loadEvents hot OFFSET +E1 page 7	194.107	111.246	331.690	7634	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.p8	loadEvents hot OFFSET +E1 page 8	255.616	169.721	305.464	8274	0	Limit;Index Scan using idx_lpve_e1
+E1.Q2.TOTAL	loadEvents hot OFFSET +E1 (all pages)	1318.190			42663		sum of 9 page medians
+E1.K2.p0	loadEvents hot keyset +E1 page 0	6.371	5.678	18.391	962	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p1	loadEvents hot keyset +E1 page 1	7.041	5.443	67.283	956	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p2	loadEvents hot keyset +E1 page 2	53.732	6.738	73.334	959	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p3	loadEvents hot keyset +E1 page 3	60.168	12.650	143.868	951	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p4	loadEvents hot keyset +E1 page 4	41.134	7.793	153.495	961	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p5	loadEvents hot keyset +E1 page 5	16.861	9.985	77.073	965	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p6	loadEvents hot keyset +E1 page 6	88.690	8.271	151.255	957	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p7	loadEvents hot keyset +E1 page 7	9.572	7.414	72.600	951	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.p8	loadEvents hot keyset +E1 page 8	5.482	5.383	11.737	644	0	Limit;Index Scan using idx_lpve_e1
+E1.K2.TOTAL	loadEvents hot keyset +E1 (all pages)	289.051			8306		sum of 9 page medians
+P1.Q5.p0	listOpenPositions hot OFFSET +P1 page 0	88.251	12.027	208.347	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p1	listOpenPositions hot OFFSET +P1 page 1	51.594	39.615	101.029	2033	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p2	listOpenPositions hot OFFSET +P1 page 2	162.030	61.885	299.881	3049	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p3	listOpenPositions hot OFFSET +P1 page 3	114.645	55.508	214.902	4065	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p4	listOpenPositions hot OFFSET +P1 page 4	211.871	166.572	321.265	5081	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p5	listOpenPositions hot OFFSET +P1 page 5	207.659	153.872	259.578	6097	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p6	listOpenPositions hot OFFSET +P1 page 6	247.829	211.752	354.029	7112	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p7	listOpenPositions hot OFFSET +P1 page 7	252.455	122.641	338.848	8128	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p8	listOpenPositions hot OFFSET +P1 page 8	251.020	212.416	305.216	9143	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p9	listOpenPositions hot OFFSET +P1 page 9	295.140	200.606	553.162	10159	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p10	listOpenPositions hot OFFSET +P1 page 10	350.967	295.894	573.625	11175	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p11	listOpenPositions hot OFFSET +P1 page 11	259.158	238.060	395.608	12189	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p12	listOpenPositions hot OFFSET +P1 page 12	353.632	230.139	439.542	13204	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p13	listOpenPositions hot OFFSET +P1 page 13	400.380	352.813	456.566	14219	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p14	listOpenPositions hot OFFSET +P1 page 14	503.024	396.439	689.530	15234	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p15	listOpenPositions hot OFFSET +P1 page 15	462.871	180.920	581.264	16250	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p16	listOpenPositions hot OFFSET +P1 page 16	394.582	297.217	425.323	17265	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p17	listOpenPositions hot OFFSET +P1 page 17	444.812	294.227	553.360	18281	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p18	listOpenPositions hot OFFSET +P1 page 18	515.901	369.619	564.605	19297	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p19	listOpenPositions hot OFFSET +P1 page 19	465.338	395.324	737.562	20312	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p20	listOpenPositions hot OFFSET +P1 page 20	540.991	354.912	806.450	21328	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.p21	listOpenPositions hot OFFSET +P1 page 21	593.749	513.941	735.694	22230	0	Limit;Index Scan using idx_lpvp_open
+P1.Q5.TOTAL	listOpenPositions hot OFFSET +P1 (all pages)	7167.899			256869		sum of 22 page medians
+P1.K5.p0	listOpenPositions hot keyset +P1 page 0	25.254	9.413	49.344	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p1	listOpenPositions hot keyset +P1 page 1	40.882	21.722	97.332	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p2	listOpenPositions hot keyset +P1 page 2	52.450	13.403	92.591	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p3	listOpenPositions hot keyset +P1 page 3	42.325	13.648	175.402	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p4	listOpenPositions hot keyset +P1 page 4	141.943	72.797	178.572	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p5	listOpenPositions hot keyset +P1 page 5	23.480	9.228	45.082	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p6	listOpenPositions hot keyset +P1 page 6	12.324	9.120	20.695	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p7	listOpenPositions hot keyset +P1 page 7	56.513	12.319	127.173	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p8	listOpenPositions hot keyset +P1 page 8	53.300	44.315	255.137	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p9	listOpenPositions hot keyset +P1 page 9	80.501	12.176	169.024	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p10	listOpenPositions hot keyset +P1 page 10	28.307	9.957	47.829	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p11	listOpenPositions hot keyset +P1 page 11	44.454	22.273	103.174	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p12	listOpenPositions hot keyset +P1 page 12	29.407	14.199	85.874	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p13	listOpenPositions hot keyset +P1 page 13	36.861	15.344	84.554	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p14	listOpenPositions hot keyset +P1 page 14	33.658	10.893	101.396	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p15	listOpenPositions hot keyset +P1 page 15	78.842	13.207	95.594	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p16	listOpenPositions hot keyset +P1 page 16	19.965	14.216	72.112	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p17	listOpenPositions hot keyset +P1 page 17	20.894	13.611	104.861	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p18	listOpenPositions hot keyset +P1 page 18	39.826	12.036	75.832	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p19	listOpenPositions hot keyset +P1 page 19	52.622	10.125	79.038	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p20	listOpenPositions hot keyset +P1 page 20	51.108	12.435	61.405	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.p21	listOpenPositions hot keyset +P1 page 21	38.128	9.317	78.870	905	0	Limit;Index Scan using idx_lpvp_open
+P1.K5.TOTAL	listOpenPositions hot keyset +P1 (all pages)	1003.044			22293		sum of 22 page medians
+P1.Q6.p0	listOpenPositionsMany OFFSET +P1 page 0	49.841	16.106	138.871	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p1	listOpenPositionsMany OFFSET +P1 page 1	91.038	46.150	104.181	2033	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p2	listOpenPositionsMany OFFSET +P1 page 2	124.274	68.081	201.076	3049	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p3	listOpenPositionsMany OFFSET +P1 page 3	95.588	68.297	260.144	4064	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p4	listOpenPositionsMany OFFSET +P1 page 4	257.877	182.389	359.701	5080	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p5	listOpenPositionsMany OFFSET +P1 page 5	341.972	311.361	414.357	6096	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p6	listOpenPositionsMany OFFSET +P1 page 6	304.642	167.136	386.810	7110	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p7	listOpenPositionsMany OFFSET +P1 page 7	389.266	277.302	462.031	8125	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p8	listOpenPositionsMany OFFSET +P1 page 8	210.029	61.707	529.476	9141	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p9	listOpenPositionsMany OFFSET +P1 page 9	322.112	91.116	374.498	10157	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p10	listOpenPositionsMany OFFSET +P1 page 10	478.971	418.423	583.732	11173	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p11	listOpenPositionsMany OFFSET +P1 page 11	411.348	403.057	478.714	12189	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p12	listOpenPositionsMany OFFSET +P1 page 12	493.705	216.857	552.131	13205	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p13	listOpenPositionsMany OFFSET +P1 page 13	584.475	418.946	711.480	14221	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p14	listOpenPositionsMany OFFSET +P1 page 14	271.522	191.650	448.017	15237	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p15	listOpenPositionsMany OFFSET +P1 page 15	558.410	495.759	643.782	16252	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p16	listOpenPositionsMany OFFSET +P1 page 16	469.676	237.953	566.634	17268	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p17	listOpenPositionsMany OFFSET +P1 page 17	515.636	307.640	695.655	18284	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p18	listOpenPositionsMany OFFSET +P1 page 18	466.044	322.511	649.772	19300	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p19	listOpenPositionsMany OFFSET +P1 page 19	622.344	584.819	682.237	20316	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p20	listOpenPositionsMany OFFSET +P1 page 20	569.637	527.893	642.684	21332	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p21	listOpenPositionsMany OFFSET +P1 page 21	607.726	550.109	737.470	22348	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p22	listOpenPositionsMany OFFSET +P1 page 22	693.775	462.821	954.033	23363	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p23	listOpenPositionsMany OFFSET +P1 page 23	741.292	440.973	1082.509	24377	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p24	listOpenPositionsMany OFFSET +P1 page 24	628.596	539.945	737.213	25392	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p25	listOpenPositionsMany OFFSET +P1 page 25	808.054	506.601	856.773	26408	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p26	listOpenPositionsMany OFFSET +P1 page 26	813.493	567.547	1064.472	27423	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p27	listOpenPositionsMany OFFSET +P1 page 27	1028.442	533.528	1153.719	28439	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p28	listOpenPositionsMany OFFSET +P1 page 28	1295.776	896.828	1696.223	29455	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p29	listOpenPositionsMany OFFSET +P1 page 29	955.614	911.567	1134.046	30470	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p30	listOpenPositionsMany OFFSET +P1 page 30	909.236	569.535	1118.916	31485	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p31	listOpenPositionsMany OFFSET +P1 page 31	956.587	737.031	1458.305	32500	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p32	listOpenPositionsMany OFFSET +P1 page 32	647.437	455.285	897.275	33516	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p33	listOpenPositionsMany OFFSET +P1 page 33	437.140	325.916	661.263	34532	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p34	listOpenPositionsMany OFFSET +P1 page 34	287.521	195.111	647.514	35548	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p35	listOpenPositionsMany OFFSET +P1 page 35	352.834	176.791	869.582	36564	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p36	listOpenPositionsMany OFFSET +P1 page 36	230.302	214.855	413.168	37580	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p37	listOpenPositionsMany OFFSET +P1 page 37	476.037	366.752	1057.685	38595	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p38	listOpenPositionsMany OFFSET +P1 page 38	243.418	109.653	780.320	39611	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p39	listOpenPositionsMany OFFSET +P1 page 39	489.081	130.385	568.754	40626	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p40	listOpenPositionsMany OFFSET +P1 page 40	523.025	155.474	581.486	41642	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p41	listOpenPositionsMany OFFSET +P1 page 41	356.523	148.846	655.511	42656	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p42	listOpenPositionsMany OFFSET +P1 page 42	658.624	230.259	1179.157	43670	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p43	listOpenPositionsMany OFFSET +P1 page 43	424.892	232.536	525.733	44686	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p44	listOpenPositionsMany OFFSET +P1 page 44	438.898	395.247	724.387	45702	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p45	listOpenPositionsMany OFFSET +P1 page 45	519.701	350.846	1128.640	46718	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p46	listOpenPositionsMany OFFSET +P1 page 46	1590.179	1577.524	2222.852	47733	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p47	listOpenPositionsMany OFFSET +P1 page 47	1469.371	1194.883	2131.226	48748	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p48	listOpenPositionsMany OFFSET +P1 page 48	1676.126	1449.567	1832.562	49763	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p49	listOpenPositionsMany OFFSET +P1 page 49	1507.174	1229.996	1748.537	50779	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p50	listOpenPositionsMany OFFSET +P1 page 50	1646.318	1403.861	1740.554	51795	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p51	listOpenPositionsMany OFFSET +P1 page 51	662.145	503.320	1296.079	52809	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p52	listOpenPositionsMany OFFSET +P1 page 52	600.502	482.138	663.668	53825	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p53	listOpenPositionsMany OFFSET +P1 page 53	372.391	331.147	1284.158	54841	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p54	listOpenPositionsMany OFFSET +P1 page 54	1560.903	451.220	1759.734	55857	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p55	listOpenPositionsMany OFFSET +P1 page 55	682.464	296.368	1272.962	56872	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p56	listOpenPositionsMany OFFSET +P1 page 56	1732.854	1143.743	2830.018	57888	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p57	listOpenPositionsMany OFFSET +P1 page 57	735.876	344.327	1873.056	58903	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p58	listOpenPositionsMany OFFSET +P1 page 58	473.780	351.801	859.211	59917	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p59	listOpenPositionsMany OFFSET +P1 page 59	578.270	462.806	822.594	60933	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p60	listOpenPositionsMany OFFSET +P1 page 60	603.756	261.478	898.670	61949	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p61	listOpenPositionsMany OFFSET +P1 page 61	372.549	162.437	407.987	62965	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p62	listOpenPositionsMany OFFSET +P1 page 62	263.472	173.313	382.581	63980	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p63	listOpenPositionsMany OFFSET +P1 page 63	266.852	252.428	364.764	64994	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.p64	listOpenPositionsMany OFFSET +P1 page 64	1289.546	360.820	2159.512	65877	0	Limit;Index Scan using idx_lpvp_open
+P1.Q6.TOTAL	listOpenPositionsMany OFFSET +P1 (all pages)	41236.959			2178383		sum of 65 page medians
+P1.K6.p0	listOpenPositionsMany keyset +P1 page 0	27.672	25.393	64.829	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p1	listOpenPositionsMany keyset +P1 page 1	149.724	80.576	172.690	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p2	listOpenPositionsMany keyset +P1 page 2	102.734	29.781	149.749	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p3	listOpenPositionsMany keyset +P1 page 3	54.070	27.472	120.856	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p4	listOpenPositionsMany keyset +P1 page 4	76.373	37.904	115.239	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p5	listOpenPositionsMany keyset +P1 page 5	93.829	33.664	108.693	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p6	listOpenPositionsMany keyset +P1 page 6	107.096	16.492	187.099	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p7	listOpenPositionsMany keyset +P1 page 7	58.206	11.671	101.083	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p8	listOpenPositionsMany keyset +P1 page 8	66.328	32.054	100.817	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p9	listOpenPositionsMany keyset +P1 page 9	71.187	41.919	112.476	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p10	listOpenPositionsMany keyset +P1 page 10	78.934	71.799	114.181	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p11	listOpenPositionsMany keyset +P1 page 11	24.750	12.440	85.519	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p12	listOpenPositionsMany keyset +P1 page 12	109.389	31.128	135.235	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p13	listOpenPositionsMany keyset +P1 page 13	113.840	92.357	153.280	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p14	listOpenPositionsMany keyset +P1 page 14	36.391	10.724	160.239	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p15	listOpenPositionsMany keyset +P1 page 15	39.401	21.728	122.913	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p16	listOpenPositionsMany keyset +P1 page 16	120.833	13.822	204.063	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p17	listOpenPositionsMany keyset +P1 page 17	65.009	30.967	93.760	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p18	listOpenPositionsMany keyset +P1 page 18	20.183	13.625	104.705	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p19	listOpenPositionsMany keyset +P1 page 19	88.378	79.648	105.732	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p20	listOpenPositionsMany keyset +P1 page 20	77.513	15.553	97.387	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p21	listOpenPositionsMany keyset +P1 page 21	71.307	31.326	78.740	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p22	listOpenPositionsMany keyset +P1 page 22	57.364	15.165	87.402	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p23	listOpenPositionsMany keyset +P1 page 23	52.969	39.339	92.856	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p24	listOpenPositionsMany keyset +P1 page 24	64.229	29.246	123.619	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p25	listOpenPositionsMany keyset +P1 page 25	46.428	12.608	79.898	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p26	listOpenPositionsMany keyset +P1 page 26	69.028	19.331	104.598	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p27	listOpenPositionsMany keyset +P1 page 27	56.199	35.038	84.751	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p28	listOpenPositionsMany keyset +P1 page 28	39.575	17.304	129.516	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p29	listOpenPositionsMany keyset +P1 page 29	68.257	12.927	92.868	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p30	listOpenPositionsMany keyset +P1 page 30	49.988	9.760	130.354	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p31	listOpenPositionsMany keyset +P1 page 31	63.999	10.988	93.009	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p32	listOpenPositionsMany keyset +P1 page 32	64.615	17.460	79.956	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p33	listOpenPositionsMany keyset +P1 page 33	116.332	12.318	273.113	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p34	listOpenPositionsMany keyset +P1 page 34	53.997	24.613	103.420	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p35	listOpenPositionsMany keyset +P1 page 35	47.556	14.540	91.457	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p36	listOpenPositionsMany keyset +P1 page 36	83.327	40.438	90.932	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p37	listOpenPositionsMany keyset +P1 page 37	57.323	53.875	87.450	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p38	listOpenPositionsMany keyset +P1 page 38	49.528	12.941	88.212	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p39	listOpenPositionsMany keyset +P1 page 39	65.017	39.288	111.205	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p40	listOpenPositionsMany keyset +P1 page 40	59.957	39.434	86.418	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p41	listOpenPositionsMany keyset +P1 page 41	54.721	14.730	60.720	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p42	listOpenPositionsMany keyset +P1 page 42	30.257	12.082	72.710	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p43	listOpenPositionsMany keyset +P1 page 43	13.786	10.718	87.503	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p44	listOpenPositionsMany keyset +P1 page 44	44.703	23.940	51.732	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p45	listOpenPositionsMany keyset +P1 page 45	21.769	10.988	61.047	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p46	listOpenPositionsMany keyset +P1 page 46	30.472	11.630	63.809	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p47	listOpenPositionsMany keyset +P1 page 47	41.988	10.833	77.418	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p48	listOpenPositionsMany keyset +P1 page 48	75.018	33.594	104.320	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p49	listOpenPositionsMany keyset +P1 page 49	61.023	43.570	103.894	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p50	listOpenPositionsMany keyset +P1 page 50	53.321	23.959	79.576	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p51	listOpenPositionsMany keyset +P1 page 51	70.682	15.646	80.506	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p52	listOpenPositionsMany keyset +P1 page 52	29.162	12.944	56.868	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p53	listOpenPositionsMany keyset +P1 page 53	46.390	12.456	85.309	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p54	listOpenPositionsMany keyset +P1 page 54	65.780	11.521	79.094	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p55	listOpenPositionsMany keyset +P1 page 55	30.792	10.167	41.814	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p56	listOpenPositionsMany keyset +P1 page 56	12.359	11.474	70.583	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p57	listOpenPositionsMany keyset +P1 page 57	40.076	10.681	91.691	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p58	listOpenPositionsMany keyset +P1 page 58	10.837	10.190	61.079	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p59	listOpenPositionsMany keyset +P1 page 59	20.622	13.535	47.754	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p60	listOpenPositionsMany keyset +P1 page 60	44.217	16.744	87.871	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p61	listOpenPositionsMany keyset +P1 page 61	77.155	22.588	87.421	1019	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p62	listOpenPositionsMany keyset +P1 page 62	87.733	83.523	180.922	1018	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p63	listOpenPositionsMany keyset +P1 page 63	64.528	54.580	97.819	1017	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.p64	listOpenPositionsMany keyset +P1 page 64	15.311	9.594	49.803	886	0	Limit;Index Scan using idx_lpvp_open
+P1.K6.TOTAL	listOpenPositionsMany keyset +P1 (all pages)	3861.537			66069		sum of 65 page medians

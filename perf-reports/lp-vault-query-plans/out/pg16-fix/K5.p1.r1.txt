@@ -1,0 +1,19 @@
+                                                                                                 QUERY PLAN                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=437.64..437.65 rows=1 width=32) (actual time=93.287..93.291 rows=1 loops=1)
+   Buffers: shared hit=1640
+   ->  Subquery Scan on _t  (cost=0.42..435.14 rows=1000 width=272) (actual time=0.079..50.552 rows=1000 loops=1)
+         Buffers: shared hit=1640
+         ->  Limit  (cost=0.42..425.14 rows=1000 width=472) (actual time=0.068..49.981 rows=1000 loops=1)
+               Buffers: shared hit=1640
+               ->  Index Scan using lp_vault_positions_pkey on lp_vault_positions  (cost=0.42..12358.90 rows=29098 width=472) (actual time=0.067..49.876 rows=1000 loops=1)
+                     Index Cond: ((network = 'devnet'::text) AND (registry = 'b37433910bcb25e4f6a875a54a0e63943489c055d1ca'::text) AND (user_wallet > '0c18399b948def0899e2527ad1419c1fb0494ae36514'::text))
+                     Filter: ((lp_shares > '0'::numeric) OR (onchain_lp_shares > '0'::numeric))
+                     Rows Removed by Filter: 515
+                     Buffers: shared hit=1640
+ Planning:
+   Buffers: shared hit=209
+ Planning Time: 22.147 ms
+ Execution Time: 93.364 ms
+(15 rows)
+
