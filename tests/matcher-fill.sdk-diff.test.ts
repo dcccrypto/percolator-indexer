@@ -16,7 +16,11 @@
  * Compared per decode: side, size, price (booked oracle price and matcher exec price), fee (matcher
  * fee bits: the indexer does not decode them), maker (lp_account_id; the taker is not in matcher
  * bytes), req_id, asset, and error-vs-null. Compared per trade row: resolveCpiLeg kind, size, price,
- * exact, against the same resolution done on the SDK decodes.
+ * exact, against the same resolution done on the SDK decodes. MFSDK_REPORT=<path> writes the tallies as JSON.
+ *
+ * Found on real devnet (2026-12-13): 15 of 16 live matcher ctx returns carry requested_fee_bps (flags bits
+ * 22..31, 21-25 bps) and match a successful trade's req_id. The SDK's decodeMatcherReturn gates on the v1
+ * KNOWN_FLAGS and throws on all 15; the indexer decodes them correctly but never reads the fee.
  */
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -33,7 +37,8 @@ import {
   decodeMatcherCallExt, decodeMatcherRequestedFeeBps, MATCHER_CALL_LEN, MATCHER_CALL_EXT_OFFSET,
   MATCHER_CALL_EXT_LEN, MATCHER_BATCH_HEADER_LEN, MATCHER_BATCH_LEG_LEN, MATCHER_RETURN_LEN,
   encodeMatcherCallExtV2, encodeMatcherCallExtV3, MATCHER_CALL_EXT_V2_LEN, MATCHER_CALL_EXT_V3_LEN,
-  MATCHER_CALL_EXT_VERSION_V2, MATCHER_CALL_EXT_VERSION_V3,
+  MATCHER_CALL_EXT_VERSION_V2, MATCHER_CALL_EXT_VERSION_V3, MATCHER_RETURN_KNOWN_FLAGS_V2,
+  MATCHER_RETURN_FLAG_REQUESTED_FEE_MASK,
 } from "@percolatorct/sdk";
 
 // ---------------------------------------------------------------- SDK-side decoders
@@ -166,10 +171,36 @@ function diffCall(t: Tally, bytes: Uint8Array, lenient: string[], tag: string): 
   return { idx, sdk };
 }
 
+type SdkRet = ReturnType<typeof sdkDecodeReturn> & { requestedFeeBps: number };
+/**
+ * SDK `decodeMatcherReturn` gates `flags` on the v1 `MATCHER_RETURN_KNOWN_FLAGS` and throws on bits 22..31
+ * (requested_fee_bps). The live devnet v2.2 matchers set those bits on every non-zero fill and the deployed
+ * wrapper accepts them (the req_ids match successful trades), so the SDK side used for fields and rows is:
+ * strict decode, else, when every set bit is inside `MATCHER_RETURN_KNOWN_FLAGS_V2`, the same SDK decoder
+ * on a copy with the fee bits cleared, plus `decodeMatcherRequestedFeeBps` on the real flags.
+ */
+function sdkDecodeReturnV2(bytes: Uint8Array): SdkRet {
+  try {
+    const r = sdkDecodeReturn(bytes);
+    return { ...r, requestedFeeBps: decodeMatcherRequestedFeeBps(r.flags) };
+  } catch (e) {
+    if (bytes.length < MATCHER_RETURN_LEN) throw e;
+    const flags = new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4, true);
+    if ((flags & ~MATCHER_RETURN_KNOWN_FLAGS_V2) !== 0) throw e;
+    const masked = bytes.slice(0, MATCHER_RETURN_LEN);
+    new DataView(masked.buffer).setUint32(4, (flags & ~MATCHER_RETURN_FLAG_REQUESTED_FEE_MASK) >>> 0, true);
+    return { ...sdkDecodeReturn(masked), flags, requestedFeeBps: decodeMatcherRequestedFeeBps(flags) };
+  }
+}
+
 function diffReturn(t: Tally, bytes: Uint8Array, lenient: string[], tag: string) {
   const idx = decodeMatcherReturn(bytes);
-  let sdk: ReturnType<typeof sdkDecodeReturn> | null = null;
-  try { sdk = sdkDecodeReturn(bytes); } catch { sdk = null; }
+  let strictOk = true;
+  try { sdkDecodeReturn(bytes); } catch { strictOk = false; }
+  let sdk: SdkRet | null = null;
+  try { sdk = sdkDecodeReturnV2(bytes); } catch { sdk = null; }
+  // the strict SDK decoder refusing a return the v2-aware gate accepts (fee bits set)
+  bump(t, "sdkStrictV1Gate.rejectsV2Return", !(sdk !== null && !strictOk));
   bumpOutcome(t, idx !== null, sdk !== null, lenient, tag);
   if (idx && sdk) {
     bump(t, "ret.abiVersion", idx.abiVersion === sdk.abiVersion);
@@ -181,10 +212,11 @@ function diffReturn(t: Tally, bytes: Uint8Array, lenient: string[], tag: string)
     bump(t, "ret.reqId", idx.reqId === sdk.reqId);
     bump(t, "ret.maker(lpAccountId)", idx.lpAccountId === sdk.lpAccountId);
     bump(t, "ret.asset", idx.assetIndex === sdk.assetIndex);
-    // fee: the indexer keeps the raw flags but never reads the matcher's fee bits (row fee = wire fee_bps cap, #388).
-    bump(t, "ret.fee(requestedFeeBps, idx=not decoded)", decodeMatcherRequestedFeeBps(sdk.flags) === 0);
-    bump(t, "ret.fee(backingFeeCapBps, idx=not decoded)", sdk.backingFeeCapBps === 0);
+    // fee: the indexer keeps the raw flags but never reads the matcher's fee bits (a TradeCpi row's fee is the wire fee_bps cap, #388).
+    bump(t, "ret.fee(requestedFeeBps; idx not decoded)", sdk.requestedFeeBps === 0);
+    bump(t, "ret.fee(backingFeeCapBps; idx not decoded)", sdk.backingFeeCapBps === 0);
   }
+  return sdk;
 }
 
 // ---------------------------------------------------------------- trade-row resolution
@@ -194,6 +226,8 @@ const rowOf = (r: CpiLegResolution): Row =>
 
 interface Case {
   callB58: string;
+  /** the same call already decoded from base58 (saves the bigint decode on the SDK side) */
+  callBytes?: Uint8Array;
   isBatch: boolean;
   /** single route: the matcher ctx account bytes the reader returns (null = account has no data) */
   ctx: Uint8Array | null;
@@ -216,7 +250,7 @@ async function idxRows(c: Case): Promise<Row[]> {
 const abs = (x: bigint) => (x < 0n ? -x : x);
 function sdkRows(c: Case): Row[] {
   let call: Call | null = null;
-  try { call = sdkDecodeCall(b58(c.callB58)); } catch { call = null; }
+  try { call = sdkDecodeCall(c.callBytes ?? b58(c.callB58)); } catch { call = null; }
   return c.wire.map((w, legPos) => {
     if (!call || call.batch !== c.isBatch) return { kind: "legacy" };
     const leg = call.legs[legPos];
@@ -227,8 +261,8 @@ function sdkRows(c: Case): Row[] {
       const rd = c.returnData;
       if (rd && rd.programId === MATCHER && rd.data.length === call.legs.length * MATCHER_RETURN_LEN) retBytes = rd.data.subarray(legPos * MATCHER_RETURN_LEN, (legPos + 1) * MATCHER_RETURN_LEN);
     } else retBytes = c.ctx;
-    let ret: ReturnType<typeof sdkDecodeReturn> | null = null;
-    if (retBytes) { try { ret = sdkDecodeReturn(retBytes); } catch { ret = null; } }
+    let ret: SdkRet | null = null;
+    if (retBytes) { try { ret = sdkDecodeReturnV2(retBytes); } catch { ret = null; } }
     const matched = ret && ret.valid && !ret.rejected && ret.reqId === call.reqId && ret.lpAccountId === call.lpAccountId &&
       ret.assetIndex === BigInt(leg.assetIndex) && ret.oraclePriceE6 === leg.oraclePriceE6 && abs(ret.execSize) <= abs(leg.reqSize) &&
       (ret.execSize === 0n || sign(ret.execSize) === sign(leg.reqSize));
@@ -246,7 +280,8 @@ const sameRow = (x: Row, y: Row) => x.kind === y.kind && x.size === y.size && x.
 async function diffRows(t: Tally, c: Case, mism: string[], tag: string, unmutated?: Case) {
   const a = await idxRows(c);
   const b = sdkRows(c);
-  const base = unmutated ? await idxRows(unmutated) : null;
+  const split = a.some((r, i) => !sameRow(r, b[i]));
+  const base = unmutated && split ? await idxRows(unmutated) : null;
   a.forEach((r, i) => {
     const s = b[i];
     const explained = !sameRow(r, s) && s.kind === "legacy" && base !== null && sameRow(r, base[i]);
@@ -270,14 +305,19 @@ function acceptedReturn(call: Call, leg: Leg, partial: boolean): Uint8Array {
 }
 
 // ---------------------------------------------------------------- corpora
-const enc58 = (b: Uint8Array): string => {
-  let n = 0n;
-  for (const x of b) n = (n << 8n) | BigInt(x);
+/** Base58 encode (digit-array, no bigint). */
+function enc58(b: Uint8Array): string {
+  const digits: number[] = [];
+  for (const x of b) {
+    let carry = x;
+    for (let j = 0; j < digits.length; j++) { carry += digits[j] << 8; digits[j] = carry % 58; carry = (carry / 58) | 0; }
+    while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+  }
   let s = "";
-  while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
-  for (const x of b) { if (x !== 0) break; s = "1" + s; }
+  for (const x of b) { if (x !== 0) break; s += "1"; }
+  for (let j = digits.length - 1; j >= 0; j--) s += B58[digits[j]];
   return s;
-};
+}
 
 interface RawCall { src: string; matcher: string; data: string; ctxHex?: string; returnData?: { programId: string; b64: string } }
 /** Every matcher CPI (inner ix of a wrapper TradeCpi(10)/BatchTradeCpi(67) whose program is the ix's accounts[4]) in tests/fixtures. */
@@ -383,7 +423,7 @@ describe("matcher fill decode: indexer vs vendored SDK", () => {
     expect(Object.entries(t).filter(([, v]) => v.mismatch > 0)).toEqual([]);
   });
 
-  it("(2) real public-devnet matcher CPIs and ctx accounts decode identically, rows identical", async () => {
+  it("(2) real public-devnet matcher CPIs and ctx accounts: fields and rows identical; the strict SDK return decoder and the fee bits are the only splits", async () => {
     const t: Tally = {};
     const lenient: string[] = [];
     const mism: string[] = [];
@@ -401,22 +441,38 @@ describe("matcher fill decode: indexer vs vendored SDK", () => {
     }
     for (const c of devnet.ctxReturns) diffReturn(t, hex(c.hex64), lenient, c.ctx);
     const fills = devnet.calls.filter((c) => { const b = b58(c.data); return b[0] === 0 || b[0] === 3; });
-    report.devnet = { fetch: devnet.fetch, matcherCalls: devnet.calls.length, fills: fills.length, uniqueTxs: new Set(devnet.calls.map((c) => c.sig)).size, ctxAccounts: devnet.ctxReturns.length, tally: t, lenient, rowMismatches: mism };
-    expect(fills.length).toBeGreaterThan(100);
-    expect(Object.entries(t).filter(([, v]) => v.mismatch > 0)).toEqual([]);
-  });
+    const feeBps: Record<number, number> = {};
+    for (const c of devnet.ctxReturns) { const f = decodeMatcherRequestedFeeBps(new DataView(hex(c.hex64).buffer).getUint32(4, true)); feeBps[f] = (feeBps[f] ?? 0) + 1; }
+    report.devnet = { fetch: devnet.fetch, matcherCalls: devnet.calls.length, fills: fills.length, uniqueTxs: new Set(devnet.calls.map((c) => c.sig)).size, ctxAccounts: devnet.ctxReturns.length, ctxRequestedFeeBps: feeBps, tally: t, lenient, rowMismatches: mism };
+    expect(fills.length).toBeGreaterThan(500);
+    // 15 of the 16 live ctx returns carry requested_fee_bps (bits 22..31) and match a successful trade's req_id:
+    // the strict SDK decodeMatcherReturn (v1 KNOWN_FLAGS) throws on all 15; the indexer decodes them (correctly)
+    // and never reads the fee. Nothing else differs: no price, size, side, maker, req_id or row split.
+    expect(Object.fromEntries(Object.entries(t).filter(([, v]) => v.mismatch > 0).map(([k, v]) => [k, v.mismatch]))).toEqual({
+      "sdkStrictV1Gate.rejectsV2Return": 15,
+      "ret.fee(requestedFeeBps; idx not decoded)": 15,
+    });
+  }, 60_000);
 
   it("(3) 10,000 seeded mutations of real fills: no stored price/size/side/maker difference; every error-vs-null split is the indexer decoding what the matcher refuses", async () => {
     const r = rng(20261212);
     const t: Tally = {};
     const lenient: string[] = [];
     const mism: string[] = [];
-    const reals = devnet.calls.map((c) => ({ c, bytes: b58(c.data) })).filter((x) => x.bytes[0] === 0 || x.bytes[0] === 3);
+    const reals = devnet.calls.map((c) => ({ c, bytes: b58(c.data) })).filter((x) => x.bytes[0] === 0 || x.bytes[0] === 3).map((x) => ({ ...x, call: sdkDecodeCall(x.bytes) }));
+    expect(enc58(reals[0].bytes)).toBe(reals[0].c.data);
+    // a call whose matcher ctx still holds its own (real, fee-bit carrying) return mutates that return half the time
+    const ctxByAddr = new Map(devnet.ctxReturns.map((c) => [c.ctx, hex(c.hex64)]));
+    const realReturnOf = (c: (typeof devnet.calls)[number], call: Call): Uint8Array | null => {
+      const b = ctxByAddr.get(c.ctx);
+      const d = b ? decodeMatcherReturn(b) : null;
+      return d && d.reqId === call.reqId && d.lpAccountId === call.lpAccountId ? b! : null;
+    };
+    let realReturnBases = 0;
     const kinds: Record<string, number> = {};
     const N = 10_000;
     for (let i = 0; i < N; i++) {
-      const { c, bytes } = reals[Math.floor(r() * reals.length)];
-      const call = sdkDecodeCall(bytes);
+      const { c, bytes, call } = reals[Math.floor(r() * reals.length)];
       const onReturn = !call.batch && r() < 0.5;
       if (!onReturn) {
         const m = mutate(r, bytes, false);
@@ -428,36 +484,39 @@ describe("matcher fill decode: indexer vs vendored SDK", () => {
             || !m.kind.startsWith("cut"));
         }
         const rd = c.returnData ? { programId: MATCHER, data: Uint8Array.from(Buffer.from(c.returnData.b64, "base64")) } : undefined;
-        const base: Case = { callB58: c.data, isBatch: call.batch, ctx: call.batch ? null : acceptedReturn(call, call.legs[0], r() < 0.5), returnData: rd, wire: wireOf(call) };
-        await diffRows(t, { ...base, callB58: enc58(m.bytes) }, mism, `call:${m.kind}`, base);
+        const base: Case = { callB58: c.data, callBytes: bytes, isBatch: call.batch, ctx: call.batch ? null : acceptedReturn(call, call.legs[0], r() < 0.5), returnData: rd, wire: wireOf(call) };
+        await diffRows(t, { ...base, callB58: enc58(m.bytes), callBytes: m.bytes }, mism, `call:${m.kind}`, base);
       } else {
-        const m = mutate(r, acceptedReturn(call, call.legs[0], r() < 0.5), true);
+        const realRet = realReturnOf(c, call);
+        const useReal = realRet !== null && r() < 0.5;
+        if (useReal) realReturnBases++;
+        const m = mutate(r, useReal ? realRet! : acceptedReturn(call, call.legs[0], r() < 0.5), true);
         kinds[`ret:${m.kind}`] = (kinds[`ret:${m.kind}`] ?? 0) + 1;
         diffReturn(t, m.bytes, lenient, `ret:${m.kind}`);
-        await diffRows(t, { callB58: c.data, isBatch: false, ctx: m.bytes, wire: wireOf(call) }, mism, `ret:${m.kind}`);
+        await diffRows(t, { callB58: c.data, callBytes: bytes, isBatch: false, ctx: m.bytes, wire: wireOf(call) }, mism, `ret:${m.kind}`);
       }
     }
     const lenientByKind: Record<string, number> = {};
     for (const k of lenient) { const key = k.replace(/cut\d/, "cut").replace(/max:leg\d+\./, "max:leg."); lenientByKind[key] = (lenientByKind[key] ?? 0) + 1; }
-    report.mutations = { n: N, seed: 20261212, realFillsSampled: reals.length, kinds, tally: t, lenientByKind, rowMismatches: mism.slice(0, 50), rowMismatchCount: mism.length };
-    if (process.env.MFSDK_REPORT) writeFileSync(process.env.MFSDK_REPORT + ".mut.json", JSON.stringify(report.mutations, big, 1));
-    const stored = Object.entries(t).filter(([k, v]) => v.mismatch > 0 && k !== "errorVsNull");
+    report.mutations = { n: N, seed: 20261212, realFillsSampled: reals.length, realReturnBases, kinds, tally: t, lenientByKind, rowMismatches: mism.slice(0, 50), rowMismatchCount: mism.length };
+    // fee bits and the strict v1 gate split on every mutated REAL return (see test 2); everything stored must agree
+    const stored = Object.entries(t).filter(([k, v]) => v.mismatch > 0 && k !== "errorVsNull" && !k.startsWith("ret.fee(") && k !== "sdkStrictV1Gate.rejectsV2Return");
     expect(stored).toEqual([]);
     // every error-vs-null split is the indexer decoding a call the matcher refuses (never the reverse)
     expect(t["errorVsNull:idxNullSdkOk"]).toBeUndefined();
     expect(Object.keys(lenientByKind).every((k) => k.startsWith("call:"))).toBe(true);
-  });
+  }, 120_000);
 
-  it("probe (not a listed mutation): a matching return with an unknown flag bit is exact to the indexer, invalid to the SDK", async () => {
+  it("probe (not a listed mutation): a matching return with a flag bit outside KNOWN_FLAGS_V2 is exact to the indexer, invalid to the SDK", async () => {
     const real = devnet.calls.map((c) => ({ c, bytes: b58(c.data) })).find((x) => x.bytes[0] === 0)!;
     const call = sdkDecodeCall(real.bytes);
     const ret = acceptedReturn(call, call.legs[0], true);
-    ret[4 + 2] |= 0x40; // flags bit 22: requested_fee_bps channel, outside the deployed wrapper's KNOWN_FLAGS
+    ret[4] |= 0x08; // flags bit 3: outside MATCHER_RETURN_KNOWN_FLAGS_V2 (valid, partial_ok, rejected, backing cap, requested fee)
     const c: Case = { callB58: real.c.data, isBatch: false, ctx: ret, wire: wireOf(call) };
     const [idx] = await idxRows(c);
     const [sdk] = sdkRows(c);
     report.probeUnknownFlag = { idx, sdk };
-    // Unreachable on chain: the wrapper refuses such a return (percolator-prog v16_program.rs validate_matcher_return
+    // Unreachable on chain: the wrapper refuses a return with an unknown flag bit (percolator-prog validate_matcher_return
     // KNOWN_FLAGS) and the whole TradeCpi reverts, ctx write included, so no successful tx's req_id ever pairs with it.
     expect(idx).toMatchObject({ kind: "fill", exact: true, size: abs(call.legs[0].reqSize / 2n) });
     expect(sdk).toMatchObject({ kind: "fill", exact: false, size: abs(call.legs[0].reqSize) });
