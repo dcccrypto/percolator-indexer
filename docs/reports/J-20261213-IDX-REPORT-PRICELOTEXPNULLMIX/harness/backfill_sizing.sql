@@ -29,7 +29,7 @@ SELECT count(*) AS null_after_switch
 FROM trades tr
 JOIN (SELECT slab_address, min(created_at) AS first_ple FROM trades WHERE price_lot_exp IS NOT NULL GROUP BY 1) s USING (slab_address)
 WHERE tr.price_lot_exp IS NULL AND tr.price IS NOT NULL AND tr.created_at > s.first_ple;
--- 2b. Same against a fixed deploy timestamp (psql -v deploy_ts="'2026-11-20 21:00+00'"): also catches a slab that only
+-- 2b. Same against a fixed deploy timestamp (psql -v deploy_ts="'<deploy time>'"; fixture: 1 min before the first ple-0 row): also catches a slab that only
 --     an old binary wrote to after the deploy (no ple row, so 2a cannot join it).
 SELECT count(*) AS null_after_deploy_ts
 FROM trades tr WHERE tr.price_lot_exp IS NULL AND tr.price IS NOT NULL AND tr.created_at > :deploy_ts::timestamptz;

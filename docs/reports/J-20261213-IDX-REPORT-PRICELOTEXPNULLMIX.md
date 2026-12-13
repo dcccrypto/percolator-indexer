@@ -86,7 +86,7 @@ Neither option touches the main error, which is the ple-0 rows read without k. T
 1. Size = `count(*) WHERE price_lot_exp IS NULL AND price IS NOT NULL` grouped by k: `unit_fix k>0` (need a fix), `label_only k=0` (already per token), `unknown_k` (no chain lot_exp; cannot be fixed by formula), and `markers` (price NULL; leave them NULL per the `priceLotExpOf` contract, src/db/insertTradeRow.ts:162).
 2. Guard (a): `null_after_switch` = NULL priced rows newer than their slab's first ple row. It should be 0. Anything else came from an old binary still writing, or from the column-missing fallback (insertTradeRow.ts:120-129), and needs per-row review. Fixture: 0 for transition, 6 for interleaved, so the guard catches the bad case.
    Guard (b): the same count against a fixed deploy timestamp (`:deploy_ts`). This also covers a slab that only an old binary wrote to after the deploy, which has no ple row for (a) to join on. Fixture (deploy_ts = 1 min before the first ple-0 M6 row): transition 0/0, interleaved (a) 6 / (b) 8. The 8 includes the 2 NULL rows of the k=0 control, which are label-only.
-   backfill-price-zero-trades.ts is not a NULL source (see §1). Check its run history separately for ple-0 rows it may have repriced.
+   backfill-price-zero-trades.ts is not a NULL source (see §1), but no guard sees its effect. It reprices price-0 rows of either kind with a mark of unchecked unit: ple-0 rows written after the switch, and legacy NULL-ple rows (created before the switch, so invisible to (a)/(b); options L/P would then rescale a mark as if it were a per-lot price). Check its run history, and exclude or review any row it touched, before a backfill.
 3. Per row: option L `price_lot_exp := k`, or option P `price := price/10^k, price_lot_exp := 0`. Choose by the ordering in §3.
 
 Fixture sizing: unit_fix k=6 7 rows (one of them older than 24 h), label_only 2, unknown_k 0, markers 0. I did not size the hosted DB; that needs a read-only run of the same file with the real lot_k.
@@ -94,10 +94,13 @@ Fixture sizing: unit_fix k=6 7 rows (one of them older than 24 h), label_only 2,
 ## Commands
 
 ```
-# all files in harness/ (external dir: scripts/ + harness/)
+# run from the external dir (~/agent-worker/reports/J-20261213-IDX-REPORT-PRICELOTEXPNULLMIX: scripts/ + harness/, logs go to ../logs);
+# committed copies: setup_pg.sh reads the role stub from ~/agent-worker/reports/idx-migrations-from-zero/scripts/stub.sql
+# (copy committed as harness/supabase_role_stub.sql)
 setup_pg.sh fa49b0e                               # PG16 127.0.0.1:55561, role stub + 25/25 migrations
 psql.sh -v scen=transition|interleaved -f seed.sql
 psql.sh -f truth.sql                              # truth + volume_24h_by_slab
 INDEXER_DATABASE_URL=postgres://postgres@127.0.0.1:55561/plx node run.mjs   # Node 25.6.1 type-strip, postgres.js
-psql.sh -v deploy_ts="'2026-11-20 21:00+00'" -f lot_k.sql -f backfill_sizing.sql
+DT=$(psql.sh -Atc "select (min(created_at) - interval '1 min')::text from trades where price_lot_exp = 0 and slab_address like 'PLXMixLot6%'")
+psql.sh -v deploy_ts="'$DT'" -f lot_k.sql -f backfill_sizing.sql   # fixture cut; on a real DB use the actual deploy time (e.g. '2026-11-20 21:00+00', unverified)
 ```

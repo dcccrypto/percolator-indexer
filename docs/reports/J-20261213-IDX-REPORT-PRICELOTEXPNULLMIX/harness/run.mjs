@@ -1,7 +1,7 @@
 // Every trades.price reader of percolator-launch feat/v22-app 7e1fb411 (byte copies of app/lib/indexer-db.ts and
 // app/lib/chart/trade-feed.ts; only `./supabase` -> `./supabase.ts`, a stub returning "devnet") against the mixed
-// price_lot_exp fixture (scripts/seed.sql). Node >= 23 strips TS natively.
-//   INDEXER_DATABASE_URL=postgres://postgres@127.0.0.1:55561/plx node run.mjs > ../logs/launch_<scen>.json
+// price_lot_exp fixture (seed.sql). Node >= 23 strips TS natively.
+//   INDEXER_DATABASE_URL=postgres://postgres@127.0.0.1:55561/plx node run.mjs > ../logs/launch_<scen>.json  (external dir layout)
 import * as db from "./indexer-db.ts";
 import { createTradeFeed, pgTradeQuery } from "./trade-feed.ts";
 import postgres from "postgres";
