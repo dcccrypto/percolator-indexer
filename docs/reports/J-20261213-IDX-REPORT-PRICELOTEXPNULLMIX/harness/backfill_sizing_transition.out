@@ -1,17 +1,21 @@
-== scen=transition
 CREATE TABLE
 INSERT 0 2
-psql:scripts/backfill_sizing.sql:5: NOTICE:  relation "lot_k" already exists, skipping
+psql:backfill_sizing.sql:5: NOTICE:  relation "lot_k" already exists, skipping
 CREATE TABLE
     bucket    | rows | slabs |            oldest             |            newest             
 --------------+------+-------+-------------------------------+-------------------------------
- label_only   |    2 |     1 | 2026-12-13 11:22:35.881431+00 | 2026-12-13 12:22:35.881431+00
- unit_fix k=6 |    7 |     1 | 2026-12-12 14:22:35.881431+00 | 2026-12-13 05:22:35.881431+00
+ label_only   |    2 |     1 | 2026-12-13 11:30:11.454003+00 | 2026-12-13 12:30:11.454003+00
+ unit_fix k=6 |    7 |     1 | 2026-12-12 14:30:11.454003+00 | 2026-12-13 05:30:11.454003+00
 (2 rows)
 
  null_after_switch 
 -------------------
                  0
+(1 row)
+
+ null_after_deploy_ts 
+----------------------
+                    0
 (1 row)
 
                   id                  |                slab_address                 | price_now | k |       price_option_p       | ple_option_l 

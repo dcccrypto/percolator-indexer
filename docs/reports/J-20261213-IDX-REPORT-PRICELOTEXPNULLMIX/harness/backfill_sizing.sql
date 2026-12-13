@@ -21,18 +21,25 @@ WHERE tr.price_lot_exp IS NULL
 GROUP BY 1 ORDER BY 1;
 
 -- 2. Guard: every NULL priced row should predate the first ple-written row of its slab (the 20261120 deploy).
---    A non-zero count means NULL rows were written after the switch (old binary, column-missing fallback in
---    src/db/insertTradeRow.ts:120-129, or src/scripts/backfill-price-zero-trades.ts:320 updating price only) and
---    those need per-row review, not the formula.
+--    A non-zero count means NULL rows were written after the switch (old binary still writing, or the
+--    column-missing fallback in src/db/insertTradeRow.ts:120-129) and those need per-row review, not the formula.
+--    (backfill-price-zero-trades.ts cannot create NULL rows: it only reprices price = 0 rows, which carry ple 0
+--    when written after the switch; its risk is repricing ple-0 rows with a mark of unchecked unit.)
 SELECT count(*) AS null_after_switch
 FROM trades tr
 JOIN (SELECT slab_address, min(created_at) AS first_ple FROM trades WHERE price_lot_exp IS NOT NULL GROUP BY 1) s USING (slab_address)
 WHERE tr.price_lot_exp IS NULL AND tr.price IS NOT NULL AND tr.created_at > s.first_ple;
+-- 2b. Same against a fixed deploy timestamp (psql -v deploy_ts="'2026-11-20 21:00+00'"): also catches a slab that only
+--     an old binary wrote to after the deploy (no ple row, so 2a cannot join it).
+SELECT count(*) AS null_after_deploy_ts
+FROM trades tr WHERE tr.price_lot_exp IS NULL AND tr.price IS NOT NULL AND tr.created_at > :deploy_ts::timestamptz;
 
 -- 3. The per-row formula (shown as a SELECT; the backfill itself is two options, choose one):
 --    P (keeps the "indexer writes per token" convention): price := price / 10^k, price_lot_exp := 0
 --    L (no price rewrite, smallest change):                price_lot_exp := k
---    L leaves notional readers that ignore ple (launch indexer-db.ts:576/651/667/683/809) exactly as they are
+--    Order: L is safe if it ships before the reader fix; P is the simpler end state if it ships together with a
+--    k-only reader fix (notional = |size|/1e6 * price * 10^k). P alone breaks the legacy rows for today's readers.
+--    L leaves notional readers that ignore ple (launch indexer-db.ts:576/651/667/683/805) exactly as they are
 --    for these rows (correct today), P makes those rows wrong for them as well until they apply k. Either way the
 --    readers still need k for the ple 0 rows; the backfill alone fixes only per-row price readers that honour ple.
 SELECT tr.id, tr.slab_address, tr.price AS price_now, k.k,
