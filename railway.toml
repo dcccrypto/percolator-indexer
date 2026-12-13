@@ -4,5 +4,10 @@ dockerfilePath = "Dockerfile"
 
 [deploy]
 startCommand = "node dist/index.js"
+# /health (src/index.ts:228) is 503 until start() is ready and when the RPC/DB probe or a polling loop is stale.
+# The platform reads it at deploy time only: a new deploy that never turns healthy is not promoted.
+# It does not restart a live service that goes unhealthy; only a process exit triggers the restart policy.
+healthcheckPath = "/health"
+healthcheckTimeout = 600
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10
