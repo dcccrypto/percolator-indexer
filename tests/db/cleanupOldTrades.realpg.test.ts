@@ -82,23 +82,38 @@ describe.skipIf(!HAVE_PG)("cleanup_old_trades vs the tag-44 net position (real P
     sock = fs.mkdtempSync("/tmp/cots-");
     port = await new Promise<number>((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); }); });
     const cluster = path.join(data, "pg");
-    let r = run("initdb", ["-D", cluster, "-U", "postgres", "-A", "trust", "--wal-segsize=1"]);
-    if (r.status !== 0) throw new Error(`initdb: ${r.stderr}`);
-    r = run("pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses='' -c fsync=off`, "start"]);
+    // initdb alone is 5-9 s on a loaded host, so it runs once per Postgres build into a never-started
+    // template dir that every run copies. Roles, publication and all migrations are still applied fresh below.
+    const ver = fs.realpathSync(BIN).replace(/[^A-Za-z0-9.]+/g, "_"); // Homebrew cellar path carries the full version
+    const tmpl = path.join(os.tmpdir(), `cot-pg-template-${process.getuid?.() ?? 0}-${ver}`);
+    if (!fs.existsSync(path.join(tmpl, "PG_VERSION"))) {
+      const stage = `${tmpl}.${process.pid}.${Date.now()}`;
+      const i = run("initdb", ["-D", stage, "-U", "postgres", "-A", "trust", "-N", "--wal-segsize=1"]);
+      if (i.status !== 0) throw new Error(`initdb: ${i.stderr}`);
+      try { fs.renameSync(stage, tmpl); } catch { fs.rmSync(stage, { recursive: true, force: true }); } // lost a race: use the winner's
+    }
+    // APFS clone (cp -c) copies the ~30 MB template ~3x faster than fs.cpSync; plain cp elsewhere.
+    if (spawnSync("cp", ["-cR", tmpl, cluster]).status !== 0) {
+      fs.rmSync(cluster, { recursive: true, force: true });
+      fs.cpSync(tmpl, cluster, { recursive: true });
+    }
+    fs.chmodSync(cluster, 0o700);
+    let r = run("pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses='' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=10 -c shared_buffers=8MB`, "start"]);
     if (r.status !== 0) throw new Error(`pg_ctl: ${r.stderr}`);
     pg.sql = (q) => psql(q);
     // Supabase API roles and the realtime publication the migrations expect.
-    must(`CREATE ROLE anon NOLOGIN NOINHERIT; CREATE ROLE authenticated NOLOGIN NOINHERIT;
-      CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; CREATE PUBLICATION supabase_realtime`);
+    // One psql session: API roles + realtime publication the migrations expect, every migration, then the market row.
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
     const m = run("psql", ["-X", "-q", "-h", sock, "-p", String(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
-      ...files.flatMap((f) => ["-f", path.join(MIGRATIONS, f)])]);
-    if (m.status !== 0) throw new Error(`migrations: ${m.stderr}`);
-    must(`INSERT INTO markets (slab_address, mint_address, deployer, network) VALUES ('${SLAB}', 'Mint', 'Dep', 'devnet')`);
+      "-c", `CREATE ROLE anon NOLOGIN NOINHERIT; CREATE ROLE authenticated NOLOGIN NOINHERIT;
+      CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; CREATE PUBLICATION supabase_realtime`,
+      ...files.flatMap((f) => ["-f", path.join(MIGRATIONS, f)]),
+      "-c", `INSERT INTO markets (slab_address, mint_address, deployer, network) VALUES ('${SLAB}', 'Mint', 'Dep', 'devnet')`]);
+    if (m.status !== 0) throw new Error(`setup: ${m.stderr}`);
   }, 180_000);
 
   afterAll(() => {
-    if (data) run("pg_ctl", ["-D", path.join(data, "pg"), "-m", "immediate", "stop"]);
+    if (data) run("pg_ctl", ["-D", path.join(data, "pg"), "-m", "immediate", "-W", "stop"]);
     for (const d of [data, sock]) if (d) fs.rmSync(d, { recursive: true, force: true });
   });
 
