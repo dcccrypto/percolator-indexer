@@ -9,7 +9,7 @@
  * dropped whenever the trade path had already recorded the same signature (e.g. a TradeCpi skip in indexFills).
  * This file runs the REAL recordSkippedSignatures against a mocked Supabase so that dedupe is exercised.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Keypair } from "@solana/web3.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
@@ -63,11 +63,22 @@ function run(sig: string): Promise<unknown> {
 /** All rows written to skipped_signatures. */
 const skippedRows = (): Array<Record<string, unknown>> => db.skipped.mock.calls.flatMap((c) => c[0] as Array<Record<string, unknown>>);
 
+// insertV22EventsWithRetry backs off 250 ms + 500 ms between its 3 attempts (a real 750 ms per test). Fake only
+// setTimeout and drive it until the handler settles, then hand back the same promise so the assertions are unchanged.
+async function drive<T>(p: Promise<T>): Promise<T> {
+  let settled = false;
+  p.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 200 && !settled; i++) await vi.advanceTimersByTimeAsync(50);
+  return p;
+}
+
 describe("H2: stream path, v22_events upsert returns { error } on every retry", { timeout: 60_000 }, () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout"] }); });
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => { db.v22.mockClear(); db.skipped.mockClear(); resetSkippedSignatureDedupe(); });
 
   it("still throws (handler failed), and records the signature under 'v22-events' with its slab and an accurate error", async () => {
-    await expect(run("SIGSTREAM")).rejects.toThrow(/v22 instruction events \(1\) write failed after retries for SIGSTREAM/);
+    await expect(drive(run("SIGSTREAM"))).rejects.toThrow(/v22 instruction events \(1\) write failed after retries for SIGSTREAM/);
     expect(db.v22.mock.calls.length).toBeGreaterThanOrEqual(3); // retries exhausted, every one returned { error }
     expect(skippedRows()).toEqual([
       expect.objectContaining({ signature: "SIGSTREAM", source: "v22-events", slab: SLAB, error: "v22 instruction events (1) write failed after retries" }),
@@ -78,7 +89,7 @@ describe("H2: stream path, v22_events upsert returns { error } on every retry", 
     // What indexFills does for a TradeCpi skip on the same tx (EventStreamService indexFills -> recordSkippedSignatures).
     await recordSkippedSignatures([{ signature: "SIGBOTH", source: "trade-indexer", slab: SLAB, error: "TradeCpi lot_exp unreadable" }]);
     expect(skippedRows()).toHaveLength(1);
-    await expect(run("SIGBOTH")).rejects.toThrow();
+    await expect(drive(run("SIGBOTH"))).rejects.toThrow();
     // Before the fix the v22 record reused "trade-indexer" and was dropped by the (source, signature) dedupe: only 1 row.
     expect(skippedRows()).toEqual([
       expect.objectContaining({ signature: "SIGBOTH", source: "trade-indexer" }),
