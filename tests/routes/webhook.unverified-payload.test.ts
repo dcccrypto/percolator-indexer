@@ -112,7 +112,7 @@ vi.mock('@percolatorct/shared', () => ({
 // (built with a stack walk) once per delivery. The route treats "unreadable" as null, so stand in with null directly.
 vi.mock('../../src/db/storedLegs.js', async (orig) => ({
   ...(await orig<typeof import('../../src/db/storedLegs.js')>()),
-  fetchStoredLegs: vi.fn(async () => []),
+  fetchStoredLegs: vi.fn(async () => null),
   fetchStoredLegsMany: vi.fn(async () => null),
 }));
 
