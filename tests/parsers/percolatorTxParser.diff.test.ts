@@ -58,6 +58,10 @@ function collector() {
 
 describe("parser differential (reference = a6e05f8)", { timeout: 180_000 }, () => {
   const { txs, programIds } = makeTxs(20261116, 2000);
+  // `ixIndex` (the trade instruction's top-level index, for the fill_event lookup) is the one field added since the
+  // reference; every trade fill must carry it, and everything else must be unchanged.
+  const withoutIxIndex = (fills: ReturnType<typeof next.parsePercolatorFills>) =>
+    fills.map(({ ixIndex, ...rest }) => { expect(rest.rebalanceReduce || typeof ixIndex === "number").toBeTruthy(); return rest; });
 
   it("parsePercolatorFills + parsePercolatorLiquidations: 2000 seeded txs, identical output", () => {
     let fills = 0;
@@ -65,7 +69,7 @@ describe("parser differential (reference = a6e05f8)", { timeout: 180_000 }, () =
     const c = collector();
     for (const { tx, signature } of txs) {
       const a = ref.parsePercolatorFills(tx, signature, programIds);
-      c.check(`fills ${signature}`, next.parsePercolatorFills(tx, signature, programIds), a);
+      c.check(`fills ${signature}`, withoutIxIndex(next.parsePercolatorFills(tx, signature, programIds)), a);
       fills += a.length;
       for (const f of a) if (f.cpi) cpi++;
       c.check(
@@ -85,7 +89,7 @@ describe("parser differential (reference = a6e05f8)", { timeout: 180_000 }, () =
     const other = makeTxs(7, 500);
     const c = collector();
     for (const { tx, signature } of other.txs) {
-      c.check(signature, next.parsePercolatorFills(tx, signature, other.programIds), ref.parsePercolatorFills(tx, signature, other.programIds));
+      c.check(signature, withoutIxIndex(next.parsePercolatorFills(tx, signature, other.programIds)), ref.parsePercolatorFills(tx, signature, other.programIds));
     }
     c.done();
     console.log(`corpus seed=7 txs=${other.txs.length}`);
