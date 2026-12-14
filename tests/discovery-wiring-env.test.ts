@@ -1,4 +1,16 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+// Only the two interval constants are needed from MarketDiscovery; stub its heavy
+// network deps (shared barrel) so the file does not pay a cold import per run.
+vi.mock("@percolatorct/shared", () => ({
+  config: {},
+  getPrimaryConnection: () => ({}),
+  getFallbackConnection: () => ({}),
+  createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+  captureException: () => {},
+  sendCriticalAlert: () => {},
+}));
+vi.mock("../src/v17/discovery.js", () => ({ discoverV17Markets: async () => [] }));
+
 import { resolveDiscoveryIntervals } from "../src/services/discoveryWiring.js";
 import {
   DEFAULT_FULL_DISCOVERY_INTERVAL_MS as FULL,
