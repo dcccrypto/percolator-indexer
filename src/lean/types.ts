@@ -1,0 +1,134 @@
+/**
+ * Types of the Lean decoder (src/lean/decode.ts). Pure data: nothing here talks to a database or an RPC.
+ */
+import type { IndexerTradeRow } from "../db/insertTradeRow.js";
+import type { IndexerMarketRow } from "../db/insertMarketRow.js";
+import type { LpVaultEvent } from "../lpVault/decoder.js";
+
+/** One instruction (top-level or CPI) in the shape the decoder needs. */
+export interface LeanIx {
+  programId: string;
+  accounts: string[];
+  data: Uint8Array;
+  /** 1 = top level, 2 = CPI from a top-level ix, ...; null when the source did not say. */
+  stackHeight: number | null;
+}
+export interface LeanTopIx extends LeanIx {
+  /** every instruction executed beneath this one, in execution order */
+  inner: LeanIx[];
+}
+
+/** Token-account balance change of one transaction (from `meta.pre/postTokenBalances`, keyed by token ACCOUNT address). */
+export interface TokenDelta {
+  mint: string;
+  owner: string | null;
+  pre: bigint;
+  post: bigint;
+}
+
+export interface LeanTx {
+  signature: string;
+  slot: number;
+  blockTime: number | null;
+  failed: boolean;
+  /** first account key (the fee payer) */
+  feePayer: string | null;
+  signers: string[];
+  instructions: LeanTopIx[];
+  tokenDeltas: Map<string, TokenDelta>;
+  /** `meta.logMessages` (null when the source carried none): only the companion modules' sol_log_64_ events are read from them */
+  logs: string[] | null;
+}
+
+/** Account bytes before and after the transaction. `undefined`/`null` = not available (never guessed). */
+export interface AccountSnap {
+  pre?: Uint8Array | null;
+  post?: Uint8Array | null;
+}
+export type StateReader = (pubkey: string) => AccountSnap | undefined;
+
+/** Program ids the decoder attributes instructions to (configuration, never read from the transaction). */
+export interface LeanPrograms {
+  core: ReadonlySet<string>;
+  vault?: ReadonlySet<string>;
+  insurance?: ReadonlySet<string>;
+  reward?: ReadonlySet<string>;
+}
+
+/** Everything the Lean programs do that is not a fill or a market row. Table: `lean_events` (migration 20261214160000). */
+export type LeanEventKind =
+  | "dex_init"
+  | "market_created"
+  | "market_winddown"
+  | "market_resolved"
+  | "portfolio_open"
+  | "account_close"
+  | "collateral_deposit"
+  | "collateral_withdraw"
+  | "insurance_deposit"
+  | "insurance_withdraw"
+  | "buffer_deposit"
+  | "buffer_withdraw"
+  | "reward_claim"
+  | "matcher_bound"
+  | "fill"
+  | "liquidation"
+  | "dead_leg_cleared"
+  | "resolved_claim"
+  | "vault_init"
+  | "ins_module_event"
+  | "reward_module_event"
+  | "unresolved_fill";
+
+export interface LeanEventRow {
+  signature: string;
+  /** top-level instruction index; -1 for an event read from the logs */
+  ix_index: number;
+  /** -1 = top-level, else the position inside the inner-instruction group (or the log line index when ix_index = -1) */
+  inner_index: number;
+  kind: LeanEventKind;
+  /** the Market account (what `trades.slab_address` holds), when the event is about one market */
+  slab_address: string | null;
+  actor: string | null;
+  subject: string | null;
+  /** exact atoms/units as a decimal string, when the event has one amount */
+  amount: string | null;
+  detail: Record<string, unknown>;
+  slot: number;
+  block_time: string | null;
+}
+
+/** Something the decoder was asked to explain but could not prove. Never turned into a guessed row. */
+export interface LeanUnresolved {
+  ixIndex: number;
+  innerIndex: number;
+  op: string;
+  reason: string;
+  /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction */
+  rowWritten: boolean;
+}
+
+/** An instruction the decoder looked at and deliberately produces no row for. */
+export interface LeanIgnored {
+  ixIndex: number;
+  innerIndex: number;
+  program: "core" | "vault";
+  op: number;
+  name: string;
+}
+
+export interface LeanMarketCreate {
+  row: IndexerMarketRow;
+  /** the fee payer of the creation tx (the Lean CreateMarket reads no signer: `deployer` is ASSUMED to be the payer) */
+  marketId: string | null;
+}
+
+export interface LeanDecoded {
+  signature: string;
+  trades: IndexerTradeRow[];
+  markets: LeanMarketCreate[];
+  events: LeanEventRow[];
+  lpVaultEvents: LpVaultEvent[];
+  unresolved: LeanUnresolved[];
+  ignored: LeanIgnored[];
+}
