@@ -19,6 +19,9 @@ import { decodeFillEventBytes, FILL_FIXED_LEN, FILL_REC_LEN, MOVE_LEN, NO_ASSET,
 import { insertTradeRow, insertTradeRows, resetProvenanceColumnProbe, tradeKey, type IndexerTradeRow } from "../../src/db/insertTradeRow.js";
 import { liquidationMarkers } from "../../src/services/v22LogEvents.js";
 import type { V22EventRow } from "../../src/parsers/v22Events.js";
+import { readAssetEffectivePriceE6 } from "../../src/parsers/markPrice.js";
+import { readAssetMarkEwmaE6 } from "../../src/layout/resolve.js";
+import { buildMarket, LAYOUT_V22 } from "../helpers/v22Fixtures.js";
 
 /** u16 values that split a one-byte read (255/256/257), a signed read (32767/32768), and the ends (0, 65534, NO_ASSET). */
 const U16S = [0, 1, 255, 256, 257, 4036, 32767, 32768, 40000, 65534, 65535];
@@ -126,6 +129,41 @@ describe("the trades writer and its dedupe key carry the u16 unchanged", () => {
     const keys = U16S.map((v) => tradeKey({ tx_signature: "s", asset_index: v, leg_index: 0 }));
     expect(new Set(keys).size).toBe(U16S.length);
     expect(tradeKey({ tx_signature: "s", asset_index: 40000, leg_index: 2 })).toBe("s|40000|2");
+  });
+});
+
+describe("per-asset price readers refuse an asset_index outside the account's whole slots", () => {
+  // slotCount is whole slots in the buffer, so asset == slotCount is a trailing partial slot. Stamp a sane value
+  // where that partial slot's effective_price / oracle-profile mark_ewma would sit: a `>` bound would read it.
+  const SLOTS = 2;
+  const PRICE = 123_000_000n;
+  const effOff = (i: number) => LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen + i * LAYOUT_V22.assetSlotStride + LAYOUT_V22.wrapperSlotLen + LAYOUT_V22.assetState.effectivePrice;
+  const ewmaOff = (i: number) => LAYOUT_V22.marketGroupOff + LAYOUT_V22.marketGroupLen + i * LAYOUT_V22.assetSlotStride + LAYOUT_V22.wrapperSlot.oracleProfile + 168;
+  const withPartialSlot = (): Uint8Array => {
+    const whole = buildMarket(LAYOUT_V22, { slots: SLOTS });
+    const d = new Uint8Array(whole.length + LAYOUT_V22.assetSlotStride - 1); // one byte short of a third slot
+    d.set(whole);
+    const dv = new DataView(d.buffer);
+    for (let i = 0; i <= SLOTS; i++) {
+      dv.setBigUint64(effOff(i), PRICE + BigInt(i), true);
+      dv.setBigUint64(ewmaOff(i), PRICE + BigInt(i), true);
+    }
+    return d;
+  };
+
+  it("effective_price: whole slots read, asset == slotCount is null", () => {
+    const d = withPartialSlot();
+    expect(effOff(SLOTS) + 8).toBeLessThanOrEqual(d.length); // the partial slot's bytes are really there
+    expect(readAssetEffectivePriceE6(d, SLOTS - 1)).toBe(Number(PRICE) + SLOTS - 1);
+    expect(readAssetEffectivePriceE6(d, SLOTS)).toBeNull();
+    expect(readAssetEffectivePriceE6(d, -1)).toBeNull();
+  });
+
+  it("oracle-profile mark_ewma: whole slots read, asset == slotCount and -1 are null", () => {
+    const d = withPartialSlot();
+    expect(readAssetMarkEwmaE6(d, SLOTS - 1, "killer")).toBe(PRICE + BigInt(SLOTS - 1));
+    expect(readAssetMarkEwmaE6(d, SLOTS, "killer")).toBeNull();
+    expect(readAssetMarkEwmaE6(d, -1, "killer")).toBeNull();
   });
 });
 
