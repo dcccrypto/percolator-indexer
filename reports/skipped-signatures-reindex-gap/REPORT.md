@@ -100,7 +100,7 @@ Tag-44 close sizing:
 - The guard sees a skip only within the same pass (`pass.incomplete`, `earlierIncomplete`).
 - `fetchTraderPositionEvidence` never reads `skipped_signatures`.
 - So in a **later** poll, a RebalanceReduce close is written with size `min(reduce_q, net)`, where net is missing the skipped fill. The written size can be wrong, and no uncertainty is flagged.
-- This is latent. Tag 44 had 0 real devnet occurrences in the earlier census.
+- This is latent: the 9db52dd devnet ix census saw only tag 116 among v2.2 ix events, so no real tag 44 was seen.
 
 Earn LP position:
 - A skipped `lp-vault` tx makes the indexer reconcile every open position against on-chain shares (`LpVaultIndexer.ts:268-272`).
