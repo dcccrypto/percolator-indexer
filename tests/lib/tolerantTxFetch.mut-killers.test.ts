@@ -1,8 +1,8 @@
-// Mutation killers for src/lib/tolerantTxFetch.ts (J-20261214-IDX-REPORT-TOLERANTTXFETCHORDERMUT, base 2f59d14).
+// Mutation killers for src/lib/tolerantTxFetch.ts (J-20261214-IDX-REPORT-TOLERANTTXFETCHORDERMUT, measured on 2f59d14).
 // Mutant M09 (txSignature reads the LAST signature instead of signatures[0]) survived every test that imports the
 // fetcher: all fakes carry a single signature. A transaction with a co-signer is then "not requested" -> TxPairingError
 // -> the cursor is held on every poll, so the slab's later trades are never indexed during catch-up.
-// In-memory fetchers only (no Connection, no network); fake timers so nothing waits on a real clock.
+// In-memory fetchers only (no Connection, no network). Fake timers are a guard only: these paths set no timer today.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchParsedTxsTolerant, pairTxsBySignature, type TxFetcher } from "../../src/lib/tolerantTxFetch.js";
 
