@@ -50,8 +50,17 @@ vi.mock('../../src/db/insertTradeRow.js', () => {
     insertTradeRow,
     // Real implementation — webhook.ts imports this from the same module, so the
     // mock must provide it or it resolves to undefined.
-    tradeKey: (r: any) => `${r.tx_signature ?? ""}|${r.asset_index}|${r.leg_index}`,
-    insertTradeRows: vi.fn(async (rows: any[]) => {
+    // Memoised per row object: flush() compares every written key with every batch row (250 x 250 calls for the
+    // big delivery), and each call otherwise rebuilt an 88-char-signature string.
+    tradeKey: (() => {
+      const keys = new WeakMap<object, string>();
+      return (r: any) => {
+        let k = keys.get(r);
+        if (k === undefined) keys.set(r, (k = `${r.tx_signature ?? ""}|${r.asset_index}|${r.leg_index}`));
+        return k;
+      };
+    })(),
+    insertTradeRows: async (rows: any[]) => {
       for (const r of rows) await insertTradeRow(r);
       // Mirrors the real writer: returns the dedupe key of every row written.
       return rows.map((r) => ({
@@ -59,7 +68,7 @@ vi.mock('../../src/db/insertTradeRow.js', () => {
         asset_index: r.asset_index,
         leg_index: r.leg_index,
       }));
-    }),
+    },
   };
 });
 
@@ -68,33 +77,28 @@ vi.mock('@percolatorct/shared', () => ({
     allProgramIds: ['FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD'],
     webhookSecret: 'test-secret-token', // must be a literal — vi.mock is hoisted
   },
-  eventBus: { publish: vi.fn() },
-  createLogger: vi.fn(() => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  })),
+  eventBus: { publish: () => {} }, // plain stand-ins below: a vi.fn records every call's arguments, and none of these is asserted
+  createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }),
   // v18 single-fill wire (TradeNoCpi, tag=10 per the IX_TAG mock above): the
   // real SDK layout is 77 bytes with asset_index@33 (u16) and size_q@43
   // (i128) — see src/parsers/percolatorTxParser.ts's decodeV18SingleFill.
   // parseTradeSize is separately mocked below to ignore its input, so only
   // the BUFFER LENGTH matters here (must clear decodeV18SingleFill's minLen
   // gate for TradeNoCpi); the byte values at 33/43 are inert filler.
-  decodeBase58: vi.fn(() => {
+  decodeBase58: () => {
     const buf = new Uint8Array(77);
     buf[0] = 10; // IX_TAG.TradeNoCpi (per the mocked IX_TAG above)
     return buf;
-  }),
-  parseTradeSize: vi.fn(() => ({
+  },
+  parseTradeSize: () => ({
     sizeValue: 1_000_000n,
     side: 'long' as const,
-  })),
-  readU128LE: vi.fn(() => 0n),
+  }),
+  readU128LE: () => 0n,
   // GH#42: withRetry added in PERC-8265 — pass-through so insertTradeRow mock is called directly
-  withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
+  withRetry: async (fn: () => Promise<unknown>) => fn(),
   // captureException: no-op in tests
-  captureException: vi.fn(),
+  captureException: () => {},
   // #205: extractPrice's fresh-RPC fallback (readFreshMarkPriceE6). Defaults to
   // "no account" (price stays 0, same as pre-#205 behaviour) so every existing
   // test that doesn't care about the RPC path is unaffected; tests that DO care
@@ -102,6 +106,14 @@ vi.mock('@percolatorct/shared', () => ({
   getConnection: vi.fn(() => ({
     getAccountInfo: vi.fn(async () => null),
   })),
+}));
+
+// The delivery's stored-legs read goes to the DB. This file has no DB; the unmocked read threw a vitest "no export on mock" error
+// (built with a stack walk) once per delivery. The route treats "unreadable" as null, so stand in with null directly.
+vi.mock('../../src/db/storedLegs.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/db/storedLegs.js')>()),
+  fetchStoredLegs: vi.fn(async () => null),
+  fetchStoredLegsMany: vi.fn(async () => null),
 }));
 
 // #221: the fill-price reader. Default null = "not a readable v18 slot", which keeps
@@ -216,7 +228,16 @@ import { resetChainTxMemo } from '../../src/lib/webhookChainTx.js';
 // One PublicKey per address, shared by every fake transaction (the route only reads them). Building three per
 // transaction made the 250-fill test construct 750 of them, the bulk of its own time.
 const pubkeys = new Map<string, PublicKey>();
-const pk = (a: string) => pubkeys.get(a) ?? pubkeys.set(a, new PublicKey(a)).get(a)!;
+// toBase58 is memoised on the instance: the route calls it on every account of every transaction (750 base58 encodes for the 250-fill test).
+const pk = (a: string) => {
+  let k = pubkeys.get(a);
+  if (!k) {
+    k = new PublicKey(a);
+    k.toBase58 = () => a;
+    pubkeys.set(a, k);
+  }
+  return k;
+};
 
 /** The chain's view of SIG: the same TradeNoCpi, signed by TRADER. */
 function chainTx(trader = TRADER): any {
@@ -234,6 +255,16 @@ function chainKnows(map: Record<string, any>) {
     getParsedTransactions: vi.fn(async (sigs: string[]) => sigs.map((s) => signedAs(s, map[s] ?? null))),
   };
 }
+
+// First use of the route (extract, price read, batch write, chain-tx conversion) is JIT-cold and landed inside whichever test ran
+// first. Run one complete delivery here, outside the per-test timeout, then forget everything it left behind.
+beforeAll(async () => {
+  vi.mocked(shared.getConnection).mockReturnValue(chainKnows({ [SIG]: chainTx(TRADER) }) as any);
+  const warm = webhookRoutes({ getMarkets: () => new Map([[SLAB, {}]]) });
+  await warm.fetch(makeRequest([{ signature: SIG, instructions: makeBaseInstructions(), innerInstructions: [], accountData: [] }]));
+  resetChainTxMemo();
+  vi.clearAllMocks();
+}, 60_000);
 
 describe('D1 fix: POST /webhook/trades builds rows from the chain transaction', () => {
   let app: ReturnType<typeof webhookRoutes>;
