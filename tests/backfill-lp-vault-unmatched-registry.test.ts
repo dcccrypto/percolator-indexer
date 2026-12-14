@@ -15,7 +15,10 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("dotenv/config", () => ({}));
-vi.mock("@solana/web3.js", async (orig) => ({ ...(await orig<typeof import("@solana/web3.js")>()), Connection: class {} }));
+// Connection is a stub and getProgramIds (the only PublicKey user on this path) is stubbed below,
+// so the real @solana/web3.js (a multi-hundred-ms cold import) is never loaded.
+vi.mock("@solana/web3.js", () => ({ Connection: class {} }));
+vi.mock("../src/lib/programIds.js", () => ({ getProgramIds: () => ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"] }));
 vi.mock("@percolatorct/shared", () => ({
   config: { rpcUrl: "http://mock.invalid", allProgramIds: ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"] },
   getSupabase: h.getSupabase,
