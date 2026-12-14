@@ -56,12 +56,19 @@ const wrapperTx = (tag: number) => ({
   slot: 1, blockTime: 1, meta: { err: null, logMessages: [], innerInstructions: [] },
   transaction: { message: { instructions: [{ programId: pk(PROGRAM), accounts: [pk(MARKET), pk(MARKET)], data: encodeBase58(Uint8Array.from([tag, 0, 0, 0])) }] } },
 });
+const noIxTx = () => ({
+  slot: 1, blockTime: 1, meta: { err: null, logMessages: [], innerInstructions: [] },
+  transaction: { message: { instructions: [] } },
+});
 const sig = (n: string) => n.padEnd(64, "1");
 
 describe("stored-legs read-ahead when the tx batch straddles IN_CHUNK (batch size 30)", () => {
   it("130 sigs, trade txs at 0, 95 and 105: two reads, [0..99] then exactly [100..129]", async () => {
     const sigs = Array.from({ length: 130 }, (_, n) => sig(`X${String(n).padStart(3, "0")}Z`));
-    sigs.forEach((s, n) => txBySig.set(s, wrapperTx([0, 95, 105].includes(n) ? IX_TAG.TradeNoCpi : IX_TAG.KeeperCrank)));
+    // Only the three trade txs go through the full wrapper path; the rest are txs with no instructions (they never read stored legs, which is all the
+    // read-ahead cares about). A wrapper KeeperCrank tx per filler cost ~130 full processTransaction runs (~100-300 ms under load).
+    const trade = wrapperTx(IX_TAG.TradeNoCpi), filler = noIxTx();
+    sigs.forEach((s, n) => txBySig.set(s, ([0, 95, 105].includes(n) ? trade : filler)));
     sigLists.set(MARKET, [...sigs].reverse().map((signature) => ({ signature, err: null as null })));
     const idx: any = new TradeIndexerPolling(); idx._running = true;
     await idx.indexTradesForSlab(MARKET, 1000);
