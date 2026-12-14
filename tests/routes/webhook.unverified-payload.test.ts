@@ -60,7 +60,7 @@ vi.mock('../../src/db/insertTradeRow.js', () => {
         return k;
       };
     })(),
-    insertTradeRows: vi.fn(async (rows: any[]) => {
+    insertTradeRows: async (rows: any[]) => {
       for (const r of rows) await insertTradeRow(r);
       // Mirrors the real writer: returns the dedupe key of every row written.
       return rows.map((r) => ({
@@ -68,7 +68,7 @@ vi.mock('../../src/db/insertTradeRow.js', () => {
         asset_index: r.asset_index,
         leg_index: r.leg_index,
       }));
-    }),
+    },
   };
 });
 
@@ -77,33 +77,28 @@ vi.mock('@percolatorct/shared', () => ({
     allProgramIds: ['FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD'],
     webhookSecret: 'test-secret-token', // must be a literal — vi.mock is hoisted
   },
-  eventBus: { publish: vi.fn() },
-  createLogger: vi.fn(() => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  })),
+  eventBus: { publish: () => {} }, // plain stand-ins below: a vi.fn records every call's arguments, and none of these is asserted
+  createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }),
   // v18 single-fill wire (TradeNoCpi, tag=10 per the IX_TAG mock above): the
   // real SDK layout is 77 bytes with asset_index@33 (u16) and size_q@43
   // (i128) — see src/parsers/percolatorTxParser.ts's decodeV18SingleFill.
   // parseTradeSize is separately mocked below to ignore its input, so only
   // the BUFFER LENGTH matters here (must clear decodeV18SingleFill's minLen
   // gate for TradeNoCpi); the byte values at 33/43 are inert filler.
-  decodeBase58: vi.fn(() => {
+  decodeBase58: () => {
     const buf = new Uint8Array(77);
     buf[0] = 10; // IX_TAG.TradeNoCpi (per the mocked IX_TAG above)
     return buf;
-  }),
-  parseTradeSize: vi.fn(() => ({
+  },
+  parseTradeSize: () => ({
     sizeValue: 1_000_000n,
     side: 'long' as const,
-  })),
-  readU128LE: vi.fn(() => 0n),
+  }),
+  readU128LE: () => 0n,
   // GH#42: withRetry added in PERC-8265 — pass-through so insertTradeRow mock is called directly
-  withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
+  withRetry: async (fn: () => Promise<unknown>) => fn(),
   // captureException: no-op in tests
-  captureException: vi.fn(),
+  captureException: () => {},
   // #205: extractPrice's fresh-RPC fallback (readFreshMarkPriceE6). Defaults to
   // "no account" (price stays 0, same as pre-#205 behaviour) so every existing
   // test that doesn't care about the RPC path is unaffected; tests that DO care
