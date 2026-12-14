@@ -44,7 +44,7 @@ function expectGeometry(d: Uint8Array, L: LayoutTable): void {
 describe("readMarkPriceFromSlab: an asset the market does not have is never priced (mutation killers)", () => {
   beforeEach(() => resetLotExpCache());
 
-  it("A6: asset -1 on a v2.1 market yields 0, not the header bytes at its would-be offset", async () => {
+  it("A6: asset -1 on a v2.1 market yields 0, not the WrapperConfigV17 bytes at its would-be offset", async () => {
     const L = LAYOUT_V21;
     const d = buildMarket(L, { slots: 1 });
     const off = effOff(L, -1);
