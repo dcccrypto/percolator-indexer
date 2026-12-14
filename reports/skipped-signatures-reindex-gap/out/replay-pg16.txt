@@ -1,0 +1,68 @@
+TRUNCATE TABLE
+SET
+== CASE A: same signature skipped by two sources (trade-indexer, then v22-events)
+INSERT 0 1
+INSERT 0 1
+ id | signature |    source     |              error              | reindexed_at 
+----+-----------+---------------+---------------------------------+--------------
+  1 | SIG_A     | trade-indexer | A1: TradeCpi lot_exp unreadable | 
+  2 | SIG_A     | v22-events    | A2: v22_events write failed     | 
+
+== CASE B: same (signature, source) skipped again after a restart (in-process dedupe Set is empty)
+INSERT 0 1
+ pg_sleep 
+----------
+ 
+
+INSERT 0 0
+ id | signature |    source     | slab  | network |              error               | skipped_at_unchanged 
+----+-----------+---------------+-------+---------+----------------------------------+----------------------
+  3 | SIG_B     | trade-indexer | SLAB1 | devnet  | B1: getTransaction returned null | t
+
+== CASE B2: duplicate key inside ONE batch (LpVaultIndexer/autoMarketFields send arrays)
+INSERT 0 1
+ signature |  source  |     error      
+-----------+----------+----------------
+ SIG_B2    | lp-vault | first in batch
+
+== CASE C: re-skip after an operator marks it reindexed
+INSERT 0 1
+RESET
+UPDATE 1
+SET
+pending before re-skip:
+ pending_sig_c 
+---------------
+             0
+
+INSERT 0 0
+after re-skip:
+ id | signature |       error        |          skipped_at           |      reindexed_at      
+----+-----------+--------------------+-------------------------------+------------------------
+  7 | SIG_C     | C1: original error | 2026-12-14 00:15:14.147697+00 | 2026-12-14 10:00:00+00
+
+ pending_sig_c 
+---------------
+             0
+
+== Operator pending query (the only "reader" there is: the partial index, no code uses it)
+RESET
+                            QUERY PLAN                             
+-------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: skipped_at
+         ->  Bitmap Heap Scan on skipped_signatures
+               Recheck Cond: (reindexed_at IS NULL)
+               ->  Bitmap Index Scan on skipped_signatures_pending
+
+ signature |    source     |              error               
+-----------+---------------+----------------------------------
+ SIG_A     | trade-indexer | A1: TradeCpi lot_exp unreadable
+ SIG_A     | v22-events    | A2: v22_events write failed
+ SIG_B     | trade-indexer | B1: getTransaction returned null
+ SIG_B2    | lp-vault      | first in batch
+
+== Client roles
+SET
+psql:replay.sql:59: ERROR:  permission denied for table skipped_signatures

@@ -1,0 +1,12 @@
+percolator-launch origin/feat/v22-app (7e1fb411) hits=0
+percolator-launch origin/main (723683c4) hits=0
+percolator-oracle-keeper HEAD (fbf370d) hits=0
+percolator-oracle-keeper origin/main (3537cf0) hits=0
+percolator-app HEAD (9f44bf2) hits=0
+percolator-meta HEAD (7485f45) hits=0
+percolator-ops HEAD (8dafc9a5) hits=8
+HEAD:ledger/deployments.md:855:- **Migration:** `skipped_signatures` applied to the devnet DB (`ntcn…`), RLS on, 0 anon/authenticated grants. NOT yet applied 
+HEAD:ledger/deployments.md:864:- **skipped_signatures on mainnet DB (`wblr…`):** still not applied (IPv6-only direct PG, no management-token access). Moot whi
+HEAD:ledger/deployments.md:868:- **2026-10-07 06:04Z — devnet indexer** redeployed by hand from `main` `fbe9a7fb` (indexer#224: TradeCpi booked price + execut
+HEAD:ledger/indexer-db-review-2026-10-14.md:150:- `skipped_signatures` is "MUST BE APPLIED BY HAND" (`20261005120000:2`).
+HEAD:ledger/indexer-db-review-2026-10-14.md:194:- Unbounded tables: `trades`, `lp_vault_events`, `skipped_signatures`, `auto_fund_log`, and `v22_events` once it

@@ -1,0 +1,22 @@
+== indexer fa49b0e: .from(skipped_signatures) in src/scripts
+fa49b0e:src/lib/skippedSignatures.ts:96:      .from("skipped_signatures")
+== reindexed_at in src/scripts/bench/tests
+== any skipped_signatures in scripts/
+== recordSkippedSignatures call sites (writers)
+fa49b0e:src/db/autoMarketFields.ts:263:      await recordSkippedSignatures(skipped);
+fa49b0e:src/db/autoMarketFields.ts:271:  await recordSkippedSignatures(skipped);
+fa49b0e:src/routes/webhook.ts:443:        await recordSkippedSignatures(withSig.map((r) => ({ signature: r.signature, source: "trade-indexer" as const, slab: "", error: `webhook item rejected: ${r.reason}`.slice(0, 480) })));
+fa49b0e:src/routes/webhook.ts:958:        await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: resolution.reason }]);
+fa49b0e:src/routes/webhook.ts:1083:            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: "TradeCpi webhook payload has no innerInstructions: executed size unknown, wire request size not written" }]);
+fa49b0e:src/routes/webhook.ts:1097:            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: `TradeCpi ${r.reason}: ${r.detail}`.slice(0, 480) }]);
+fa49b0e:src/routes/webhook.ts:1113:            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: "TradeCpi lot_exp unreadable: market account not read" }]);
+fa49b0e:src/services/EventStreamService.ts:254:        await recordSkippedSignatures([{ signature, source: "v22-events", slab: v22Failures.find((f) => f.slab)?.slab ?? "", error }]);
+fa49b0e:src/services/EventStreamService.ts:314:            await recordSkippedSignatures([{ signature, source: "trade-indexer", slab, error: `TradeCpi ${r.reason}: ${r.detail}`.slice(0, 480) }]);
+fa49b0e:src/services/EventStreamService.ts:377:        await recordSkippedSignatures([{ signature, source: "trade-indexer", slab, error: "TradeCpi lot_exp unreadable: market account not read" }]);
+fa49b0e:src/services/EventStreamService.ts:443:        await recordSkippedSignatures([{
+fa49b0e:src/services/LpVaultIndexer.ts:268:      await recordSkippedSignatures(skippedTxs);
+fa49b0e:src/services/TradeIndexer.ts:558:        await recordSkippedSignatures(
+fa49b0e:src/services/TradeIndexer.ts:618:            await recordSkippedSignatures([{ signature: sig, source: "trade-indexer" as const, slab: slabAddress, error: `getParsedTransactions returned null ${MAX_NULL_TX_HOLDS}+ polls` }]);
+fa49b0e:src/services/TradeIndexer.ts:714:      await recordSkippedSignatures(poison.map((sig) => ({ signature: sig, source: "trade-indexer" as const, slab: slabAddress, error: `fill write failed ${MAX_WRITE_HOLDS}+ polls (poison row)` })));
+fa49b0e:src/services/TradeIndexer.ts:1062:          await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: resolution.reason }]);
+fa49b0e:src/services/TradeIndexer.ts:1280:      await recordSkippedSignatures([{ signature, source: "trade-indexer", slab: slabAddress, error: `TradeCpi ${unverified[0]}`.slice(0, 480) }]);

@@ -1,0 +1,58 @@
+{
+  "d1": {
+    "status": 201,
+    "error": null
+  },
+  "d2_restart_dup": {
+    "status": 201,
+    "error": null
+  },
+  "e1": {
+    "status": 201,
+    "error": null
+  },
+  "mark": {
+    "status": 204,
+    "error": null
+  },
+  "e2_reskip": {
+    "status": 201,
+    "error": null
+  },
+  "rows": [
+    {
+      "signature": "SIG_D",
+      "source": "trade-indexer",
+      "error": "D1: original",
+      "reindexed_at": null
+    },
+    {
+      "signature": "SIG_E",
+      "source": "trade-indexer",
+      "error": "E1: original",
+      "reindexed_at": "2026-12-14T10:00:00+00:00"
+    }
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/rest/v1/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+      "prefer": "resolution=ignore-duplicates"
+    },
+    {
+      "method": "POST",
+      "path": "/rest/v1/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+      "prefer": "resolution=ignore-duplicates"
+    },
+    {
+      "method": "POST",
+      "path": "/rest/v1/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+      "prefer": "resolution=ignore-duplicates"
+    },
+    {
+      "method": "POST",
+      "path": "/rest/v1/skipped_signatures?on_conflict=signature%2Csource&columns=%22signature%22%2C%22source%22%2C%22slab%22%2C%22network%22%2C%22error%22",
+      "prefer": "resolution=ignore-duplicates"
+    }
+  ]
+}
