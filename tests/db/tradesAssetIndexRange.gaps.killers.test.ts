@@ -57,22 +57,24 @@ function balanced(s: string, open: number): string | null {
   return null;
 }
 
-/** Every CHECK expression naming asset_index inside a CREATE TABLE trades / ALTER TABLE trades statement. */
+/** CHECK expressions naming asset_index on trades that are still live after every later DROP CONSTRAINT (an unnamed
+ *  CHECK gets Postgres' generated name trades_asset_index_check), in any identifier quoting. */
 function tradesChecks(sqls: string[]): string[] {
-  const out: string[] = [];
+  let live: { name: string; expr: string }[] = [];
   const re = new RegExp(String.raw`(?:CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${TRADES}\s*\(|ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${TRADES})`, "gi");
   for (const sql of sqls) {
     for (const m of sql.matchAll(re)) {
       const start = m.index! + m[0].length;
       const stmt = m[0].endsWith("(") ? (balanced(sql, start - 1) ?? sql.slice(start)) : sql.slice(start, sql.indexOf(";", start) < 0 ? undefined : sql.indexOf(";", start));
-      for (const c of stmt.matchAll(/CHECK\s*\(/gi)) {
+      for (const d of stmt.matchAll(/DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(\w+)/gi)) live = live.filter((c) => c.name !== d[1].toLowerCase());
+      for (const c of stmt.matchAll(/(?:CONSTRAINT\s+(\w+)\s+)?CHECK\s*\(/gi)) {
         const expr = balanced(stmt, c.index! + c[0].length - 1);
         if (expr === null) throw new Error(`unbalanced CHECK on trades: ${stmt.slice(c.index!, c.index! + 120)}`);
-        if (/\basset_index\b/i.test(expr)) out.push(expr.trim());
+        if (/\basset_index\b/i.test(expr)) live.push({ name: c[1]?.toLowerCase() ?? "trades_asset_index_check", expr: expr.trim() });
       }
     }
   }
-  return out;
+  return live.map((c) => c.expr);
 }
 
 /** Compiles a CHECK on asset_index to a JS predicate. Fails closed: any token outside the known set throws. */
@@ -90,7 +92,7 @@ function compile(expr: string): (x: number) => boolean {
     .replace(/\bx\s+IS\s+NOT\s+NULL\b/gi, "true")
     .replace(/\bx\s+IS\s+NULL\b/gi, "false");
   // SQL NOT binds looser than a comparison, JS ! tighter: only NOT (...) maps 1:1.
-  if (/\bNOT\s+(?!\()/i.test(js)) throw new Error(`CHECK this guard cannot read (bare NOT): ${expr}`);
+  if (/\bNOT\s+(?!\s*\()/i.test(js)) throw new Error(`CHECK this guard cannot read (bare NOT): ${expr}`);
   js = js
     .replace(/<>|!=/g, "!==")
     .replace(/(?<![<>!=])=(?!=)/g, "===")
@@ -98,6 +100,7 @@ function compile(expr: string): (x: number) => boolean {
     .replace(/\bOR\b/gi, "||")
     .replace(/\bNOT\b/gi, "!");
   if (/[A-Za-z_]\w*/.test(js.replace(/\bx\b|\btrue\b|\bfalse\b|\.includes\b/g, ""))) throw new Error(`CHECK this guard cannot read: ${expr}`);
+  js = js.replace(/\b0+(\d)/g, "$1"); // SQL 0100 is 100; JS sloppy mode would read it as octal
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const f = new Function("x", `return (${js});`) as (x: number) => unknown;
   return (x) => {
@@ -117,22 +120,40 @@ function refusing(exprs: string[]): string[] {
   });
 }
 
-/** Trigger functions / rules on trades that read or write asset_index (they can refuse or rewrite a u16). */
+/** Live triggers on trades (in migration order, after DROP TRIGGER / DROP FUNCTION, last CREATE OR REPLACE wins)
+ *  whose function can refuse or rewrite asset_index: it assigns NEW.asset_index, or names asset_index and RAISEs or
+ *  RETURNs NULL (drops the row). A trigger that only reads it (a rollup) passes. Plus any rule rewriting writes. */
 function triggerHits(sqls: string[]): string[] {
   const all = sqls.join("\n;\n");
-  const hits: string[] = [];
-  const fnBodies = new Map<string, string>();
-  for (const m of all.matchAll(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\s*\.\s*)?(\w+)\s*\([\s\S]*?\bAS\s+(\$\w*\$)([\s\S]*?)\2/gi))
-    fnBodies.set(m[1].toLowerCase(), (fnBodies.get(m[1].toLowerCase()) ?? "") + m[3]);
-  const trig = new RegExp(String.raw`CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)[^;]*?\bON\s+${TRADES}[^;]*?EXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(?:public\s*\.\s*)?(\w+)`, "gi");
-  for (const m of all.matchAll(trig)) {
-    const body = fnBodies.get(m[2].toLowerCase());
-    if (body === undefined) hits.push(`trigger ${m[1]} on trades runs ${m[2]} whose body is not in the migrations`);
-    else if (/\basset_index\b/i.test(body)) hits.push(`trigger ${m[1]} on trades: ${m[2]} names asset_index`);
+  const fn = String.raw`(?:public\s*\.\s*)?(\w+)`;
+  const ev = new RegExp(
+    [
+      String.raw`CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${fn}\s*\([^;]*?\bAS\s+(\$\w*\$)([\s\S]*?)\2`,
+      String.raw`DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?${fn}`,
+      String.raw`CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)[^;]*?\bON\s+${TRADES}[^;]*?EXECUTE\s+(?:FUNCTION|PROCEDURE)\s+${fn}`,
+      String.raw`DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(\w+)\s+ON\s+${TRADES}`,
+      String.raw`CREATE\s+(?:OR\s+REPLACE\s+)?RULE\s+(\w+)[^;]*?\bON\s+(?:INSERT|UPDATE)\s+TO\s+${TRADES}`,
+    ].map((r) => `(?:${r})`).join("|"),
+    "gi",
+  );
+  const bodies = new Map<string, string>();
+  const triggers = new Map<string, string>();
+  const rules: string[] = [];
+  for (const m of all.matchAll(ev)) {
+    if (m[1]) bodies.set(m[1].toLowerCase(), m[3]);
+    else if (m[4]) bodies.delete(m[4].toLowerCase());
+    else if (m[5]) triggers.set(m[5].toLowerCase(), m[6].toLowerCase());
+    else if (m[7]) triggers.delete(m[7].toLowerCase());
+    else if (m[8]) rules.push(`rule ${m[8]} rewrites writes to trades`);
   }
-  const rule = new RegExp(String.raw`CREATE\s+(?:OR\s+REPLACE\s+)?RULE\s+(\w+)[^;]*?\bON\s+(?:INSERT|UPDATE)\s+TO\s+${TRADES}`, "gi");
-  for (const m of all.matchAll(rule)) hits.push(`rule ${m[1]} rewrites writes to trades`);
-  return hits;
+  const hits: string[] = [];
+  for (const [t, f] of triggers) {
+    const body = bodies.get(f);
+    if (body === undefined) hits.push(`trigger ${t} on trades runs ${f} whose body is not in the migrations`);
+    else if (/\bNEW\s*\.\s*asset_index\s*:?=(?!=)/i.test(body) || (/\basset_index\b/i.test(body) && /\bRAISE\b|\bRETURN\s+NULL\b/i.test(body)))
+      hits.push(`trigger ${t} on trades: ${f} can refuse or rewrite asset_index`);
+  }
+  return [...hits, ...rules];
 }
 
 const migDir = new URL("../../supabase/migrations/", import.meta.url);
@@ -180,10 +201,10 @@ describe("the gap guards fire on the surviving mutants and stay quiet on safe fo
 
   it("S15/S16: a trigger on trades that refuses or clamps asset_index is caught", () => {
     expect(trig(guardFn("IF NEW.asset_index > 32767 THEN RAISE EXCEPTION 'range'; END IF;"), onTrades)).toEqual([
-      "trigger trades_ai on trades: trades_ai names asset_index",
+      "trigger trades_ai on trades: trades_ai can refuse or rewrite asset_index",
     ]); // S15
     expect(trig(guardFn("NEW.asset_index := LEAST(NEW.asset_index, 32767);"), onTrades)).toEqual([
-      "trigger trades_ai on trades: trades_ai names asset_index",
+      "trigger trades_ai on trades: trades_ai can refuse or rewrite asset_index",
     ]); // S16
     expect(trig(onTrades)).toEqual(["trigger trades_ai on trades runs trades_ai whose body is not in the migrations"]);
     expect(trig("CREATE RULE r AS ON INSERT TO public.trades DO INSTEAD NOTHING;")).toEqual(["rule r rewrites writes to trades"]);
@@ -197,5 +218,28 @@ describe("the gap guards fire on the surviving mutants and stay quiet on safe fo
         "CREATE TRIGGER t BEFORE INSERT ON public.v22_events FOR EACH ROW EXECUTE FUNCTION trades_ai();",
       ),
     ).toEqual([]);
+    // a rollup trigger that only reads asset_index is fine
+    expect(trig(guardFn("INSERT INTO trade_rollup (asset_index) VALUES (NEW.asset_index);"), onTrades)).toEqual([]);
+  });
+
+  it("later DROP CONSTRAINT / DROP TRIGGER / CREATE OR REPLACE clear an earlier hit (same as the sibling file)", () => {
+    const narrow = 'ALTER TABLE public.trades ADD CONSTRAINT trades_asset_index_mut CHECK (asset_index BETWEEN 0 AND 32767);';
+    expect(checks(narrow, 'ALTER TABLE "public"."trades" DROP CONSTRAINT IF EXISTS trades_asset_index_mut;')).toEqual([]);
+    expect(checks("ALTER TABLE trades ADD CHECK (asset_index < 100);", "ALTER TABLE trades DROP CONSTRAINT trades_asset_index_check;")).toEqual([]);
+    const clamp = guardFn("NEW.asset_index := LEAST(NEW.asset_index, 32767);");
+    expect(trig(clamp, onTrades, "DROP TRIGGER trades_ai ON public.trades;")).toEqual([]);
+    expect(trig(clamp, onTrades, guardFn("NEW.created_at := now();"))).toEqual([]);
+  });
+
+  it("a single-quoted function body is not read, so its trigger fails closed; SQL leading-zero numbers are decimal", () => {
+    expect(
+      trig(
+        "CREATE FUNCTION public.clampit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.asset_index := 0; RETURN NEW; END';",
+        "CREATE FUNCTION public.other() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;",
+        'CREATE TRIGGER c BEFORE INSERT ON public.trades FOR EACH ROW EXECUTE FUNCTION clampit();',
+      ),
+    ).toEqual(["trigger c on trades runs clampit whose body is not in the migrations"]);
+    expect(checks("ALTER TABLE trades ADD CHECK (asset_index < 0100000);")).toEqual([]);
+    expect(checks("ALTER TABLE trades ADD CHECK (NOT  (asset_index > 65535));")).toEqual([]);
   });
 });
