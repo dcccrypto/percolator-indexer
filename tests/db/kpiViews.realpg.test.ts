@@ -5,7 +5,7 @@
  * by hand from the fixture below (not by running the SQL). The cluster runs in Asia/Tokyo so that a day or week bucket
  * taken in the session time zone instead of UTC changes a number (12-23 15:00Z is already 12-24 in Tokyo).
  *
- * Needs Postgres binaries: KPI_PG_BIN, Homebrew postgresql@16, or the Debian/Ubuntu /usr/lib/postgresql/<n>/bin.
+ * Needs Postgres server binaries: KPI_PG_BIN, Homebrew postgresql@16, or Debian/Ubuntu /usr/lib/postgresql/<n>/bin (CI installs them).
  * Skips itself when none is found, except under CI where a missing Postgres fails the test instead.
  *
  * FIXTURE (network devnet unless noted; a fill's notional is size/1e6 * price; "nc" = non-creator)
@@ -24,13 +24,14 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-const candidates = [
-  process.env.KPI_PG_BIN,
-  "/opt/homebrew/opt/postgresql@16/bin",
-  "/usr/lib/postgresql/17/bin",
-  "/usr/lib/postgresql/16/bin",
-  "/usr/lib/postgresql/15/bin",
-].filter((p): p is string => !!p);
+const debianBins = (): string[] => {
+  try {
+    return fs.readdirSync("/usr/lib/postgresql").sort((x, y) => Number(y) - Number(x)).map((v) => `/usr/lib/postgresql/${v}/bin`);
+  } catch {
+    return [];
+  }
+};
+const candidates = [process.env.KPI_PG_BIN, "/opt/homebrew/opt/postgresql@16/bin", ...debianBins()].filter((p): p is string => !!p);
 const BIN = candidates.find((p) => fs.existsSync(path.join(p, "initdb"))) ?? "";
 const HAVE_PG = BIN !== "";
 const MIGRATIONS = path.join(__dirname, "..", "..", "supabase", "migrations");
