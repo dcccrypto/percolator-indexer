@@ -13,7 +13,7 @@
  * Same mocks as tests/backfill-lp-vault-unmatched-registry.test.ts (RPC, DB and config all
  * mocked, no network), plus the LpVaultIndexer constructor options captured.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   listRegistries: vi.fn(),
@@ -27,7 +27,10 @@ const h = vi.hoisted(() => ({
 const hook = vi.hoisted(() => ({ onActivity: () => {} }));
 
 vi.mock("dotenv/config", () => ({}));
-vi.mock("@solana/web3.js", async (orig) => ({ ...(await orig<typeof import("@solana/web3.js")>()), Connection: class {} }));
+// Connection is a stub and getProgramIds (the only PublicKey user on this path) is stubbed below,
+// so the real @solana/web3.js (a multi-hundred-ms cold import) is never loaded.
+vi.mock("@solana/web3.js", () => ({ Connection: class {} }));
+vi.mock("../../src/lib/programIds.js", () => ({ getProgramIds: () => ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"] }));
 vi.mock("@percolatorct/shared", () => ({
   config: { rpcUrl: "http://mock.invalid", allProgramIds: ["FxfD37s1AZTeWfFQps9Zpebi2dNQ9QSSDtfMKdbsfKrD"] },
   getSupabase: h.getSupabase,
@@ -124,12 +127,6 @@ async function runScript(argv: string[], done: (s: Spies) => boolean) {
 }
 
 describe("backfill-lp-vault main() killers", { timeout: 60_000 }, () => {
-  // Load the real @solana/web3.js once here: vi.resetModules() does not re-evaluate it, so the
-  // first test is no longer charged a multi-second cold import on a loaded host.
-  beforeAll(async () => {
-    await import("@solana/web3.js");
-  }, 60_000);
-
   beforeEach(() => {
     Object.values(h).forEach((f) => f.mockReset());
     h.listRegistries.mockResolvedValue([
