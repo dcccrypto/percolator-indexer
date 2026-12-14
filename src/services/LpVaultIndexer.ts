@@ -23,7 +23,7 @@ import { createLogger, captureException } from "@percolatorct/shared";
 import { breakerAlertPolls, createBreakerTracker, isPoisonTxError, skipsAcceptable } from "../lib/tolerantTxFetch.js";
 import { recordSkippedSignatures, type SkippedSignature } from "../lib/skippedSignatures.js";
 import { decodeLpVaultEvents } from "../lpVault/decoder.js";
-import type { LpVaultChain, RegistryInfo } from "../lpVault/chain.js";
+import { ClaimSlotSkewError, type LpVaultChain, type RegistryInfo } from "../lpVault/chain.js";
 import { rpcCallTimeoutMs, withCallDeadlines } from "../lib/rpcDeadline.js";
 import { loopLiveness, staleBudgetMs } from "../lib/loopLiveness.js";
 import { computePositionRow, positionKey, recomputePosition, type LpVaultStore, type PositionRow, type StoredEvent } from "../lpVault/store.js";
@@ -392,7 +392,14 @@ export class LpVaultIndexer {
       try {
         for (const prev of openByVault.get(reg.registry) ?? []) {
           const user = prev.user_wallet;
-          const claim = await chain.getClaim(user, reg.lpMint, reg.registry, reg.programId);
+          let claim;
+          try {
+            claim = await chain.getClaim(user, reg.lpMint, reg.registry, reg.programId);
+          } catch (err) {
+            // Inconsistent read pair: skip this user, the next reconcile retries.
+            if (err instanceof ClaimSlotSkewError) { skipped++; continue; }
+            throw err;
+          }
           const [latest] = await chain.getSignatures(reg.registry, { limit: 1 });
           if (latest && latest.signature !== expected) {
             // A vault transaction landed after our sync; the balance may include it.
@@ -463,7 +470,14 @@ export class LpVaultIndexer {
     // skipped by the check below anyway. Skip them without spending two RPCs each.
     if (draining) return { reconciled: 0, skipped: users.length };
     for (const user of users) {
-      const claim = await this.opts.chain.getClaim(user, reg.lpMint, reg.registry, reg.programId);
+      let claim;
+      try {
+        claim = await this.opts.chain.getClaim(user, reg.lpMint, reg.registry, reg.programId);
+      } catch (err) {
+        // Inconsistent read pair: skip this user, the next reconcile retries.
+        if (err instanceof ClaimSlotSkewError) { skipped++; continue; }
+        throw err;
+      }
       const [latest] = await this.opts.chain.getSignatures(reg.registry, { limit: 1 });
       if (latest && latest.signature !== expectedNewest) {
         // A vault transaction landed after our sync; the balance may include it.
