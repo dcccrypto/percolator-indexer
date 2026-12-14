@@ -30,6 +30,14 @@ describe("supabase/migrations fresh apply", () => {
     expect(files.indexOf(adds[0])).toBeLessThan(check);
   });
 
+  it("faucet_claims.signature (the launch faucet's RC21 release key) is added idempotently after the table is restored", () => {
+    const f = "20261211000000_faucet_claims_signature.sql";
+    expect(files).toContain(f);
+    expect(files.indexOf(f)).toBeGreaterThan(files.indexOf("20260729150000_restore_app_tables.sql"));
+    expect(live(f)).toMatch(/ALTER TABLE faucet_claims ADD COLUMN IF NOT EXISTS signature TEXT;/);
+    expect(live(f)).toMatch(/CREATE INDEX IF NOT EXISTS idx_faucet_claims_signature ON faucet_claims\(signature\) WHERE signature IS NOT NULL;/);
+  });
+
   it("20261012090000 adds size_provenance and its CHECK idempotently", () => {
     const sql = live("20261012090000_trade_size_provenance.sql");
     expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS size_provenance TEXT;/);
