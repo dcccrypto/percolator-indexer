@@ -54,27 +54,34 @@ describe.skipIf(!HAVE_PG)("faucet_claims after all migrations: the app's RC21 si
     // initdb costs ~8 s of CPU under load, so run it once per host into a never-started template (built in a unique
     // dir, then renamed into place so concurrent runs can't see a half-built one) and APFS-clone it per run (under /tmp: cloning inside $TMPDIR takes ~3 s here, /tmp ~20 ms).
     const ver = (run("postgres", ["--version"]).stdout ?? "").trim().replace(/\W+/g, "_");
-    const tpl = path.join("/tmp", `fcsig-tpl-${process.getuid?.() ?? 0}-${ver}`);
+    const initArgs = ["-U", "postgres", "-A", "trust", "--wal-segsize=1", "--no-sync"];
+    const tpl = path.join("/tmp", `fcsig-tpl-${process.getuid?.() ?? 0}-${ver}-${initArgs.join("").replace(/\W+/g, "")}`);
     if (!fs.existsSync(path.join(tpl, "PG_VERSION"))) {
       const tmp = `${tpl}.${process.pid}`;
-      const i = run("initdb", ["-D", tmp, "-U", "postgres", "-A", "trust", "--wal-segsize=1", "--no-sync"]);
+      fs.rmSync(tmp, { recursive: true, force: true });
+      const i = run("initdb", ["-D", tmp, ...initArgs]);
       if (i.status !== 0) throw new Error(`initdb: ${i.stderr}`);
       try { fs.renameSync(tmp, tpl); } catch { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
     const cp = spawnSync("cp", ["-cR", tpl, cluster]);
     if (cp.status !== 0) { fs.rmSync(cluster, { recursive: true, force: true }); fs.cpSync(tpl, cluster, { recursive: true }); }
     const r = spawnSync(path.join(BIN, "pg_ctl"), ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses='' -c fsync=off -c synchronous_commit=off -c full_page_writes=off`, "start"], { env, stdio: "ignore" });
-    if (r.status !== 0) throw new Error(`pg_ctl: ${fs.readFileSync(path.join(data, "log"), "utf8")}`);
+    if (r.status !== 0) throw new Error(`pg_ctl: ${fs.existsSync(path.join(data, "log")) ? fs.readFileSync(path.join(data, "log"), "utf8") : r.error}`);
     must(STUB);
     // One psql session for every migration (was one process per file). Each file is \i'd in order, with
     // ROLLBACK / RESET ALL between files so no session state leaks; errors are attributed to their file from stderr.
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
-    const script = files.map((f) => `\\i ${path.join(MIGRATIONS, f)}\nROLLBACK;\nRESET ALL;\n`).join("");
-    const a = run("psql", psqlArgs().slice(0, -2), script); // same args minus ON_ERROR_STOP: keep going, attribute errors
-    const errLines = (a.stderr ?? "").split("\n").filter((l) => /ERROR:/.test(l));
+    // A file counts as applied only if its marker was printed AND no error line names it; a dead/failed psql fails all.
+    const script = files.map((f) => `\\i ${path.join(MIGRATIONS, f)}\nROLLBACK;\nDISCARD ALL;\n\\echo @@applied ${f}\n`).join("");
+    const a = spawnSync(path.join(BIN, "psql"), ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "postgres", "-d", "postgres"],
+      { input: script, encoding: "utf8", env, maxBuffer: 256 * 1024 * 1024 }); // no ON_ERROR_STOP: keep going, attribute errors
+    const errLines = (a.stderr ?? "").split("\n").filter((l) => /ERROR:|FATAL:|PANIC:|invalid command|psql: error/i.test(l));
+    const marked = new Set((a.stdout ?? "").split("\n").filter((l) => l.startsWith("@@applied ")).map((l) => l.slice(10)));
+    const dead = a.error || a.status !== 0 ? `psql exited ${a.status} ${a.error ?? ""}` : "";
     for (const file of files) {
       const mine = errLines.filter((l) => l.includes(path.join(MIGRATIONS, file) + ":"));
-      applied.push({ file, ok: mine.length === 0, err: mine.join("\n") });
+      const ok = mine.length === 0 && marked.has(file) && !dead;
+      applied.push({ file, ok, err: [dead, ...(marked.has(file) ? [] : ["(no applied marker)"]), ...mine].filter(Boolean).join("\n") });
     }
     const stray = errLines.filter((l) => !files.some((f) => l.includes(path.join(MIGRATIONS, f) + ":")));
     if (stray.length) applied.push({ file: "(unattributed)", ok: false, err: stray.join("\n") });
