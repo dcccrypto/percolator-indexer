@@ -1,7 +1,7 @@
 /**
  * Mutation killers for StatsCollector's sanePriceE6 (M1 guard) and the market_stats volume
- * row (the volume the app lists per market). Each test here fails on a hand mutant that survived the existing
- * StatsCollector test files and passes on the base.
+ * row (the volume the app lists per market). Together they kill the hand mutants that survived the
+ * existing StatsCollector test files, and pass on the base.
  *
  * - The existing sanePrice test checks the boundary against the exported constant, so
  *   moving the constant (1e12 -> 1e13 or 1e11) went unnoticed. These pin it to the literal
@@ -86,6 +86,8 @@ vi.mock('../../src/layout/resolve.js', () => ({
   readMarketGroupFields: vi.fn(),
   reportUnknownLayout: vi.fn(),
 }));
+// A non-default network, so a hardcoded "devnet" or a switch to shared getNetwork() fails too.
+vi.mock('../../src/network.js', () => ({ CURRENT_NETWORK: 'testnet' }));
 vi.mock('../../src/layout/marketVersions.js', () => ({ noteMarketLayout: vi.fn() }));
 vi.mock('../../src/blocklist.js', () => ({ isBlockedSlab: () => false, setDbRetiredSlabs: vi.fn() }));
 
@@ -143,7 +145,7 @@ describe('market_stats volume row mutation killers', () => {
   it('reads the 24h rollup for THIS network only', async () => {
     const sc = make();
     await sc.syncVolumeForAllDBMarkets();
-    expect(h.state.rpcCalls).toEqual([{ fn: 'volume_24h_by_slab', args: { p_network: 'devnet' } }]);
+    expect(h.state.rpcCalls).toEqual([{ fn: 'volume_24h_by_slab', args: { p_network: 'testnet' } }]);
   });
 
   it('upserts into market_stats keyed on slab_address (one row per market)', async () => {
