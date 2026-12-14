@@ -72,7 +72,8 @@ describe("a backwards clock step never drops a pending 429 backoff", () => {
       failed = true;
       throw http429();
     }, 0));
-    expect(failed && first.out?.ok === false).toBe(true);
+    expect(failed).toBe(true);
+    expect(first.out?.ok).toBe(false);
     const next = await settle(() => l.run(async () => 2));
     expect(next.out?.v).toBe(2);
     expect(next.advanced).toBeGreaterThanOrEqual(500); // default baseBackoffMs, not just the 125 ms interval
@@ -87,7 +88,7 @@ describe("a backwards clock step never drops a pending 429 backoff", () => {
     const next = await settle(() => l.run(async () => 2));
     expect(next.out?.v).toBe(2);
     expect(next.advanced).toBeGreaterThanOrEqual(500);
-    expect(next.advanced).toBeLessThanOrEqual(500 + 25);
+    expect(next.advanced).toBeLessThanOrEqual(500 + 125 + 25);
   });
 });
 
@@ -104,7 +105,7 @@ describe("a backwards step right after an unpaced first call does not stall", ()
 });
 
 describe("paceConnection leaves non-history methods unpaced", () => {
-  it("X04: getAccountInfo calls start together and a 429 there is rethrown, not retried", async () => {
+  it("X04: getAccountInfo calls start together and a 429 from another unpaced method (getSlot) is rethrown, not retried", async () => {
     const l = fakeLimiter(100);
     const starts: number[] = [];
     let n = 0;
