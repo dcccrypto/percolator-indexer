@@ -69,7 +69,7 @@ describe.skipIf(!HAVE_PG)("faucet_claims after all migrations: the app's RC21 si
     if (r.status !== 0) throw new Error(`pg_ctl: ${fs.existsSync(path.join(data, "log")) ? fs.readFileSync(path.join(data, "log"), "utf8") : r.error}`);
     must(STUB);
     // One psql session for every migration (was one process per file). Each file is \i'd in order, with
-    // ROLLBACK / RESET ALL between files so no session state leaks; errors are attributed to their file from stderr.
+    // ROLLBACK / DISCARD ALL between files so no session state leaks; errors are attributed to their file from stderr.
     const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
     // A file counts as applied only if its marker was printed AND no error line names it; a dead/failed psql fails all.
     const script = files.map((f) => `\\i ${path.join(MIGRATIONS, f)}\nROLLBACK;\nDISCARD ALL;\n\\echo @@applied ${f}\n`).join("");
