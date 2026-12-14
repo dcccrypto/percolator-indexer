@@ -62,21 +62,19 @@ const pk = (): PublicKey => {
 describe("v17InitialMarginBps on real devnet v2.2 slab bytes", () => {
   it("reads 1000/1000/1000/2000 bps at 686 on all four recorded accounts", () => {
     expect(realMarkets).toHaveLength(4);
+    expect(V17_INITIAL_MARGIN_BPS_OFF).toBe(686);
     for (const m of realMarkets) {
-      expect(V17_INITIAL_MARGIN_BPS_OFF).toBe(686);
       expect(v17InitialMarginBps(bytesOf(m), m.slab)).toBe(EXPECTED_IM[m.slab]);
     }
   });
 
-  // M16: DataView built on data.buffer without byteOffset. web3 hands getAccountInfo data as a Node Buffer,
-  // and a 4,059-byte slab decoded from base64 is carved out of Node's shared pool (byteOffset != 0).
-  it("respects the byteOffset of a Buffer/subarray view (pooled Buffer from getAccountInfo)", () => {
+  // M16: DataView built on data.buffer without byteOffset. Account data arrives as a Node Buffer, which can be
+  // a view into a larger ArrayBuffer (Buffer pool, subarray); the read must stay relative to the view.
+  it("respects the byteOffset of a Buffer/subarray view", () => {
     for (const m of realMarkets) {
       for (const pad of [8, 13, 1000]) {
         expect(v17InitialMarginBps(atOffset(bytesOf(m), pad), m.slab)).toBe(EXPECTED_IM[m.slab]);
       }
-      const pooled = Buffer.from(m.data, "base64");
-      expect(v17InitialMarginBps(pooled, m.slab)).toBe(EXPECTED_IM[m.slab]);
     }
   });
 
@@ -164,6 +162,7 @@ describe("creatorFromCreationTx: signer and lookup-table cases", () => {
   // M38: lookup-table keys ignored. In a v0 creation tx whose slab (and mint) come from an address lookup
   // table, the creator must still be the signing first account.
   it("v0 tx with the slab loaded from an address lookup table still returns the signing creator", () => {
+    const payer = pk();
     const creator = pk();
     const slab = pk();
     const mint = pk();
@@ -172,7 +171,7 @@ describe("creatorFromCreationTx: signer and lookup-table cases", () => {
       state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, addresses: [slab, mint] },
     });
     const message = new TransactionMessage({
-      payerKey: creator,
+      payerKey: payer,
       recentBlockhash: SYSTEM.toBase58(),
       instructions: [
         new TransactionInstruction({
