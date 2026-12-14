@@ -52,11 +52,13 @@ async function drive<T>(p: Promise<T>): Promise<T> {
   let done = false;
   const w = p.finally(() => { done = true; });
   w.catch(() => {});
-  // 10 s steps (timers inside a step still fire in order and microtasks flush between them), so a
-  // 60 s retry sleep costs 6 advances instead of 60. Same 600 s cap.
-  for (let i = 0; !done; i++) {
-    if (i > 60) throw new Error('drive(): still pending after 600 s of fake time');
-    await vi.advanceTimersByTimeAsync(10_000);
+  // Jump to the next pending timer (fires in order, microtasks flushed between), so a 60 s retry sleep
+  // costs one step and fake Date.now() stops at the last timer. Same 600 s fake-time cap.
+  const t0 = Date.now();
+  while (!done) {
+    if (Date.now() - t0 > 600_000) throw new Error('drive(): still pending after 600 s of fake time');
+    if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+    else await vi.advanceTimersByTimeAsync(0);
   }
   return w;
 }
