@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { PublicKey, TransactionInstruction, TransactionMessage } from '@solana/web3.js';
 
 // Mock external dependencies
@@ -125,6 +125,23 @@ function setupParseMocks() {
 describe('StatsCollector', () => {
   let statsCollector: StatsCollector;
   let mockMarketProvider: MarketProvider;
+
+  // First-use init (PublicKey, registration path, logger) cost 100-180 ms inside whichever test ran
+  // first. Pay it once here, outside any test, with one throwaway registration pass; then undo the
+  // file-local mock state it left behind (every test sets what it needs).
+  beforeAll(async () => {
+    mockGetParsedAccountInfo.mockResolvedValue({ value: null });
+    mockGetAccountInfo.mockResolvedValue({ data: new Uint8Array(2048) });
+    mockGetMultipleAccountsInfo.mockResolvedValue([{ data: new Uint8Array(2048) }]);
+    setupParseMocks();
+    const warm = new StatsCollector({ getMarkets: vi.fn(() => new Map([[SLAB1, makeMockMarket(SLAB1)]])) });
+    await warm.registerNewMarkets();
+    for (const m of [
+      insertMarketRowMock, mockGetAccountInfo, mockGetMultipleAccountsInfo,
+      mockGetSignaturesForAddress, mockGetTransaction, mockGetParsedAccountInfo,
+    ]) m.mockReset();
+    vi.mocked(core.parseEngine).mockReset();
+  });
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -635,12 +652,14 @@ describe('StatsCollector', () => {
       const c = collector as any;
       const MAX = 1000;
 
-      // Add 1100 unique slabs
+      // Add 1100 unique slabs. The invariant (size never exceeds MAX at any point) is checked
+      // per add by tracking the peak size, then asserted once: 1,100 expect() calls cost ~200 ms.
+      let peak = 0;
       for (let i = 0; i < MAX + 100; i++) {
         c.recordClosedSlab(`Slab${String(i).padStart(8, '0')}111111111111111111111111111111`);
-        // Invariant: size must never exceed MAX at any point
-        expect(c.closedSlabs.size).toBeLessThanOrEqual(MAX);
+        peak = Math.max(peak, c.closedSlabs.size);
       }
+      expect(peak).toBeLessThanOrEqual(MAX);
       // Final size is exactly MAX
       expect(c.closedSlabs.size).toBe(MAX);
     });
