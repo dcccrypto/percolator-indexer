@@ -50,7 +50,16 @@ vi.mock('../../src/db/insertTradeRow.js', () => {
     insertTradeRow,
     // Real implementation — webhook.ts imports this from the same module, so the
     // mock must provide it or it resolves to undefined.
-    tradeKey: (r: any) => `${r.tx_signature ?? ""}|${r.asset_index}|${r.leg_index}`,
+    // Memoised per row object: flush() compares every written key with every batch row (250 x 250 calls for the
+    // big delivery), and each call otherwise rebuilt an 88-char-signature string.
+    tradeKey: (() => {
+      const keys = new WeakMap<object, string>();
+      return (r: any) => {
+        let k = keys.get(r);
+        if (k === undefined) keys.set(r, (k = `${r.tx_signature ?? ""}|${r.asset_index}|${r.leg_index}`));
+        return k;
+      };
+    })(),
     insertTradeRows: vi.fn(async (rows: any[]) => {
       for (const r of rows) await insertTradeRow(r);
       // Mirrors the real writer: returns the dedupe key of every row written.
@@ -102,6 +111,14 @@ vi.mock('@percolatorct/shared', () => ({
   getConnection: vi.fn(() => ({
     getAccountInfo: vi.fn(async () => null),
   })),
+}));
+
+// The delivery's stored-legs read goes to the DB. This file has no DB; the unmocked read threw a vitest "no export on mock" error
+// (built with a stack walk) once per delivery. The route treats "unreadable" as null, so stand in with null directly.
+vi.mock('../../src/db/storedLegs.js', async (orig) => ({
+  ...(await orig<typeof import('../../src/db/storedLegs.js')>()),
+  fetchStoredLegs: vi.fn(async () => []),
+  fetchStoredLegsMany: vi.fn(async () => null),
 }));
 
 // #221: the fill-price reader. Default null = "not a readable v18 slot", which keeps
@@ -216,7 +233,16 @@ import { resetChainTxMemo } from '../../src/lib/webhookChainTx.js';
 // One PublicKey per address, shared by every fake transaction (the route only reads them). Building three per
 // transaction made the 250-fill test construct 750 of them, the bulk of its own time.
 const pubkeys = new Map<string, PublicKey>();
-const pk = (a: string) => pubkeys.get(a) ?? pubkeys.set(a, new PublicKey(a)).get(a)!;
+// toBase58 is memoised on the instance: the route calls it on every account of every transaction (750 base58 encodes for the 250-fill test).
+const pk = (a: string) => {
+  let k = pubkeys.get(a);
+  if (!k) {
+    k = new PublicKey(a);
+    k.toBase58 = () => a;
+    pubkeys.set(a, k);
+  }
+  return k;
+};
 
 /** The chain's view of SIG: the same TradeNoCpi, signed by TRADER. */
 function chainTx(trader = TRADER): any {
@@ -234,6 +260,16 @@ function chainKnows(map: Record<string, any>) {
     getParsedTransactions: vi.fn(async (sigs: string[]) => sigs.map((s) => signedAs(s, map[s] ?? null))),
   };
 }
+
+// First use of the route (extract, price read, batch write, chain-tx conversion) is JIT-cold and landed inside whichever test ran
+// first. Run one complete delivery here, outside the per-test timeout, then forget everything it left behind.
+beforeAll(async () => {
+  vi.mocked(shared.getConnection).mockReturnValue(chainKnows({ [SIG]: chainTx(TRADER) }) as any);
+  const warm = webhookRoutes({ getMarkets: () => new Map([[SLAB, {}]]) });
+  await warm.fetch(makeRequest([{ signature: SIG, instructions: makeBaseInstructions(), innerInstructions: [], accountData: [] }]));
+  resetChainTxMemo();
+  vi.clearAllMocks();
+}, 60_000);
 
 describe('D1 fix: POST /webhook/trades builds rows from the chain transaction', () => {
   let app: ReturnType<typeof webhookRoutes>;
