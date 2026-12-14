@@ -8,7 +8,7 @@
  *
  * - CHECK set: supabase/migrations in file order, comments stripped, last definition wins
  *   (DROP CONSTRAINT without a re-add leaves no CHECK, which fails here).
- * - Writers: git-tracked src/ files, parsed and type-checked with the TypeScript compiler, so a
+ * - Writers: src/ files, parsed and type-checked with the TypeScript compiler, so a
  *   constant, an imported constant, a typed union parameter or a spread row type all resolve to
  *   their string literals. A write whose type is wide (`string`, `any`) or NULL fails as
  *   unresolvable: this guard cannot prove it is inside the CHECK.
@@ -21,7 +21,6 @@
  * Real-Postgres behaviour of the same writes is IDX-REPORT-KEEPERSTATUSWRITERSREALPG; this file
  * is the static guard only.
  */
-import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
@@ -336,9 +335,12 @@ const migrationFiles = readdirSync(MIGRATIONS)
   .sort()
   .map((name) => ({ name, sql: readFileSync(join(MIGRATIONS, name), "utf8") }));
 
-const tracked = execFileSync("git", ["ls-files", "-z", "--", "src"], { cwd: ROOT, encoding: "utf8" })
-  .split("\0")
-  .filter(Boolean);
+// A directory walk, not `git ls-files`: spawning git cost 120-800 ms (the slowest step of this
+// file under load). It sees untracked files too, which can only make the guard stricter.
+const tracked = (readdirSync(join(ROOT, "src"), { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
+  .filter((d) => d.isFile())
+  .map((d) => posix.join(posix.relative(ROOT, d.parentPath).split("\\").join("/"), d.name))
+  .sort();
 const SCANNED_EXT = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
 const srcFiles = new Map<string, string>();
 const unscanned: string[] = [];
@@ -367,7 +369,7 @@ describe("markets.keeper_status: src values vs the migrations CHECK", () => {
     expect(check.has(schema.dflt!), `DEFAULT '${schema.dflt}' (${schema.dfltFrom}) outside CHECK (${schema.checkFrom})`).toBe(true);
   });
 
-  it("scans every git-tracked src file that names keeper_status, and finds the known writer", () => {
+  it("scans every src file that names keeper_status, and finds the known writer", () => {
     expect(tracked.length).toBeGreaterThan(0);
     expect(unscanned, "tracked src files naming keeper_status this guard cannot parse").toEqual([]);
     const writes = scan.sites.filter((s) => s.kind === "write");
