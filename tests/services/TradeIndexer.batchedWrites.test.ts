@@ -19,16 +19,48 @@ const connection = {
   getParsedTransaction: vi.fn(async (s: string) => signedAs(s, txBySig.get(s) ?? null)),
   getAccountInfo: vi.fn(async () => null),
 };
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+// Local light stub instead of the real shared barrel (supabase, Sentry, web3 services): only the names the TradeIndexer graph
+// imports. decodeBase58 and parseTradeSize are verbatim copies of @percolatorct/shared 1.1.0 utils/binary.js so parsing stays real.
+vi.mock("@percolatorct/shared", () => {
   const noop = () => undefined;
+  const decodeBase58 = (str: string): Uint8Array | null => {
+    try {
+      const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+      let zeros = 0;
+      while (zeros < str.length && str[zeros] === "1") zeros++;
+      const bytes: number[] = [];
+      for (let i = zeros; i < str.length; i++) {
+        const charIndex = ALPHABET.indexOf(str[i]);
+        if (charIndex < 0) return null;
+        let carry = charIndex;
+        for (let j = bytes.length - 1; j >= 0; j--) { carry += bytes[j] * 58; bytes[j] = carry & 0xff; carry >>= 8; }
+        while (carry > 0) { bytes.unshift(carry & 0xff); carry >>= 8; }
+      }
+      const result = new Uint8Array(zeros + bytes.length);
+      result.set(bytes, zeros);
+      return result;
+    } catch { return null; }
+  };
+  const readU128LE = (bytes: Uint8Array) => { let v = 0n; for (let i = 15; i >= 0; i--) v = (v << 8n) | BigInt(bytes[i]); return v; };
+  const parseTradeSize = (b: Uint8Array) => {
+    const isNegative = b[15] >= 128;
+    if (!isNegative) return { sizeValue: readU128LE(b), side: "long" };
+    const inverted = new Uint8Array(16);
+    for (let k = 0; k < 16; k++) inverted[k] = ~b[k] & 0xff;
+    return { sizeValue: readU128LE(inverted) + 1n, side: "short" };
+  };
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
+    config: { allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
     getConnection: () => connection,
     withRetry: async (fn: () => Promise<unknown>) => fn(),
     createLogger: () => ({ info: noop, warn: noop, error: noop, debug: noop }),
     captureException: noop,
+    addBreadcrumb: noop,
+    sendCriticalAlert: noop,
+    sendInfoAlert: noop,
+    getSupabase: () => { throw new Error("getSupabase is not stubbed: the DB modules are mocked in this test"); },
+    decodeBase58,
+    parseTradeSize,
     eventBus: { on: noop, off: noop, publish: (...a: unknown[]) => published.push(a) },
   };
 });
