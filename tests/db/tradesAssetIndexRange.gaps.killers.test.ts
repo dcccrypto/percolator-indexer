@@ -5,7 +5,7 @@
 //   S16  BEFORE INSERT trigger on trades that sets NEW.asset_index := LEAST(.., 32767)  (silently files the fill
 //        under another asset leg)
 // Static like the sibling file (no DB in CI): identifiers are unquoted before matching, and trigger/rule bodies on
-// trades must not read or write asset_index.
+// trades must not refuse or rewrite asset_index (reading it, e.g. a rollup, is fine).
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -100,7 +100,7 @@ function compile(expr: string): (x: number) => boolean {
     .replace(/\bOR\b/gi, "||")
     .replace(/\bNOT\b/gi, "!");
   if (/[A-Za-z_]\w*/.test(js.replace(/\bx\b|\btrue\b|\bfalse\b|\.includes\b/g, ""))) throw new Error(`CHECK this guard cannot read: ${expr}`);
-  js = js.replace(/\b0+(\d)/g, "$1"); // SQL 0100 is 100; JS sloppy mode would read it as octal
+  js = js.replace(/(?<![\d.])0+(\d)/g, "$1"); // SQL 0100 is 100; JS sloppy mode would read it as octal
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const f = new Function("x", `return (${js});`) as (x: number) => unknown;
   return (x) => {
@@ -150,7 +150,7 @@ function triggerHits(sqls: string[]): string[] {
   for (const [t, f] of triggers) {
     const body = bodies.get(f);
     if (body === undefined) hits.push(`trigger ${t} on trades runs ${f} whose body is not in the migrations`);
-    else if (/\bNEW\s*\.\s*asset_index\s*:?=(?!=)/i.test(body) || (/\basset_index\b/i.test(body) && /\bRAISE\b|\bRETURN\s+NULL\b/i.test(body)))
+    else if (/\bNEW\s*\.\s*asset_index\s*:?=(?!=)/i.test(body) || (/\basset_index\b/i.test(body) && /\bRAISE\b|\bRETURN\s+NULL\b|\bINTO\s+NEW\b|\bNEW\s*:=|::\s*(?:smallint|int2)\b/i.test(body)))
       hits.push(`trigger ${t} on trades: ${f} can refuse or rewrite asset_index`);
   }
   return [...hits, ...rules];
@@ -167,7 +167,7 @@ describe("trades.asset_index range: forms the sibling killers file does not read
     expect(refusing(tradesChecks(sqls))).toEqual([]);
   });
 
-  it("no trigger or rule on trades reads or rewrites asset_index", () => {
+  it("no trigger or rule on trades refuses or rewrites asset_index", () => {
     expect(triggerHits(sqls)).toEqual([]);
   });
 });
@@ -206,6 +206,8 @@ describe("the gap guards fire on the surviving mutants and stay quiet on safe fo
     expect(trig(guardFn("NEW.asset_index := LEAST(NEW.asset_index, 32767);"), onTrades)).toEqual([
       "trigger trades_ai on trades: trades_ai can refuse or rewrite asset_index",
     ]); // S16
+    for (const b of ["PERFORM NEW.asset_index::smallint;", "SELECT LEAST(NEW.asset_index, 32767) INTO NEW.asset_index;"])
+      expect(trig(guardFn(b), onTrades), b).toEqual(["trigger trades_ai on trades: trades_ai can refuse or rewrite asset_index"]);
     expect(trig(onTrades)).toEqual(["trigger trades_ai on trades runs trades_ai whose body is not in the migrations"]);
     expect(trig("CREATE RULE r AS ON INSERT TO public.trades DO INSTEAD NOTHING;")).toEqual(["rule r rewrites writes to trades"]);
   });
