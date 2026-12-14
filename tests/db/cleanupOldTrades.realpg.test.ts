@@ -109,7 +109,7 @@ describe.skipIf(!HAVE_PG)("cleanup_old_trades vs the tag-44 net position (real P
 
   it.each([365, 0, -1])("cleanup_old_trades(%i) deletes no fill and the tag-44 close keeps its side and size", async (days) => {
     reseed();
-    cleanup(days);
+    expect(cleanup(days).ok).toBe(false);
     expect(await tag44()).toEqual({ ok: true, side: "short", sizeValue: 50n });
     expect(Number(must("SELECT count(*) FROM trades"))).toBe(3);
   }, 30_000);
