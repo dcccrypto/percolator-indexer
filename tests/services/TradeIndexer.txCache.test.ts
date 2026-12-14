@@ -4,7 +4,7 @@
  */
 import { RpcLimiter } from "../../src/lib/rpcLimiter.js";
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
-import { Keypair } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 
 const fetchedBatches: string[][] = [];
 const fetchedSingles: string[] = [];
@@ -74,7 +74,7 @@ async function importDisabledCtor(): Promise<typeof TradeIndexerPolling> {
 
 function newIndexer(Ctor: typeof TradeIndexerPolling): any {
   const idx: any = new Ctor();
-  idx.rpcLimiter = new RpcLimiter({ minIntervalMs: 0, baseBackoffMs: 1, maxBackoffMs: 1, maxRateLimitRetries: 1 });
+  idx.rpcLimiter = new RpcLimiter({ minIntervalMs: 0, baseBackoffMs: 1, maxBackoffMs: 1, maxRateLimitRetries: 1, sleep: async () => undefined });
   idx._running = true;
   return idx;
 }
@@ -83,7 +83,13 @@ async function freshIndexer(disabled = false): Promise<any> {
   return newIndexer(disabled ? DisabledCtor : TradeIndexerPolling);
 }
 
-const slab = () => Keypair.generate().publicKey.toBase58();
+// Deterministic slab addresses: no ed25519 keygen per spec.
+let nextKey = 1;
+const slab = () => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, nextKey++, true);
+  return new PublicKey(b).toBase58();
+};
 const sig = (n: string) => n.padEnd(64, "1"); // the poll path does not validate the format here
 const list = (...s: string[]) => s.map((signature) => ({ signature, err: null }));
 const allFetched = () => [...fetchedBatches.flat(), ...fetchedSingles];
