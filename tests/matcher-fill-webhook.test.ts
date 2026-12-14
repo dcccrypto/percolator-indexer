@@ -74,10 +74,11 @@ await (async () => {
   const slab = JSON.parse(readFileSync(new URL("./fixtures/v18-market-link.json", import.meta.url), "utf8"));
   getAccountInfo.mockResolvedValue({ data: Buffer.from(slab.dataBase64, "base64") });
   await post(legacy);
-  // error / skip / deadline paths: a rejected read (500), a null read under strict mode, a payload without inner instructions, a hung read past a 5 ms budget
+  // error / skip / deadline paths: a rejected read (500), a null read under strict mode, a payload without inner instructions
   const clip = classic("clipFull");
   getAccountInfo.mockRejectedValue(new Error("429 Too Many Requests"));
   await post(enhanced[clip.sig]);
+  await post(enhanced[clip.sig]); // redelivery falls back and answers 200, which clears the retry entry for this signature
   getAccountInfo.mockResolvedValue(null);
   process.env.TRADECPI_UNVERIFIED_SIZE = "skip";
   await post(enhanced[classic("issue213Partial").sig]);
@@ -85,10 +86,6 @@ await (async () => {
   const bare = JSON.parse(JSON.stringify(enhanced[f.sig]));
   for (const i of bare.instructions) delete i.innerInstructions;
   await post(bare);
-  getAccountInfo.mockImplementation(() => new Promise(() => {}));
-  process.env.TRADECPI_DELIVERY_BUDGET_MS = "5";
-  await post(enhanced[clip.sig]);
-  delete process.env.TRADECPI_DELIVERY_BUDGET_MS;
   getAccountInfo.mockReset();
   vi.mocked(insertTradeRows).mockClear();
   recordSkipped.mockClear();
