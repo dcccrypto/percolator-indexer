@@ -107,13 +107,15 @@ describe("poll path (TradeIndexer.processTransaction)", () => {
     expect(rows[0].detail).toMatchObject({ reason: "truncated", reconcile: "from_account_state" });
   });
 
-  it("a recording failure never reaches the trade path (a plain insert rejection: no throw, no cursor hold)", async () => {
+  it("a recording failure never reaches the trade path (a plain insert rejection: no throw, but the cursor is held for a retry)", async () => {
     insertV22Events.mockRejectedValueOnce(new Error("boom"));
     const pass: Pass = { earlier: new Set(), incomplete: false };
     const err = await run(web3(logs(EX.fill_clipped_tradecpi.b64)), M, SIG88, pass);
     expect(err).toBeNull();
     expect(insertV22Events).toHaveBeenCalledTimes(1);
-    expect(pass.writeFailed).toBeUndefined(); // an unexpected bug is not a DB write failure
+    // an unexpected error means the events were NOT recorded: it must hold the cursor like a DB write failure (#361), not pass as "nothing to record"
+    expect(pass.writeFailed).toBe(true);
+    expect([...(pass.failedSigs ?? [])]).toEqual([SIG88]);
     expect(parsePercolatorLiquidations).toHaveBeenCalledTimes(1); // trade path reached
   });
 
