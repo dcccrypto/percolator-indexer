@@ -1,0 +1,23 @@
+         tbl          |                          idx                          |                  cols                  | pk | nnd | predicate | valid | immediate 
+----------------------+-------------------------------------------------------+----------------------------------------+----+-----+-----------+-------+-----------
+ lp_vault_events      | lp_vault_events_pkey                                  | signature,ix_index                     | t  | f   | -         | t     | t
+ lp_vault_positions   | lp_vault_positions_pkey                               | network,registry,user_wallet           | t  | f   | -         | t     | t
+ lp_vault_sync_cursor | lp_vault_sync_cursor_pkey                             | network,registry                       | t  | f   | -         | t     | t
+ market_stats         | market_stats_pkey                                     | id                                     | t  | f   | -         | t     | t
+ market_stats         | market_stats_slab_address_key                         | slab_address                           | f  | f   | -         | t     | t
+ skipped_signatures   | skipped_signatures_pkey                               | id                                     | t  | f   | -         | t     | t
+ skipped_signatures   | skipped_signatures_signature_source_key               | signature,source                       | f  | f   | -         | t     | t
+ trade_indexer_cursor | trade_indexer_cursor_pkey                             | network,slab_address                   | t  | f   | -         | t     | t
+ trades               | trades_pkey                                           | id                                     | t  | f   | -         | t     | t
+ trades               | uq_trades_sig_asset_leg                               | tx_signature,asset_index,leg_index     | f  | t   | -         | t     | t
+ v22_events           | v22_events_pkey                                       | id                                     | t  | f   | -         | t     | t
+ v22_events           | v22_events_signature_ix_index_inner_index_network_key | signature,ix_index,inner_index,network | f  | f   | -         | t     | t
+
+                ?column?                 | count 
+-----------------------------------------+-------
+ partial unique indexes on upsert tables |     0
+
+                 ?column?                  | count 
+-------------------------------------------+-------
+ partial unique indexes anywhere in public |     0
+

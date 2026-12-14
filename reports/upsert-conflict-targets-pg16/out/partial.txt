@@ -1,0 +1,17 @@
+BEGIN
+DROP INDEX
+CREATE INDEX
+SAVEPOINT
+=== P1 S1 SQL vs baseline partial index (PostgREST cannot add the WHERE)
+psql:partial.sql:10: ERROR:  42P10: there is no unique or exclusion constraint matching the ON CONFLICT specification
+LOCATION:  infer_arbiter_indexes, plancat.c:922
+ROLLBACK
+=== P2 same with matching predicate (what Postgres would need)
+INSERT 0 1
+ROLLBACK
+=== P3 after rollback: live index is non-partial again
+       indexrelid        | predicate | indnullsnotdistinct 
+-------------------------+-----------+---------------------
+ uq_trades_sig_asset_leg |           | t
+(1 row)
+
