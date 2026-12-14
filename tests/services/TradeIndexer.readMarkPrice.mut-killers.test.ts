@@ -2,17 +2,18 @@
  * Mutation killers for readMarkPriceFromSlab (report IDX-REPORT-READMARKPRICESANITYMUT, base 7fd55fd).
  *
  * The asset-index bound in readAssetEffectivePriceE6 (markPrice.ts) is what keeps an asset the market does not
- * have from being priced at whatever bytes sit at its would-be slot offset. The sibling readMarkPrice tests mock
- * that parser, and the parser's own tests only use exact-length v2.1 accounts where the wrong offset happens to be
- * out of range, so both bound mutants survived:
+ * have from being priced at whatever bytes sit at its would-be slot offset. TradeIndexer.readMarkPrice.test.ts and
+ * ...sanity.killers.test.ts mock that parser, ...realslab.test.ts has no out-of-range asset case, and the parser's
+ * own tests only hit offsets that are out of range (A7) or hold a value >= 1e12 (A6, byte 74 of the live v18
+ * fixture), so both bound mutants survived:
  *   A6 `assetIndex < 0` -> `< -1`: on a v2.1 (VERSION 18) market, asset -1's effective_price offset is byte 74,
- *      inside the market header, so a plausible u64 there became the stored fill price.
+ *      inside WrapperConfigV17, so a plausible u64 there became the stored fill price.
  *   A7 `assetIndex >= slotCount` -> `>`: on an account with a partial trailing slot (non-strict length), asset
  *      slotCount's effective_price offset is in range, so those bytes became the stored fill price.
  * Both run through the real parsers on slabs stamped from the SDK layout tables (no parser mocks).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { LAYOUT_V21, LAYOUT_V22 } from "@percolatorct/sdk";
+import { LAYOUT_V21, LAYOUT_V22, resolveMarketGeometry, type LayoutTable } from "@percolatorct/sdk";
 
 vi.mock("@percolatorct/shared", async (orig) => {
   const actual = await orig<typeof import("@percolatorct/shared")>();
@@ -31,18 +32,25 @@ const PRICE_E6 = 84_250_000n;
 const read = (data: Uint8Array, asset: number): Promise<number> =>
   (new TradeIndexerPolling() as any).readMarkPriceFromSlab({ getAccountInfo: async () => ({ data: Buffer.from(data) }) }, SYN, asset);
 /** Byte offset of asset `a`'s effective_price if the slot arithmetic were applied without the bound. */
-const effOff = (L: typeof LAYOUT_V22, a: number) => L.marketGroupOff + L.marketGroupLen + a * L.assetSlotStride + L.wrapperSlotLen + L.assetState.effectivePrice;
+const effOff = (L: LayoutTable, a: number) => L.marketGroupOff + L.marketGroupLen + a * L.assetSlotStride + L.wrapperSlotLen + L.assetState.effectivePrice;
+
+/** The buffer parses with the layout the test means and exactly one slot (so a 0 below is the bound, not a parse failure). */
+function expectGeometry(d: Uint8Array, L: LayoutTable): void {
+  const g = resolveMarketGeometry(d, { parser: "mut-killers", strictLength: false });
+  expect(g.layout).toBe(L);
+  expect(g.slotCount).toBe(1);
+}
 
 describe("readMarkPriceFromSlab: an asset the market does not have is never priced (mutation killers)", () => {
   beforeEach(() => resetLotExpCache());
 
   it("A6: asset -1 on a v2.1 market yields 0, not the header bytes at its would-be offset", async () => {
-    const L = LAYOUT_V21 as unknown as typeof LAYOUT_V22;
+    const L = LAYOUT_V21;
     const d = buildMarket(L, { slots: 1 });
     const off = effOff(L, -1);
     expect(off).toBeGreaterThanOrEqual(0); // the precondition that made the mutant reachable: inside the account
     new DataView(d.buffer, d.byteOffset, d.byteLength).setBigUint64(off, PRICE_E6, true);
-    expect(readAssetEffectivePriceE6(d, 0)).toBeNull(); // asset 0 itself has no booked price
+    expectGeometry(d, L);
     expect(readAssetEffectivePriceE6(d, -1)).toBeNull();
     expect(await read(d, -1)).toBe(0);
   });
@@ -54,12 +62,12 @@ describe("readMarkPriceFromSlab: an asset the market does not have is never pric
     const d = new Uint8Array(off + 8); // one whole slot + a partial one long enough to reach effective_price
     d.set(full);
     new DataView(d.buffer, d.byteOffset, d.byteLength).setBigUint64(off, PRICE_E6, true);
-    expect(d.length).toBeLessThan(full.length + L.assetSlotStride); // slotCount stays 1
+    expectGeometry(d, L); // the partial tail is not counted as a slot
     expect(readAssetEffectivePriceE6(d, 1)).toBeNull();
     expect(await read(d, 1)).toBe(0);
   });
 
-  it("control: the same bytes at a real slot are priced (the fixtures are readable, so a 0 above is the bound)", async () => {
+  it("control: a booked price at a real slot is priced", async () => {
     const L = LAYOUT_V22;
     const d = buildMarket(L, { slots: 2 });
     new DataView(d.buffer, d.byteOffset, d.byteLength).setBigUint64(effOff(L, 1), PRICE_E6, true);
