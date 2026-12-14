@@ -100,7 +100,8 @@ describe.each([
   it("re-enables on portfolios alone when the discovery stub says 0 accounts", async () => {
     // Devnet 3vW8VARn... (v2.2): vault 340,000, 4 portfolios; the discovery stub always has numUsedAccounts 0.
     const withAccounts = market(layout, 340_000n, 4n, { vault: 340_000n, numUsedAccounts: 0 });
-    expect((await reenable([withAccounts])).revived).toEqual([withAccounts.slab]);
+    const onePortfolio = market(layout, 0n, 1n, { vault: 0n, numUsedAccounts: 0 }); // devnet 4UwWLQWG... (v2.1)
+    expect((await reenable([withAccounts, onePortfolio])).revived).toEqual([withAccounts.slab, onePortfolio.slab]);
   });
 
   it("keeps a market closed when the chain is dust, whatever discovery claims", async () => {
