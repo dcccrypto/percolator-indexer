@@ -635,12 +635,14 @@ describe('StatsCollector', () => {
       const c = collector as any;
       const MAX = 1000;
 
-      // Add 1100 unique slabs
+      // Add 1100 unique slabs. The invariant (size never exceeds MAX at any point) is checked
+      // per add by tracking the peak size, then asserted once: 1,100 expect() calls cost ~200 ms.
+      let peak = 0;
       for (let i = 0; i < MAX + 100; i++) {
         c.recordClosedSlab(`Slab${String(i).padStart(8, '0')}111111111111111111111111111111`);
-        // Invariant: size must never exceed MAX at any point
-        expect(c.closedSlabs.size).toBeLessThanOrEqual(MAX);
+        peak = Math.max(peak, c.closedSlabs.size);
       }
+      expect(peak).toBeLessThanOrEqual(MAX);
       // Final size is exactly MAX
       expect(c.closedSlabs.size).toBe(MAX);
     });
