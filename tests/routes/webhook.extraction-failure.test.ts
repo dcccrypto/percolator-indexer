@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
  * GH#160 — extraction errors were swallowed and the webhook answered 200.
@@ -81,14 +81,15 @@ function tradeBytes(): Uint8Array {
 const ix = (data: string) => ({ programId: PROGRAM_ID, data, accounts: [TRADER, TRADER, SLAB] });
 
 // First-use costs (Node loads undici's Request/Response lazily; the route's first parse initialises web3/crypto)
-// were landing inside whichever case ran first: ~100-350 ms idle, seconds under gate load. Drive one throwaway
-// delivery through a separate app here, outside the per-test timing. Mocks are reset afterwards; no case depends on it.
-beforeAll(async () => {
+// were landing inside the first case: ~100-350 ms idle, seconds under gate load. They are one-off per worker, not
+// per case, and vitest times only test and hook bodies, not module evaluation. So drive one throwaway delivery
+// through a separate app at module load. Mocks are reset afterwards; no case depends on it.
+await (async () => {
   vi.mocked(shared.decodeBase58).mockReturnValue(tradeBytes());
   const warm = webhookRoutes({ getMarkets: () => new Map([[SLAB, {}]]) });
   await warm.fetch(makeRequest([{ signature: SIG, instructions: [ix('good')], innerInstructions: [], accountData: [], logs: [] }]));
   vi.mocked(shared.decodeBase58).mockReset();
-}, 60_000);
+})();
 
 describe('webhook extraction failures are reported, not swallowed (GH#160)', () => {
   let app: ReturnType<typeof webhookRoutes>;
