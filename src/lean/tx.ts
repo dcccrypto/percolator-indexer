@@ -73,6 +73,8 @@ export interface ParsedTxResponseLike {
     err?: unknown;
     logMessages?: string[] | null;
     innerInstructions?: Array<{ index: number; instructions?: ParsedIxLike[] }> | null;
+    /** v0 transactions: the addresses an address lookup table resolved, in key order after the static keys (writable, then readonly) */
+    loadedAddresses?: { writable?: unknown[] | null; readonly?: unknown[] | null } | null;
     preTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string } }> | null;
     postTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string } }> | null;
   } | null;
@@ -81,6 +83,12 @@ export interface ParsedTxResponseLike {
 export function leanTxFromParsed(signature: string, resp: ParsedTxResponseLike): LeanTx {
   const rawKeys = resp.transaction.message.accountKeys;
   const keys = rawKeys.map((k) => keyString(k) ?? "");
+  // A v0 transaction's token-balance `accountIndex` counts the lookup-table addresses after the static keys. `jsonParsed` already
+  // lists them in `accountKeys` (source "lookupTable"); the other encodings do not, and then they come from `meta.loadedAddresses`.
+  const alreadyResolved = rawKeys.some((k) => k && typeof k === "object" && (k as { source?: string }).source === "lookupTable");
+  if (!alreadyResolved && resp.meta?.loadedAddresses) {
+    for (const k of [...(resp.meta.loadedAddresses.writable ?? []), ...(resp.meta.loadedAddresses.readonly ?? [])]) keys.push(keyString(k) ?? "");
+  }
   const signers = rawKeys.flatMap((k, i) => (k && typeof k === "object" && (k as { signer?: boolean }).signer ? [keys[i]] : []));
   const inner = new Map<number, LeanIx[]>();
   for (const g of resp.meta?.innerInstructions ?? []) inner.set(g.index, (g.instructions ?? []).map(toIx));
