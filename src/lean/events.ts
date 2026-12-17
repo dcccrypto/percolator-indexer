@@ -17,7 +17,7 @@ type TagTable = Readonly<Record<number, TagSpec>>;
 const generic: TagSpec["fields"] = ["arg1", "arg2", "arg3", "arg4"];
 
 /** Which companion module a configured program id is. A tag table is only valid for the module that emitted the line. */
-export type CompanionModule = "reward" | "insurance" | "riskController" | "longTailVault";
+export type CompanionModule = "reward" | "insurance" | "riskController" | "longTailVault" | "launcher" | "feedRelay";
 
 const REWARD: TagTable = {
   41: { name: "EVT_EPOCH_START", fields: ["epochId", "quotePot", "virtBids", "endSlot"] },
@@ -53,11 +53,30 @@ const LONG_TAIL_VAULT: TagTable = {
   167: { name: "EVT_CANCEL", fields: ["arg1", z, z, z] },
   168: { name: "EVT_ROOT", fields: ["slot", z, z, z] },
 };
+// Launcher v10 (Companions/Launcher.lean :55-63 tag constants; argument meaning from the log64 call sites: LaunchMarket :2031,
+// Distribute :2130-2131, Activate :2423, BindVault :2486, Register :2543, Retire :2564, Unverify :2605-2646, Refresh :2681).
+// EVT_UNVERIFY arg2: a feed index (Op 7), or 252 (market no longer bound), 253 / 254 (mark path: oracle unreadable / spot deviates),
+// 255 (mark path: market not live; arg3 = market status).
+const LAUNCHER: TagTable = {
+  91: { name: "EVT_LAUNCH", fields: ["marketId", "protocolBps", "tradeFeeBps", "marketCount"] },
+  92: { name: "EVT_DISTRIBUTE", fields: ["protocolAmt", "bufferAmt", "creatorAmt", "distributions"] },
+  93: { name: "EVT_ACTIVATE", fields: ["marketId", z, z, z] },
+  94: { name: "EVT_BIND_VAULT", fields: ["marketId", z, z, z] },
+  95: { name: "EVT_LP_SHARE", fields: ["lpAmt", "heldAfter", "toProtocolAmt", "distributions"] },
+  96: { name: "EVT_REGISTER", fields: ["count", "feedType", z, z] },
+  97: { name: "EVT_RETIRE", fields: ["idx", z, z, z] },
+  98: { name: "EVT_UNVERIFY", fields: ["marketId", "arg2", "arg3", "arg4"] },
+  99: { name: "EVT_REFRESH", fields: ["idx", z, z, z] },
+};
+// FeedRelay v3 (Companions/FeedRelay.lean :121-127). Filled in by the relay decoder (see decode.ts).
+const FEED_RELAY: TagTable = {};
 export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
   reward: REWARD,
   insurance: INSURANCE,
   riskController: RISK_CONTROLLER,
   longTailVault: LONG_TAIL_VAULT,
+  launcher: LAUNCHER,
+  feedRelay: FEED_RELAY,
 };
 
 export interface SolLog64Event {

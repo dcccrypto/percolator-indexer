@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS lean_events (
                  'reward_claim', 'matcher_bound',
                  'fill', 'liquidation', 'dead_leg_cleared', 'resolved_claim',
                  'vault_init', 'ins_module_event', 'reward_module_event', 'risk_controller_event', 'long_tail_vault_event', 'unresolved_fill',
-                 'rc_drain', 'rc_split', 'rc_topup')),
+                 'rc_drain', 'rc_split', 'rc_topup',
+                 'launcher_event', 'market_activated', 'market_unverified')),
   slab_address text,                                 -- the Market account (no FK: an event must never fail on a missing markets row)
   actor        text,                                 -- signer / owner / depositor named by the instruction
   subject      text,                                 -- portfolio / dex / account the event is about

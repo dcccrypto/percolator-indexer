@@ -92,7 +92,10 @@ export type LeanEventKind =
   | "unresolved_fill"
   | "rc_drain"
   | "rc_split"
-  | "rc_topup";
+  | "rc_topup"
+  | "launcher_event"
+  | "market_activated"
+  | "market_unverified";
 
 export interface LeanEventRow {
   signature: string;
@@ -137,10 +140,23 @@ export interface LeanMarketCreate {
   marketId: string | null;
 }
 
+/** A Launcher v10 listing decision: a market is created "unverified" (LaunchMarket) and listed only by Activate; Unverify[/Mark] takes it
+ *  back. `slab_address` is null when the instruction names only the Launcher MarketRecord (Op 7). */
+export interface LeanMarketStatusChange {
+  slab_address: string | null;
+  record: string | null;
+  status: "active" | "unverified";
+  signature: string;
+  slot: number;
+  /** "log" = the Launcher's own EVT_ACTIVATE / EVT_UNVERIFY was in the transaction logs; "ix" = instruction only (no logs available) */
+  evidence: "log" | "ix";
+}
+
 export interface LeanDecoded {
   signature: string;
   trades: IndexerTradeRow[];
   markets: LeanMarketCreate[];
+  marketStatus: LeanMarketStatusChange[];
   events: LeanEventRow[];
   lpVaultEvents: LpVaultEvent[];
   unresolved: LeanUnresolved[];

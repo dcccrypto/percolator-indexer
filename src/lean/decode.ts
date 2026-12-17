@@ -50,6 +50,8 @@ const COMPANION_KIND = {
   insurance: "ins_module_event",
   riskController: "risk_controller_event",
   longTailVault: "long_tail_vault_event",
+  launcher: "launcher_event",
+  feedRelay: "launcher_event", // replaced by the relay decoder (item: FeedRelay v3)
 } as const;
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
@@ -112,6 +114,8 @@ interface Loc {
 
 /** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). */
 const RC_OP = { Trade: 1, Split: 13, Drain: 14 } as const;
+/** Launcher v10 instruction numbers (Launcher.lean header; client/launcher.ts). */
+const LAUNCHER_OP = { LaunchMarket: 1, Distribute: 2, Activate: 3, BindVault: 4, RegisterFeed: 5, RetireFeed: 6, Unverify: 7, RefreshFeed: 8, UnverifyMark: 9 } as const;
 /** RC Op 1 Trade accounts: [cfg, percolator, dex, market, lp, rxL, rxS, rcPda, takerPfl, takerOwner(S), takerRec, sys, ...markets] */
 const RC_TRADE = { rcPda: 7, takerPfl: 8, takerOwner: 9, minAccounts: 12 } as const;
 /** RC Op 13 Split accounts: [cfg, percolator, dex, market, lp, rxL, rxS, rcPda, holderPfl, holderOwner(S), holderRec, (holderTok, mint, vault, tokProg)?] */
@@ -122,7 +126,7 @@ const usd = (atoms: bigint): number => Number(atoms) / E6;
 const asNumber = (v: bigint): number | null => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null);
 
 export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader): LeanDecoded {
-  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [] };
+  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [] };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
 
@@ -147,7 +151,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   });
   // the companion modules' log events, attributed to the instruction frame that emitted them (see events.ts `invokeSeq`)
   const companionModules = new Map<string, CompanionModule>();
-  for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault]] as const)
+  for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault], ["launcher", programs.launcher], ["feedRelay", programs.feedRelay]] as const)
     for (const id of ids ?? []) companionModules.set(id, mod);
   const logEvents = decodeCompanionLog64(tx.logs, companionModules);
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
@@ -595,12 +599,21 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const imBps = u64(d, 9);
     const mmBps = u64(d, 17);
     const tradeFeeBps = u64(d, 33);
-    if (!tx.feePayer) return void unresolved(l, name, "no fee payer to name as deployer");
+    // Launcher v10: a market is OURS only when Core CreateMarket was reached by Launcher Op 1 LaunchMarket
+    // [cfg, record, creator(S), percolator, dex, market, mint, oracleAuth, splitPda, ...] (client/launcher.ts `launchMarket`). Then the
+    // creator is the real creator (not the fee payer, who may be a relayer) and the market starts "unverified" until Op 3 Activate.
+    const launcherMode = (programs.launcher?.size ?? 0) > 0;
+    const lp = l.parent !== null && programs.launcher?.has(l.parent.programId) ? l.parent : null;
+    const viaLauncher = lp !== null && lp.data[0] === LAUNCHER_OP.LaunchMarket && lp.accounts.length >= 9 && lp.accounts[5] === market;
+    if (launcherMode && lp !== null && !viaLauncher) return void unresolved(l, name, "Core CreateMarket under a Launcher instruction that is not a well-formed LaunchMarket (Op 1, market = account 5)");
+    const creator = viaLauncher ? lp!.accounts[2] : tx.feePayer;
+    if (!creator) return void unresolved(l, name, "no fee payer to name as deployer");
+    const listed = !launcherMode || viaLauncher;
     const post = readMarket(snap(market).post);
     const marketId = post ? post.marketId.toString() : null;
     const keyOpt = (off: number): string | null => (d.length >= off + 32 && d.subarray(off, off + 32).some((x) => x !== 0) ? keyAt(d, off) : null);
     const price = asNumber(initPrice);
-    out.markets.push({
+    if (listed) out.markets.push({
       marketId,
       row: {
         slab_address: market,
@@ -612,22 +625,26 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         decimals: 6,
         // CreateMarket reads no signer (instructions.ts :117-120): the creator is ASSUMED to be the transaction's fee payer, which
         // is the same rule the Rust indexer uses (autoMarketFields.findSlabCreator: the signer of the creation transaction).
-        deployer: tx.feePayer,
+        deployer: creator,
         oracle_authority: oracleAuth,
         initial_price_e6: price,
         max_leverage: imBps > 0n ? Math.max(1, Math.floor(10_000 / Number(imBps))) : 1,
         trading_fee_bps: Number(tradeFeeBps),
         lp_collateral: null,
         matcher_context: null,
-        status: "active",
+        status: viaLauncher ? "unverified" : "active",
         logo_url: null,
       },
     });
     event(l, "market_created", {
       slab_address: market,
-      actor: tx.feePayer,
+      actor: creator,
       subject: dex,
       detail: {
+        listed,
+        via: viaLauncher ? "Launcher" : launcherMode ? "core_direct" : "core",
+        launcher_record: viaLauncher ? lp!.accounts[1] : null,
+        fee_payer: tx.feePayer,
         market_id: marketId,
         mint,
         oracle_auth: oracleAuth,
@@ -939,6 +956,31 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         detail: { rc_cfg: a[0], lp_portfolio: a[4], with_topup: a.length >= RC_SPLIT.minAccounts + 4, evt_split: str(e), evt_topup: str(ev(168)) },
       });
     }
+  }
+  // Launcher v10 listing decisions: Op 3 Activate lists a market, Op 7 Unverify / Op 9 UnverifyMark take it back. Evidence: the
+  // Launcher's own log (EVT_ACTIVATE 93 / EVT_UNVERIFY 98) in that instruction's frame; instruction only when the tx has no logs.
+  for (const l of locs) {
+    if (!programs.launcher?.has(l.ix.programId) || l.ix.data.length < 1) continue;
+    const op = l.ix.data[0];
+    const a = l.ix.accounts;
+    if (op !== LAUNCHER_OP.Activate && op !== LAUNCHER_OP.Unverify && op !== LAUNCHER_OP.UnverifyMark) continue;
+    const name = op === LAUNCHER_OP.Activate ? "Activate" : op === LAUNCHER_OP.Unverify ? "Unverify" : "UnverifyMark";
+    if (!shape(l, name, 1, op === LAUNCHER_OP.UnverifyMark ? 3 : op === LAUNCHER_OP.Activate ? 5 : 2)) continue;
+    const wantTag = op === LAUNCHER_OP.Activate ? 93 : 98;
+    const logged = frameEvents(l).some((e) => e.tag === wantTag);
+    if (tx.logs !== null && !logged) {
+      unresolved(l, name, `Launcher ${name} succeeded but its frame has no EVT_${wantTag === 93 ? "ACTIVATE" : "UNVERIFY"} (${wantTag}) log: listing change not recorded`);
+      continue;
+    }
+    const slab = op === LAUNCHER_OP.Activate ? a[2] : op === LAUNCHER_OP.UnverifyMark ? a[2] : null;
+    const status = op === LAUNCHER_OP.Activate ? "active" : "unverified";
+    out.marketStatus.push({ slab_address: slab, record: a[1], status, signature: tx.signature, slot: tx.slot, evidence: logged ? "log" : "ix" });
+    event(l, status === "active" ? "market_activated" : "market_unverified", {
+      slab_address: slab,
+      actor: tx.feePayer,
+      subject: a[1],
+      detail: { launcher_record: a[1], op: name, evidence: logged ? "log" : "ix", ...(op === LAUNCHER_OP.Activate ? { adapter_cfg: a[3] } : {}) },
+    });
   }
   if (programs.vault) {
     for (const l of locs) {
