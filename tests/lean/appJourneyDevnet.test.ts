@@ -13,7 +13,8 @@ import { programsFromJson } from "../../src/lean/ingest.js";
 import type { LeanDecoded } from "../../src/lean/types.js";
 
 const DIR = process.env.APP_DEVNET_FIXTURE;
-const d = DIR ? describe : describe.skip;
+// describe.skip still runs the callback (the fixture reads below), so without the fixture register one skipped test and nothing else
+const d = DIR ? describe : (name: string, _fn: () => void) => describe.skip(name, () => { it("needs APP_DEVNET_FIXTURE", () => {}); });
 d("app journey on devnet: decoder replay (no account state)", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(DIR!, "manifest.json"), "utf8"));
   const facts = JSON.parse(fs.readFileSync(path.join(DIR!, "facts.json"), "utf8"));
