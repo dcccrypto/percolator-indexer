@@ -103,8 +103,8 @@ describe.each([["with pre/post account state", withState], ["no account state (i
     }
   });
 
-  it("the only ignored FeedRelay lines are InitRelay's EVT_HALT (a mode, not a halt) and EVT_CRANK (recorded from the Core ix)", () => {
-    for (const d of dec.values()) for (const i of d.ignored.filter((q) => q.program === "relay")) expect(i.name).toMatch(/^(EVT_HALT \(InitRelay\)|EVT_CRANK \(recorded)/);
+  it("the only ignored FeedRelay lines are InitRelay's EVT_HALT (a mode, not a halt), EVT_CRANK (recorded from the Core ix) and a live EVT_HOLD (the Launcher UI cranks in the InitRelay tx, which holds by design)", () => {
+    for (const d of dec.values()) for (const i of d.ignored.filter((q) => q.program === "relay")) expect(i.name).toMatch(/^(EVT_HALT \(InitRelay\)|EVT_CRANK \(recorded|EVT_HOLD \(live)/);
   });
 });
 
