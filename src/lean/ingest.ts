@@ -124,7 +124,8 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     }
   }
   // oldest first: a market is created before it is activated, a fill follows its market
-  const ordered = [...bySig.entries()].sort((a, b) => a[1].slot - b[1].slot);
+  // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
+  const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   for (const [signature, info] of ordered) {
     report.signatures.push(signature);

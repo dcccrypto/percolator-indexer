@@ -93,4 +93,16 @@ describe("ingestLean over the journey (plain RPC, no pre/post state)", () => {
     expect(new Set(a.events.map(key)).size).toBe(a.events.length);
     expect(a.events.map(key)).toEqual(b.events.map(key));
   });
+
+  it("transactions in the SAME slot are ingested oldest first (a market is created before it is activated)", async () => {
+    // the validator batches the launch and the activation into one slot; getSignaturesForAddress lists them newest first
+    const same = new Set([facts.launch, facts.activate]);
+    const launchSlot = txs.find((t) => t.signature === facts.launch)!.slot;
+    const { rpc } = chainRpc((t) => (same.has(t.signature) ? launchSlot : t.slot));
+    const m = memDeps();
+    const rep = await ingestLean({ rpc, programs, deps: m.deps as any });
+    expect(rep.signatures.indexOf(facts.launch)).toBeLessThan(rep.signatures.indexOf(facts.activate));
+    expect(m.status).toEqual([[facts.accounts.market, "active"]]);
+    expect(rep.written.reduce((a, w) => a + w.marketStatusApplied, 0)).toBe(1);
+  });
 });
