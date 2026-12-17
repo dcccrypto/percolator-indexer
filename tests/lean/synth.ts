@@ -90,3 +90,15 @@ export const coreIx = (op: number, accounts: string[], rest: number[] = [], dept
 /** Core Op 11 Trade [dex, market, pflL, ownerL, pflS, ownerS] */
 export const coreTrade = (mode: number, qty: bigint, px: bigint, a: { dex?: string; market?: string; pflL: string; ownerL: string; pflS: string; ownerS: string }, depth = 1): SynthIx =>
   coreIx(11, [a.dex ?? key("Dex"), a.market ?? key("Mkt"), a.pflL, a.ownerL, a.pflS, a.ownerS], [mode, ...le64(qty), ...le64(px)], depth);
+
+/** A 464-byte Core Market account (just the fields the decoder reads). */
+export function marketBytes(o: { rewardAccrued?: bigint; tradeFeeBps?: bigint; markPrice?: bigint; marketId?: bigint }): Uint8Array {
+  const b = new Uint8Array(464);
+  b.set([0x4d, 0x4b, 0x54, 0x50], 0); // MAGIC.MARKET 0x50544b4d little-endian
+  b.set(le64(o.marketId ?? 1n), 8);
+  b.set(le64(o.markPrice ?? 30_000_000n), 80);
+  b.set(le64(o.tradeFeeBps ?? 10n), 152);
+  b.set(le64(o.rewardAccrued ?? 0n), 304);
+  return b;
+}
+export const stateOf = (m: Record<string, { pre?: Uint8Array | null; post?: Uint8Array | null }>) => (k: string) => m[k];

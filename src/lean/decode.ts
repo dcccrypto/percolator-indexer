@@ -65,14 +65,31 @@ export const FILL_INNER_BASE = 1_000_000;
 const CORE_NAMES: Readonly<Record<number, string>> = Object.fromEntries(Object.entries(CORE_OP).map(([k, v]) => [v, k]));
 const VAULT_NAMES: Readonly<Record<number, string>> = Object.fromEntries(Object.entries(VAULT_OP).map(([k, v]) => [v, k]));
 
-/** Core ops that cannot move a Market's `rewardAccrued`: a market named only by these has no fee question. */
+/**
+ * Core ops that cannot move a Market's `rewardAccrued` BY A TRADE FEE: a market named only by these has no fee question.
+ * Verified against percolator-lean a653dcf (Percolator/Core): the trade fee is credited only by `creditTradeFee` (Kernels.lean
+ * :858, called from tradeCore :1003 / :1109, i.e. ops 11 and 23); the only other writers of `rewardAccrued` are `sweepResolvedDust`
+ * (:120, run by ResolveMarket 16 and ClaimResolved 17: a resolved market cannot trade, so no fill shares a market with them) and
+ * ClaimReward 21 (subtracts; deliberately NOT neutral: it would corrupt a POST - PRE delta). Liquidate 12 pays the liquidator, not
+ * the reward account. RC exits that bundle [Core ClearDeadLeg, RC Trade] (case 1) or [RC Split, RC Trade] (case 5) rely on this.
+ */
 const FEE_NEUTRAL_OPS: ReadonlySet<number> = new Set([
-  CORE_OP.RefreshLeg,
+  CORE_OP.CreateMarket,
   CORE_OP.UpdateOracle,
   CORE_OP.InitPortfolio,
   CORE_OP.DepositCollateral,
   CORE_OP.WithdrawCollateral,
+  CORE_OP.DepositInsurance,
+  CORE_OP.WithdrawInsurance,
+  CORE_OP.RefreshLeg,
+  CORE_OP.Liquidate,
+  CORE_OP.ClearDeadLeg,
+  CORE_OP.StartWindDown,
+  CORE_OP.ClaimResolved,
+  CORE_OP.CloseAccount,
   CORE_OP.SetPortfolioMatcher,
+  CORE_OP.DepositBuffer,
+  CORE_OP.WithdrawBuffer,
 ]);
 
 interface Loc {
@@ -165,16 +182,33 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     unresolved(l, name, `unexpected shape: ${l.ix.data.length} data bytes / ${l.ix.accounts.length} accounts (need >= ${minData} / ${minAccounts})`);
     return false;
   };
-  /** Market fee credited by this transaction (rewardAccrued POST - PRE), only when attributable to a single instruction. */
+  /** Market fee credited by this transaction (rewardAccrued POST - PRE), only when attributable to a single instruction. A Core Trade
+   *  that an RC Split / Drain made on this market (internal LP / receiver move) also credits a fee: it is recomputed from its own
+   *  data (Core computeMarginReq on the market mark) and taken out, so [RC Split, RC Trade] (exit case 5) still resolves. */
   const feeOf = (market: string): { atoms: bigint | null; why: string | null } => {
     const m = snap(market);
     const pre = readMarket(m.pre);
     const post = readMarket(m.post);
     if (!pre || !post) return { atoms: null, why: "market state before/after not available" };
-    const n = marketTouches.get(market) ?? 0;
+    const internal = locs.filter(
+      (x) => isCore(x) && x.ix.data[0] === CORE_OP.Trade && x.ix.accounts[1] === market && x.parent !== null && isRc(x.parent) && (x.parent.data[0] === RC_OP.Split || x.parent.data[0] === RC_OP.Drain),
+    );
+    const n = (marketTouches.get(market) ?? 0) - internal.length;
     if (n !== 1) return { atoms: null, why: `${n} fee-affecting instructions name this market` };
+    let internalFee = 0n;
+    for (const x of internal) {
+      const mode = x.ix.data[1];
+      const qty = x.ix.data.length >= 10 ? u64(x.ix.data, 2) : 0n;
+      // Kernels.lean tradeCore: hand-off (2/3) charges the buyer once, open (0) both parties, close (1) nobody; netted (4) is a mix
+      const parties = mode === TRADE_MODE.HANDOFF_LONG || mode === TRADE_MODE.HANDOFF_SHORT ? 1n : mode === TRADE_MODE.OPEN ? 2n : mode === TRADE_MODE.CLOSE ? 0n : -1n;
+      if (parties < 0n) return { atoms: null, why: "an internal RC move of Core mode 4 also credits a fee that cannot be separated" };
+      const f = (((qty * pre.markPrice + BigInt(E6) - 1n) / BigInt(E6)) * pre.tradeFeeBps + 9_999n) / 10_000n;
+      internalFee += parties * f;
+    }
     if (post.rewardAccrued < pre.rewardAccrued) return { atoms: null, why: "rewardAccrued decreased" };
-    return { atoms: post.rewardAccrued - pre.rewardAccrued, why: null };
+    const delta = post.rewardAccrued - pre.rewardAccrued;
+    if (delta < internalFee) return { atoms: null, why: "rewardAccrued rose by less than the internal RC move's own fee" };
+    return { atoms: delta - internalFee, why: null };
   };
   /** Token-balance change of `account` (post - pre) from the transaction meta, or null when the meta does not list it. */
   const tokenChange = (account: string | undefined): bigint | null => {
