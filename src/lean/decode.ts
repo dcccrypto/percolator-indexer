@@ -92,6 +92,11 @@ const FEE_NEUTRAL_OPS: ReadonlySet<number> = new Set([
   CORE_OP.WithdrawBuffer,
 ]);
 
+/** Core ops that move tokens through the DEX vault / a pool token account. */
+const MONEY_MOVE_OPS: ReadonlySet<number> = new Set([
+  CORE_OP.DepositCollateral, CORE_OP.WithdrawCollateral, CORE_OP.DepositInsurance, CORE_OP.WithdrawInsurance, CORE_OP.ClaimReward, CORE_OP.DepositBuffer, CORE_OP.WithdrawBuffer,
+]);
+
 interface Loc {
   ixIndex: number;
   /** -1 = top level */
@@ -214,6 +219,59 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const tokenChange = (account: string | undefined): bigint | null => {
     const t = account ? tx.tokenDeltas.get(account) : undefined;
     return t ? t.post - t.pre : null;
+  };
+  /** Instructions this one called (its CPI subtree), in execution order. */
+  const descendants = (l: Loc): readonly LeanIx[] => {
+    if (l.innerIndex < 0) return l.after;
+    const h = l.ix.stackHeight;
+    if (h == null) return l.after;
+    const out: LeanIx[] = [];
+    for (const x of l.after) {
+      if (x.stackHeight != null && x.stackHeight <= h) break;
+      out.push(x);
+    }
+    return out;
+  };
+  /** The SPL token transfer `l` itself made (source -> destination), read from its own CPI subtree: the amount of THIS call, not a
+   *  transaction-wide balance change (several Core calls through one staging token account net to 0, e.g. Launcher `distribute`).
+   *  `tokenProgram` = the Core instruction's own token-program account. null = no such CPI in the transaction's meta. */
+  const childTransfer = (l: Loc, source: string, destination: string, tokenProgram: string | undefined): bigint | null => {
+    for (const x of descendants(l)) {
+      if (tokenProgram && x.programId !== tokenProgram) continue;
+      let src: string | undefined, dst: string | undefined, amt: bigint | null = null;
+      if (x.parsed) {
+        const info = x.parsed.info as { source?: string; destination?: string; amount?: string; tokenAmount?: { amount?: string } };
+        if (x.parsed.type !== "transfer" && x.parsed.type !== "transferChecked") continue;
+        src = info.source;
+        dst = info.destination;
+        const raw = info.amount ?? info.tokenAmount?.amount;
+        amt = typeof raw === "string" && /^\d+$/.test(raw) ? BigInt(raw) : null;
+      } else if (x.data.length >= 9 && x.data[0] === 3 && x.accounts.length >= 3) {
+        [src, dst] = x.accounts; // Transfer [source, destination, authority] data [3, amount u64]
+        amt = u64(x.data, 1);
+      } else if (x.data.length >= 10 && x.data[0] === 12 && x.accounts.length >= 4) {
+        src = x.accounts[0]; // TransferChecked [source, mint, destination, authority] data [12, amount u64, decimals]
+        dst = x.accounts[2];
+        amt = u64(x.data, 1);
+      } else continue;
+      if (src === source && dst === destination && amt !== null) return amt;
+    }
+    return null;
+  };
+  /** How many Core money-moving instructions name this token account (a tx-wide balance change is attributable only when 1). */
+  const moveTouches = (account: string): number =>
+    locs.filter((x) => isCore(x) && MONEY_MOVE_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(account)).length;
+  /** The amount `l` moved through `vault`, cross-checked: 'child' = its own SPL transfer CPI, 'delta' = the tx-wide balance change
+   *  (only when no other Core move in the transaction names that account), 'none' = no evidence either way. */
+  const movedAmount = (l: Loc, deposit: boolean, userTok: string, vault: string, tokenProgram: string | undefined): { amount: bigint | null; by: "child" | "delta" | "none" } => {
+    const child = deposit ? childTransfer(l, userTok, vault, tokenProgram) : childTransfer(l, vault, userTok, tokenProgram);
+    const dlt = tokenChange(vault);
+    const sole = dlt !== null && moveTouches(vault) === 1; // the tx-wide change is this call's alone
+    // when both sources exist they must agree: on disagreement the balance change is returned so the caller refuses the row
+    if (child !== null && sole && (deposit ? dlt : -dlt) !== child) return { amount: deposit ? dlt : -dlt, by: "delta" };
+    if (child !== null) return { amount: child, by: "child" };
+    if (sole) return { amount: deposit ? dlt : -dlt, by: "delta" };
+    return { amount: null, by: "none" };
   };
   let fillOrdinal = 0;
   let liqOrdinal = 0;
@@ -600,10 +658,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (!shape(l, name, 9, 7)) return;
     const a = l.ix.accounts;
     const amount = u64(l.ix.data, 1);
-    const vaultDelta = tokenChange(a[5]);
-    // Cross-check the instruction amount against what the DEX vault token account really gained / lost.
-    if (vaultDelta !== null && (deposit ? vaultDelta : -vaultDelta) !== amount) {
-      return void unresolved(l, name, `instruction amount ${amount} != dex vault token balance change ${vaultDelta}`);
+    // Cross-check the instruction amount against what THIS call moved through the DEX vault (its own SPL transfer CPI).
+    const moved = movedAmount(l, deposit, a[3], a[5], a[6]);
+    const vaultDelta = moved.amount;
+    if (vaultDelta !== null && vaultDelta !== amount) {
+      return void unresolved(l, name, `instruction amount ${amount} != dex vault token balance change ${vaultDelta} (read from: ${moved.by})`);
     }
     const owner = readPortfolio(snap(a[1]).post ?? snap(a[1]).pre)?.owner ?? null;
     const rcP = isRc(l.parent) ? l.parent : null;
@@ -642,9 +701,10 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const a = l.ix.accounts;
     const amount = u64(l.ix.data, 1);
     const deposit = op === CORE_OP.DepositInsurance || op === CORE_OP.DepositBuffer;
-    const vaultDelta = tokenChange(a[5]);
-    if (vaultDelta !== null && (deposit ? vaultDelta : -vaultDelta) !== amount) {
-      return void unresolved(l, name, `instruction amount ${amount} != dex vault token balance change ${vaultDelta}`);
+    const moved = movedAmount(l, deposit, a[3], a[5], a[6]);
+    const vaultDelta = moved.amount;
+    if (vaultDelta !== null && vaultDelta !== amount) {
+      return void unresolved(l, name, `instruction amount ${amount} != dex vault token balance change ${vaultDelta} (read from: ${moved.by})`);
     }
     const kind: LeanEventKind =
       op === CORE_OP.DepositInsurance ? "insurance_deposit" : op === CORE_OP.WithdrawInsurance ? "insurance_withdraw" : op === CORE_OP.DepositBuffer ? "buffer_deposit" : "buffer_withdraw";
@@ -657,7 +717,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (!shape(l, name, 9, 7)) return;
     const a = l.ix.accounts;
     const requested = u64(l.ix.data, 1);
-    const paid = tokenChange(a[5]);
+    // a[4] = reward vault, a[5] = destination token account: this call's own transfer, else the tx-wide change when unambiguous
+    const paid = childTransfer(l, a[4], a[5], a[6]) ?? (moveTouches(a[5]) === 1 ? tokenChange(a[5]) : null);
     if (paid === null || paid <= 0n) return void unresolved(l, name, "paid amount not in the transaction's token balance changes (requested 0 = all)");
     event(l, "reward_claim", { slab_address: a[1], actor: a[2], amount: paid.toString(), detail: { dex: a[0], requested: requested.toString(), dest_token: a[5] } });
   }

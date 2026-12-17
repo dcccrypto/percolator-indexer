@@ -50,6 +50,7 @@ interface ParsedIxLike {
   accounts?: unknown[];
   data?: unknown;
   stackHeight?: number | null;
+  parsed?: unknown;
 }
 
 function toIx(raw: ParsedIxLike): LeanIx {
@@ -58,7 +59,10 @@ function toIx(raw: ParsedIxLike): LeanIx {
   let data: Uint8Array = new Uint8Array(0);
   // A PartiallyDecoded instruction carries base58 `data`; a ParsedInstruction (system / token) carries `parsed` instead.
   if (typeof raw.data === "string" && raw.data.length > 0) data = decodeBase58(raw.data) ?? new Uint8Array(0);
-  return { programId, accounts, data, stackHeight: typeof raw.stackHeight === "number" ? raw.stackHeight : null };
+  const ix: LeanIx = { programId, accounts, data, stackHeight: typeof raw.stackHeight === "number" ? raw.stackHeight : null };
+  const p = raw.parsed as { type?: unknown; info?: unknown } | undefined;
+  if (p && typeof p === "object" && typeof p.type === "string" && p.info && typeof p.info === "object") ix.parsed = { type: p.type, info: p.info as Record<string, unknown> };
+  return ix;
 }
 
 export interface ParsedTxResponseLike {

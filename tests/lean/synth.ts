@@ -50,6 +50,8 @@ export interface SynthIx {
   /** program-log lines this instruction prints (after its invoke line and before its CPIs' lines are not distinguished: they are
    *  printed right after the invoke line) */
   logs?: string[];
+  /** a jsonParsed token instruction (no `data`) */
+  parsed?: { type: string; info: Record<string, unknown> };
 }
 
 export const log64 = (...w: Array<bigint | number>) => `Program log: ${w.map((x) => "0x" + BigInt(x).toString(16)).join(", ")}`;
@@ -60,7 +62,7 @@ export function synthTx(
 ): LeanTx {
   const instructions: LeanTopIx[] = [];
   for (const x of ixs) {
-    const ix: LeanIx = { programId: x.program, accounts: x.accounts, data: x.data, stackHeight: x.depth };
+    const ix: LeanIx = { programId: x.program, accounts: x.accounts, data: x.data, stackHeight: x.depth, ...(x.parsed ? { parsed: x.parsed } : {}) };
     if (x.depth === 1) instructions.push({ ...ix, inner: [] });
     else instructions[instructions.length - 1].inner.push(ix);
   }
@@ -102,3 +104,9 @@ export function marketBytes(o: { rewardAccrued?: bigint; tradeFeeBps?: bigint; m
   return b;
 }
 export const stateOf = (m: Record<string, { pre?: Uint8Array | null; post?: Uint8Array | null }>) => (k: string) => m[k];
+
+export const TOKEN = "TokenProg".padEnd(43, "3");
+/** an SPL token `transfer` CPI as `getTransaction(..., jsonParsed)` shows it */
+export const splTransfer = (source: string, destination: string, amount: bigint, depth: number): SynthIx => ({
+  program: TOKEN, accounts: [], data: new Uint8Array(0), depth, parsed: { type: "transfer", info: { source, destination, amount: amount.toString(), authority: "x" } },
+});

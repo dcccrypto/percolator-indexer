@@ -12,6 +12,8 @@ export interface LeanIx {
   data: Uint8Array;
   /** 1 = top level, 2 = CPI from a top-level ix, ...; null when the source did not say. */
   stackHeight: number | null;
+  /** jsonParsed instructions of the system / SPL token programs carry `parsed` instead of `data` (e.g. a token `transfer`) */
+  parsed?: { type: string; info: Record<string, unknown> };
 }
 export interface LeanTopIx extends LeanIx {
   /** every instruction executed beneath this one, in execution order */
