@@ -68,8 +68,20 @@ const LAUNCHER: TagTable = {
   98: { name: "EVT_UNVERIFY", fields: ["marketId", "arg2", "arg3", "arg4"] },
   99: { name: "EVT_REFRESH", fields: ["idx", z, z, z] },
 };
-// FeedRelay v3 (Companions/FeedRelay.lean :121-127). Filled in by the relay decoder (see decode.ts).
-const FEED_RELAY: TagTable = {};
+// FeedRelay v3 (Companions/FeedRelay.lean :66-69, :101-103; log64 call sites :2694 InitRelay, :2732 Push, :2749 SetHalt, :2903 / :2989 Hold,
+// :2998 Crank, :3052-3059 Root, :3124 Register, :3143 Retire). Argument names are generic where the meaning depends on the instruction:
+//  122 EVT_HALT   SetHalt [halted 0/1, 0, 0, 0]; InitRelay logs [0, mode, 0, 0]. The emitting instruction (data[0]) tells them apart.
+//  123 EVT_CRANK  [newPrice, fundSign, fundE6, crankCount] (a crank that landed: Core UpdateOracle was CPI'd)
+//  127 EVT_HOLD   live hold [target, dt, need, fundE6] (target > 0); market not ACTIVE (holdNotActive) [0, 0, 0, marketStatus]
+const FEED_RELAY: TagTable = {
+  121: { name: "EVT_PUSH", fields: ["price", "conf", "slot", "count"] },
+  122: { name: "EVT_HALT", fields: generic },
+  123: { name: "EVT_CRANK", fields: ["newPrice", "fundSign", "fundE6", "crankCount"] },
+  124: { name: "EVT_ROOT", fields: ["bump", "flag", z, z] },
+  125: { name: "EVT_REGISTER", fields: ["count", "feedType", z, z] },
+  126: { name: "EVT_RETIRE", fields: ["idx", z, z, z] },
+  127: { name: "EVT_HOLD", fields: generic },
+};
 export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
   reward: REWARD,
   insurance: INSURANCE,

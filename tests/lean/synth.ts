@@ -10,7 +10,7 @@ export const CORE = "Core".padEnd(43, "1");
 export const RC = "RiskCtrQ".padEnd(43, "1");
 export const LTV = "LongTaiVaut".padEnd(43, "1");
 export const LAUNCHER = "Launcher".padEnd(43, "1");
-export const RELAY = "FeedRelay".padEnd(43, "1");
+export const RELAY = "FeedReLay".padEnd(43, "1");
 export const SYS = "11111111111111111111111111111111";
 export const key = (s: string) => s.padEnd(43, "2");
 

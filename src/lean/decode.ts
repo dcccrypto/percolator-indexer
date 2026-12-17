@@ -847,6 +847,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // =====================================================================================================================
   function decodeCompanions(): void {
     for (const e of logEvents) {
+      if (e.module === "feedRelay") continue; // read by decodeRelay (halt / register / retire / holdNotActive; crank + live hold are ignored here)
       const insurance = e.module === "insurance";
       out.events.push({
         signature: tx.signature,
@@ -861,6 +862,81 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         slot: tx.slot,
         block_time: blockTime,
       });
+    }
+  }
+
+  // =====================================================================================================================
+  // FeedRelay v3. Op 3 `Crank` [cfg, market, source, relayPda, percolator, root] CPIs Core Op 4 UpdateOracle [market, oracleAuth =
+  // relayPda] data [4, newPrice u64 @1, fundSign u8 @9, fundE6 u64 @10] (Core SimpleOps.lean handleUpdateOracle :179-196): THAT CPI is
+  // the price + funding step the relay pays, and the only place the units are visible. EVT_CRANK (123) repeats (newPrice, fundSign,
+  // fundE6) and adds the relay's crank counter. NOT derivable without account state: the funding in collateral atoms each position
+  // paid or received (needs open interest / K accumulators), the market's previous mark, and the relay's carried (unpaid) funding.
+  // =====================================================================================================================
+  function decodeRelayCrankUpdate(l: Loc): void {
+    const name = "UpdateOracle";
+    if (!shape(l, name, 18, 2)) return;
+    const relay = l.parent!;
+    const d = l.ix.data;
+    const market = l.ix.accounts[0];
+    const price = u64(d, 1);
+    const fundSign = d[9];
+    const fundE6 = u64(d, 10);
+    const frame = frameEvents(locs.find((x) => x.ix === relay)!);
+    const crank = frame.find((e) => e.tag === 123);
+    if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
+      return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
+    }
+    event(l, "relay_crank", {
+      slab_address: market,
+      actor: tx.feePayer,
+      subject: relay.accounts[0] ?? null,
+      amount: fundE6.toString(),
+      detail: {
+        price_e6: price.toString(),
+        fund_sign: fundSign,
+        fund_units_e6: fundE6.toString(),
+        funded: fundE6 > 0n,
+        crank_count: crank ? crank.fields.crankCount.toString() : null,
+        relay_program: relay.programId,
+        relay_cfg: relay.accounts[0] ?? null,
+        source: relay.accounts[2] ?? null,
+        evidence: crank ? "core_ix+evt_crank" : "core_ix",
+      },
+    });
+  }
+
+  function decodeRelay(): void {
+    for (const l of locs) {
+      if (!programs.feedRelay?.has(l.ix.programId) || l.ix.data.length < 1) continue;
+      const op = l.ix.data[0];
+      const a = l.ix.accounts;
+      for (const e of frameEvents(l)) {
+        const w = [e.fields.arg1, e.fields.arg2, e.fields.arg3, e.fields.arg4];
+        const fields = Object.fromEntries(Object.entries(e.fields).map(([k, v]) => [k, v.toString()]));
+        switch (e.tag) {
+          case 122: // SetHalt (op 2) flips the halt bit; InitRelay (op 0) logs [0, mode]
+            if (op === 2) event(l, "relay_halt", { actor: a[1] ?? null, subject: a[0] ?? null, detail: { halted: w[0] === 1n, relay_cfg: a[0] ?? null } });
+            else out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "relay", op, name: "EVT_HALT (InitRelay)" });
+            break;
+          case 125:
+            event(l, "relay_register", { actor: a[1] ?? null, subject: a[2] ?? null, detail: { count: fields.count, feed_type: fields.feedType, root: a[0] ?? null, source: a[2] ?? null } });
+            break;
+          case 126:
+            event(l, "relay_retire", { actor: a[1] ?? null, subject: a[0] ?? null, detail: { idx: fields.idx, root: a[0] ?? null } });
+            break;
+          case 127:
+            // target 0 = holdNotActive: the market is not ACTIVE (arg4 = its status), so the relay stopped pricing it. A live hold
+            // (target > 0: gate refused, dt = 0, ...) is routine and written nowhere.
+            if (w[0] === 0n) event(l, "relay_hold_not_active", { slab_address: a[1] ?? null, subject: a[0] ?? null, detail: { market_status: w[3].toString(), relay_cfg: a[0] ?? null } });
+            else out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "relay", op, name: "EVT_HOLD (live)" });
+            break;
+          case 123:
+            out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "relay", op, name: "EVT_CRANK (recorded from the Core UpdateOracle it CPI'd)" });
+            break;
+          default:
+            out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "relay", op, name: e.name });
+        }
+      }
     }
   }
 
@@ -920,6 +996,12 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         decodeCloseAccount(l);
         break;
       case CORE_OP.UpdateOracle:
+        if (l.parent && programs.feedRelay?.has(l.parent.programId)) {
+          decodeRelayCrankUpdate(l);
+          break;
+        }
+        out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "core", op, name });
+        break;
       case CORE_OP.RefreshLeg:
         // Price ticks and per-slot leg settlement: high volume, no user-visible fact. Deliberately not stored.
         out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "core", op, name });
@@ -987,6 +1069,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (programs.vault.has(l.ix.programId) && l.ix.data.length >= 1) decodeVault(l);
     }
   }
+  decodeRelay();
   decodeCompanions();
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later

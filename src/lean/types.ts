@@ -95,7 +95,12 @@ export type LeanEventKind =
   | "rc_topup"
   | "launcher_event"
   | "market_activated"
-  | "market_unverified";
+  | "market_unverified"
+  | "relay_halt"
+  | "relay_register"
+  | "relay_retire"
+  | "relay_hold_not_active"
+  | "relay_crank";
 
 export interface LeanEventRow {
   signature: string;
@@ -129,7 +134,7 @@ export interface LeanUnresolved {
 export interface LeanIgnored {
   ixIndex: number;
   innerIndex: number;
-  program: "core" | "vault";
+  program: "core" | "vault" | "relay";
   op: number;
   name: string;
 }
