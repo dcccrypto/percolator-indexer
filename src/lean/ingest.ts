@@ -1,0 +1,242 @@
+/**
+ * Pull-based ingestion of Percolator-Lean transactions (no webhook, no Geyser): poll `getSignaturesForAddress` for the configured
+ * program ids, fetch each transaction with `getTransaction` (jsonParsed, maxSupportedTransactionVersion 1: this repo's tests/tx-v1-readers.test.ts forbids 0, which answers -32015 for a v1 transaction) and hand it to the decoder /
+ * recorder.
+ *
+ *   pnpm tsx src/lean/ingest.ts --rpc <url> --programs <json file> [--since <signature>] [--limit N] [--dry] [--no-head-state]
+ *
+ * `--programs` is a JSON object of arrays of program ids: { "core": [..], "vault": [..], "insurance": [..], "reward": [..],
+ * "riskController": [..], "longTailVault": [..], "launcher": [..], "feedRelay": [..] } (only `core` is required).
+ * `--dry` decodes and prints the rows and writes nothing (no database is needed). Without `--dry` the rows go through
+ * `recordLeanTransaction` (needs the usual Supabase environment).
+ *
+ * NO PRE/POST ACCOUNT STATE. A standard RPC returns instruction data, logs and token balances, not the account bytes before and after
+ * the transaction, so `states` is empty. What that costs (decode.ts, the "EVIDENCE RULES"):
+ *   - decodes completely from ix data + logs + token balances: RiskController v8 trades / drains / splits / top-ups, Launcher v10
+ *     (launch / activate / unverify / fee-split events), FeedRelay v3 (halt / register / retire / hold-not-active / crank price and
+ *     funding units), Core deposits / withdrawals / insurance / buffer / reward claims (amount cross-checked per CPI), InitDex,
+ *     InitPortfolio, CreateMarket parameters, StartWindDown, ResolveMarket, SetPortfolioMatcher, vault ops, companion log events.
+ *   - written WITH A GAP: fees of fills (trades.fee = 0, flagged; RC fills fall back to a tradeFeeBps estimate when the market's
+ *     CURRENT account is fetched, see `headState`), the market id of a created market, the amount of ClearDeadLeg / ClaimResolved,
+ *     the account kind of CloseAccount.
+ *   - NOT decoded, marked `unresolved` (and an `unresolved_fill` marker event for fills): Core Op 23 TradeWithMatcher (the executed
+ *     price/size live only in the matcher ctx account), Core Op 12 Liquidate (size = victim leg PRE - POST), and a bilateral Op 11
+ *     with execPrice 0 (= at mark) unless the market's current mark is available.
+ */
+import fs from "node:fs";
+import { decodeLeanTransaction } from "./decode.js";
+import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
+import type { AccountSnap, LeanDecoded, LeanPrograms, StateReader } from "./types.js";
+import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
+
+/** JSON-RPC transport: injectable so tests (and any other client library) need no network. */
+export type RpcCall = (method: string, params: unknown[]) => Promise<any>;
+
+export function httpRpc(url: string, fetchImpl: typeof fetch = fetch): RpcCall {
+  let id = 0;
+  return async (method, params) => {
+    const res = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) });
+    if (!res.ok) throw new Error(`rpc ${method}: HTTP ${res.status}`);
+    const j = (await res.json()) as { result?: unknown; error?: { code: number; message: string } };
+    if (j.error) throw new Error(`rpc ${method}: ${j.error.code} ${j.error.message}`);
+    return j.result;
+  };
+}
+
+export const PROGRAM_KEYS = ["core", "vault", "insurance", "reward", "riskController", "longTailVault", "launcher", "feedRelay"] as const;
+
+/** `{ core: [..], ... }` (the JSON file) -> LeanPrograms. */
+export function programsFromJson(j: unknown): LeanPrograms {
+  if (!j || typeof j !== "object") throw new Error("programs: expected a JSON object");
+  const o = j as Record<string, unknown>;
+  const out: Record<string, ReadonlySet<string>> = {};
+  for (const k of PROGRAM_KEYS) {
+    const v = o[k];
+    if (v === undefined) continue;
+    const arr = typeof v === "string" ? [v] : v;
+    if (!Array.isArray(arr) || arr.some((x) => typeof x !== "string")) throw new Error(`programs.${k}: expected an array of base58 program ids`);
+    out[k] = new Set(arr as string[]);
+  }
+  if (!out.core || out.core.size === 0) throw new Error("programs.core is required");
+  return out as unknown as LeanPrograms;
+}
+
+export function leanProgramIds(p: LeanPrograms): string[] {
+  const s = new Set<string>();
+  for (const k of PROGRAM_KEYS) for (const id of (p as unknown as Record<string, ReadonlySet<string> | undefined>)[k] ?? []) s.add(id);
+  return [...s];
+}
+
+export interface IngestOptions {
+  rpc: RpcCall;
+  programs: LeanPrograms;
+  /** stop at this signature (exclusive): everything newer than it is ingested */
+  since?: string;
+  /** max signatures per program per call of getSignaturesForAddress (RPC maximum 1000) */
+  limit?: number;
+  /** pages of `limit` signatures per program (a safety bound on one run) */
+  maxPages?: number;
+  /** decode and return, write nothing */
+  dry?: boolean;
+  /** recorder writers; required unless `dry` */
+  deps?: LeanRecorderDeps;
+  /** after a first decode, fetch the CURRENT account of every market that has a fill row with an unknown fee, so RC fills can fall back to a tradeFeeBps estimate */
+  headState?: boolean;
+  commitment?: "confirmed" | "finalized";
+  /** called for every decoded transaction (the CLI prints from here) */
+  onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
+}
+
+export interface IngestReport {
+  /** signatures fetched, oldest first */
+  signatures: string[];
+  /** newest signature seen: pass it as `--since` next time */
+  newest: string | null;
+  failedOnChain: number;
+  fetchErrors: Array<{ signature: string; error: string }>;
+  trades: number;
+  markets: number;
+  events: number;
+  lpVaultEvents: number;
+  marketStatus: number;
+  unresolved: Array<{ signature: string; op: string; reason: string; rowWritten: boolean }>;
+  written: RecordLeanResult[];
+}
+
+const noState: StateReader = () => undefined;
+
+/** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
+export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
+  const { rpc, programs } = opts;
+  const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
+  const commitment = opts.commitment ?? "confirmed";
+  const bySig = new Map<string, { slot: number; err: unknown }>();
+  for (const program of leanProgramIds(programs)) {
+    let before: string | undefined;
+    for (let page = 0; page < (opts.maxPages ?? 10); page++) {
+      const cfg: Record<string, unknown> = { limit, commitment };
+      if (before) cfg.before = before;
+      if (opts.since) cfg.until = opts.since;
+      const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
+      for (const s of list) bySig.set(s.signature, { slot: s.slot, err: s.err });
+      if (list.length < limit) break;
+      before = list[list.length - 1].signature;
+    }
+  }
+  // oldest first: a market is created before it is activated, a fill follows its market
+  // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
+  const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
+  const report: IngestReport = { signatures: [], newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  for (const [signature, info] of ordered) {
+    report.signatures.push(signature);
+    report.newest = signature;
+    if (info.err) {
+      report.failedOnChain++;
+      continue;
+    }
+    let resp: ParsedTxResponseLike | null;
+    try {
+      resp = (await rpc("getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
+    } catch (e) {
+      report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+      continue;
+    }
+    if (!resp) {
+      report.fetchErrors.push({ signature, error: "getTransaction returned null (not yet available or pruned)" });
+      continue;
+    }
+    const tx = leanTxFromParsed(signature, resp);
+    let states: StateReader = noState;
+    if (opts.headState !== false) {
+      const first = decodeLeanTransaction(tx, programs, noState);
+      const need = [...new Set(first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address))];
+      if (need.length) states = await headStates(rpc, need, commitment);
+    }
+    if (opts.dry || !opts.deps) {
+      const d = decodeLeanTransaction(tx, programs, states);
+      accumulate(report, d);
+      opts.onDecoded?.(d, { signature, slot: tx.slot });
+    } else {
+      const { recordLeanTransaction } = await import("../services/leanRecorder.js");
+      const r = await recordLeanTransaction(tx, programs, states, opts.deps);
+      report.written.push(r);
+      accumulate(report, r.decoded);
+      opts.onDecoded?.(r.decoded, { signature, slot: tx.slot });
+    }
+  }
+  return report;
+}
+
+function accumulate(rep: IngestReport, d: LeanDecoded): void {
+  rep.trades += d.trades.length;
+  rep.markets += d.markets.length;
+  rep.events += d.events.length;
+  rep.lpVaultEvents += d.lpVaultEvents.length;
+  rep.marketStatus += d.marketStatus.length;
+  for (const u of d.unresolved) rep.unresolved.push({ signature: d.signature, op: u.op, reason: u.reason, rowWritten: u.rowWritten });
+}
+
+/** The CURRENT bytes of `accounts` as the `post` snapshot (a later state than the transaction: the decoder only trusts it where the
+ *  evidence rule allows a later state: immutable parameters such as tradeFeeBps, and the matcher ctx whose `seq` is checked). */
+async function headStates(rpc: RpcCall, accounts: string[], commitment: string): Promise<StateReader> {
+  const res = (await rpc("getMultipleAccounts", [accounts, { encoding: "base64", commitment }])) as { value: Array<{ data: [string, string] } | null> };
+  const m = new Map<string, AccountSnap>();
+  res.value.forEach((a, i) => {
+    if (a) m.set(accounts[i], { post: new Uint8Array(Buffer.from(a.data[0], "base64")) });
+  });
+  return (k) => m.get(k);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- CLI
+function parseArgs(argv: string[]): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) continue;
+    const k = a.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) out[k] = true;
+    else {
+      out[k] = next;
+      i++;
+    }
+  }
+  return out;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const a = parseArgs(argv);
+  if (typeof a.rpc !== "string" || typeof a.programs !== "string") {
+    console.error("usage: tsx src/lean/ingest.ts --rpc <url> --programs <json file> [--since <signature>] [--limit N] [--dry] [--no-head-state]");
+    return 2;
+  }
+  const programs = programsFromJson(JSON.parse(fs.readFileSync(a.programs, "utf8")));
+  const dry = a.dry === true;
+  let deps: LeanRecorderDeps | undefined;
+  if (!dry) deps = await (await import("../services/leanRecorder.js")).defaultLeanRecorderDeps();
+  const report = await ingestLean({
+    rpc: httpRpc(a.rpc),
+    programs,
+    since: typeof a.since === "string" ? a.since : undefined,
+    limit: typeof a.limit === "string" ? Number(a.limit) : undefined,
+    dry,
+    deps,
+    headState: a["no-head-state"] !== true,
+    onDecoded: dry
+      ? (d) => {
+          if (d.trades.length || d.markets.length || d.events.length || d.lpVaultEvents.length || d.marketStatus.length || d.unresolved.length) console.log(JSON.stringify(d));
+        }
+      : undefined,
+  });
+  console.error(
+    `signatures ${report.signatures.length} (failed on chain ${report.failedOnChain}, fetch errors ${report.fetchErrors.length}); trades ${report.trades}, markets ${report.markets}, events ${report.events}, lp_vault_events ${report.lpVaultEvents}, listing changes ${report.marketStatus}, unresolved ${report.unresolved.length}; newest ${report.newest ?? "-"}`,
+  );
+  return report.fetchErrors.length ? 1 : 0;
+}
+
+if (process.argv[1] && /[\\/]ingest\.(ts|js)$/.test(process.argv[1])) {
+  main(process.argv.slice(2)).then((c) => process.exit(c), (e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(1);
+  });
+}

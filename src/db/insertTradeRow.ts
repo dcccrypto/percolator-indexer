@@ -41,6 +41,11 @@ export interface IndexerTradeRow {
    * indexer knew lot_exp hold the per-LOT price); readers (/api/candles) only guess for those.
    */
   price_lot_exp?: number | null;
+  /**
+   * ISO timestamp of the fill (block time). Omitted = the column default (now()), which is what every pre-Lean writer relied on
+   * because it ingests live. The Lean decoder sets it so a replay/backfill of old transactions lands in the right KPI day/week.
+   */
+  created_at?: string;
 }
 
 /** price_lot_exp of every price written by this indexer build: per token. */
@@ -184,6 +189,7 @@ function toDbRow(row: IndexerTradeRow) {
     is_liquidation: row.is_liquidation ?? false,
     ...provenance,
     ...lotScale,
+    ...(row.created_at ? { created_at: row.created_at } : {}),
     network: CURRENT_NETWORK,
   };
 }
