@@ -115,6 +115,9 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
   const out: SolLog64Event[] = [];
   if (!Array.isArray(logs) || programs.size === 0) return out;
   const stack: string[] = [];
+  // pre-order position of each open frame: a log line belongs to the frame on top of the stack, NOT to the most recently invoked one
+  // (after a CPI returns, the parent logs again: the last `invoke` line is then a finished child)
+  const seqs: number[] = [];
   let invokes = 0;
   for (let i = 0; i < logs.length; i++) {
     const line = logs[i];
@@ -125,14 +128,19 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
       const depth = Number(inv[2]);
       if (depth >= 1 && depth <= 64) {
         stack.length = Math.min(stack.length, depth - 1);
+        seqs.length = stack.length;
         stack.push(inv[1]);
+        seqs.push(invokes - 1);
       }
       continue;
     }
     const ex = EXIT.exec(line);
     if (ex) {
       const at = stack.lastIndexOf(ex[1]);
-      if (at >= 0) stack.length = at;
+      if (at >= 0) {
+        stack.length = at;
+        seqs.length = at;
+      }
       continue;
     }
     const m = LINE.exec(line);
@@ -147,7 +155,7 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
     spec.fields.forEach((f, j) => {
       if (f !== z) fields[f] = w[j + 1];
     });
-    out.push({ tag: Number(w[0]), name: spec.name, fields, program, module, logIndex: i, invokeSeq: invokes - 1 });
+    out.push({ tag: Number(w[0]), name: spec.name, fields, program, module, logIndex: i, invokeSeq: seqs[seqs.length - 1] });
   }
   return out;
 }
