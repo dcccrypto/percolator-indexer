@@ -24,7 +24,7 @@ Input adapters: `tx.ts` (`leanTxFromParsed` for a jsonParsed transaction, `state
 | vault 2 / 3 / 5 / 6 | `decodeVault` :542 | `lp_vault_events` `deposit` / `execute_redeem` / `request_redeem` / `cancel_redeem` (feeds `kpi_lp_depositors_weekly`) | deposit: ix amount + receipt shares POST-PRE; withdraw: dest token delta + burn |
 | vault 0 | `decodeVault` | `lean_events.vault_init` | accounts |
 | vault 1, 4, 7, 8 | `decodeVault` | nothing (`ignored`) | |
-| insurance module tags 51-54, reward module 41-44 | `decodeCompanions` :595 (`events.ts`) | `lean_events.ins_module_event` / `reward_module_event` | the modules' own `sol_log_64_` lines |
+| insurance module tags 51-54, reward 41-44; RiskController (152,161,165-168) and LongTailVault (161-168) tables scoped per emitting program | `decodeCompanions` :595 (`events.ts`) | `lean_events.ins_module_event` / `reward_module_event` | the modules' own `sol_log_64_` lines |
 
 Anything a fill/liquidation needs and cannot prove (ctx rewritten, state missing, ...) becomes `LeanDecoded.unresolved` and an
 `unresolved_fill` marker event (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".

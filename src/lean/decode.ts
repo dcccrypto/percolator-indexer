@@ -42,7 +42,14 @@ import {
   u32,
   u64,
 } from "./layout.js";
-import { decodeCompanionLog64 } from "./events.js";
+import { decodeCompanionLog64, type CompanionModule } from "./events.js";
+
+const COMPANION_KIND = {
+  reward: "reward_module_event",
+  insurance: "ins_module_event",
+  riskController: "risk_controller_event",
+  longTailVault: "long_tail_vault_event",
+} as const;
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, StateReader } from "./types.js";
@@ -593,14 +600,16 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // Companion modules' own events (insurance tags 51-54, reward tags 41-44), read from the logs.
   // =====================================================================================================================
   function decodeCompanions(): void {
-    const set = new Set<string>([...(programs.insurance ?? []), ...(programs.reward ?? [])]);
+    const set = new Map<string, CompanionModule>();
+    for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault]] as const)
+      for (const id of ids ?? []) set.set(id, mod);
     for (const e of decodeCompanionLog64(tx.logs, set)) {
-      const insurance = programs.insurance?.has(e.program) ?? false;
+      const insurance = e.module === "insurance";
       out.events.push({
         signature: tx.signature,
         ix_index: -1,
         inner_index: e.logIndex,
-        kind: insurance ? "ins_module_event" : "reward_module_event",
+        kind: COMPANION_KIND[e.module],
         slab_address: null,
         actor: null,
         subject: null,

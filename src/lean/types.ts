@@ -53,6 +53,9 @@ export interface LeanPrograms {
   vault?: ReadonlySet<string>;
   insurance?: ReadonlySet<string>;
   reward?: ReadonlySet<string>;
+  /** RiskController v8 / LongTailVault v6: their sol_log_64_ tag tables overlap, so each is keyed by the emitting program */
+  riskController?: ReadonlySet<string>;
+  longTailVault?: ReadonlySet<string>;
 }
 
 /** Everything the Lean programs do that is not a fill or a market row. Table: `lean_events` (migration 20261214160000). */
@@ -78,6 +81,8 @@ export type LeanEventKind =
   | "vault_init"
   | "ins_module_event"
   | "reward_module_event"
+  | "risk_controller_event"
+  | "long_tail_vault_event"
   | "unresolved_fill";
 
 export interface LeanEventRow {
