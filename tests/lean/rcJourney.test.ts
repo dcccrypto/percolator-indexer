@@ -117,7 +117,8 @@ describe("journey replay: fees", () => {
     const closes = expected.filter((x) => x.label.startsWith("5."));
     expect(sumOf(opens)).toBe(BigInt(feeAt(/^after-3/).totalRewards) - BigInt(feeAt(/^before-3/).totalRewards));
     expect(sumOf(closes)).toBe(BigInt(feeAt(/^after-5/).totalRewards) - BigInt(feeAt(/^before-5/).totalRewards));
-    expect(sumOf(expected)).toBe(BigInt(facts.dexTotalRewards[facts.dexTotalRewards.length - 1].totalRewards));
+    // (the Dex total is cumulative on a simnet that ran earlier markets: compare the delta over this run)
+    expect(sumOf(expected)).toBe(BigInt(facts.dexTotalRewards[facts.dexTotalRewards.length - 1].totalRewards) - BigInt(feeAt(/^before-3/).totalRewards));
     for (const x of expected) expect(withState.get(x.signature)!.events.find((e) => e.kind === "fill")!.detail.fee_provenance).toBe("market_reward_accrued_delta");
   });
 
