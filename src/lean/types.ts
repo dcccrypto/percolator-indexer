@@ -56,6 +56,10 @@ export interface LeanPrograms {
   /** RiskController v8 / LongTailVault v6: their sol_log_64_ tag tables overlap, so each is keyed by the emitting program */
   riskController?: ReadonlySet<string>;
   longTailVault?: ReadonlySet<string>;
+  /** Launcher v10 (journey slice): creates and activates markets through Core CreateMarket */
+  launcher?: ReadonlySet<string>;
+  /** FeedRelay v3: its crank CPIs Core UpdateOracle (price + funding carry) */
+  feedRelay?: ReadonlySet<string>;
 }
 
 /** Everything the Lean programs do that is not a fill or a market row. Table: `lean_events` (migration 20261214160000). */
@@ -83,7 +87,10 @@ export type LeanEventKind =
   | "reward_module_event"
   | "risk_controller_event"
   | "long_tail_vault_event"
-  | "unresolved_fill";
+  | "unresolved_fill"
+  | "rc_drain"
+  | "rc_split"
+  | "rc_topup";
 
 export interface LeanEventRow {
   signature: string;

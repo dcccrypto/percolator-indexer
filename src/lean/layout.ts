@@ -90,8 +90,12 @@ export const CtxOff = { magic: 0, status: 4, seq: 8, quotesBase: 16, quoteStride
 export const ReqOff = { tag: 0, k: 1, lpCapital: 8, slot: 16, seq: 24, offersBase: 32, offerStride: 48 } as const;
 export const OfferOff = { mode: 0, takerIsLong: 1, flags: 2, marketId: 8, maxQty: 16, limitPrice: 24, markPrice: 32 } as const;
 
-/** TradeWithMatcher trade modes (percolator-cli constants.ts:187): 0 open, 1 close, 4 netted. */
-export const TRADE_MODE = { OPEN: 0, CLOSE: 1, NETTED: 4 } as const;
+/** Core Op 11 trade modes (TradeAndLiqOps.lean handleTrade :148-176, Kernels.lean tradeCore / tradeNettedCore): 0 open (long buys),
+ *  1 bilateral close (long sells), 2 long->long hand-off (pflL sells to pflS), 3 short->short hand-off (pflL buys, handing its
+ *  short to pflS), 4 netted (pflL = buyer, pflS = seller; the Core splits it into close + hand-off + open). */
+export const TRADE_MODE = { OPEN: 0, CLOSE: 1, HANDOFF_LONG: 2, HANDOFF_SHORT: 3, NETTED: 4 } as const;
+/** Does the owner of pflL (Core Op 11 account 2/3) BUY in this mode? */
+export const pflLBuys = (mode: number): boolean => mode === TRADE_MODE.OPEN || mode === TRADE_MODE.HANDOFF_SHORT || mode === TRADE_MODE.NETTED;
 export const SIDE = { FLAT: 0, LONG: 1, SHORT: 2 } as const;
 
 /** PercolatorVault receipt (152 B): owner @40, shares @72 (percolator-vault.ts PvRecOff :102). */

@@ -32,6 +32,7 @@ import {
   ReqOff,
   SIDE,
   TRADE_MODE,
+  pflLBuys,
   VAULT_OP,
   MAGIC,
   keyAt,
@@ -42,7 +43,7 @@ import {
   u32,
   u64,
 } from "./layout.js";
-import { decodeCompanionLog64, type CompanionModule } from "./events.js";
+import { classifyRcFill, decodeCompanionLog64, type CompanionModule, type SolLog64Event } from "./events.js";
 
 const COMPANION_KIND = {
   reward: "reward_module_event",
@@ -81,7 +82,18 @@ interface Loc {
   ix: LeanIx;
   /** instructions executed after this one in the same inner group (where its CPIs are); a top-level ix's own CPIs for a top-level ix */
   after: readonly LeanIx[];
+  /** the instruction that CPI'd into this one (null for a top-level ix, or when the CPI stack cannot be reconstructed) */
+  parent: LeanIx | null;
+  /** position in the transaction's pre-order instruction list = the n-th `invoke [d]` line of the logs */
+  seq: number;
 }
+
+/** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). */
+const RC_OP = { Trade: 1, Split: 13, Drain: 14 } as const;
+/** RC Op 1 Trade accounts: [cfg, percolator, dex, market, lp, rxL, rxS, rcPda, takerPfl, takerOwner(S), takerRec, sys, ...markets] */
+const RC_TRADE = { rcPda: 7, takerPfl: 8, takerOwner: 9, minAccounts: 12 } as const;
+/** RC Op 13 Split accounts: [cfg, percolator, dex, market, lp, rxL, rxS, rcPda, holderPfl, holderOwner(S), holderRec, (holderTok, mint, vault, tokProg)?] */
+const RC_SPLIT = { rcPda: 7, holderPfl: 8, holderOwner: 9, minAccounts: 11 } as const;
 
 const iso = (t: number | null): string | null => (t == null ? null : new Date(t * 1000).toISOString());
 const usd = (atoms: bigint): number => Number(atoms) / E6;
@@ -95,9 +107,30 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // ---- flatten (top-level, then its CPIs) ----
   const locs: Loc[] = [];
   tx.instructions.forEach((top, i) => {
-    locs.push({ ixIndex: i, innerIndex: -1, ix: top, after: top.inner });
-    top.inner.forEach((ix, j) => locs.push({ ixIndex: i, innerIndex: j, ix, after: top.inner.slice(j + 1) }));
+    locs.push({ ixIndex: i, innerIndex: -1, ix: top, after: top.inner, parent: null, seq: locs.length });
+    top.inner.forEach((ix, j) => {
+      // parent = the closest earlier instruction of the group one level up (stackHeight 2 = a CPI of the top-level ix); without
+      // stack heights the only safe statement is "somewhere under the top-level ix", so the top-level ix is returned
+      let parent: LeanIx = top;
+      if (ix.stackHeight != null && ix.stackHeight > 2) {
+        for (let k = j - 1; k >= 0; k--) {
+          if (top.inner[k].stackHeight === ix.stackHeight - 1) {
+            parent = top.inner[k];
+            break;
+          }
+        }
+      }
+      locs.push({ ixIndex: i, innerIndex: j, ix, after: top.inner.slice(j + 1), parent, seq: locs.length });
+    });
   });
+  // the companion modules' log events, attributed to the instruction frame that emitted them (see events.ts `invokeSeq`)
+  const companionModules = new Map<string, CompanionModule>();
+  for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault]] as const)
+    for (const id of ids ?? []) companionModules.set(id, mod);
+  const logEvents = decodeCompanionLog64(tx.logs, companionModules);
+  /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
+  const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.seq && locs[e.invokeSeq]?.ix.programId === e.program);
+  const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
   const isCore = (l: Loc) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1;
 
   // How many fee-affecting core instructions name each market (fee attribution is exact only for exactly one).
@@ -248,8 +281,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // =====================================================================================================================
-  // op 11 Trade (bilateral, both owners sign): accounts [dex, market, longPfl, longOwner(S), shortPfl, shortOwner(S)]; data
-  // [11, mode, qty u64 @2, execPrice u64 @10] (execPrice 0 = at mark). Only modes OPEN (0) and CLOSE (1) are decoded.
+  // op 11 Trade (bilateral, both owners sign): accounts [dex, market, pflL, ownerL(S), pflS, ownerS(S)]; data
+  // [11, mode, qty u64 @2, execPrice u64 @10] (execPrice 0 = at mark). Modes (TradeAndLiqOps.lean handleTrade, Kernels.lean
+  // tradeCore / tradeNettedCore): 0 open (pflL buys), 1 close (pflL sells), 2 long hand-off (pflL sells to pflS), 3 short hand-off
+  // (pflL buys), 4 netted (pflL buys). One row per fill; trader = pflL's owner, EXCEPT when the Core was reached by CPI from a
+  // RiskController v8 Op 1 Trade: there pflL/pflS owner is the RC's PDA on the LP side, so the row's trader is the RC taker.
   // =====================================================================================================================
   function decodeBilateralTrade(l: Loc): void {
     const d = l.ix.data;
@@ -257,10 +293,79 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const name = "Trade";
     if (!shape(l, name, 10, 6)) return;
     const mode = d[1];
-    if (mode !== TRADE_MODE.OPEN && mode !== TRADE_MODE.CLOSE) return void unresolved(l, name, `bilateral mode ${mode} is not decoded (only 0 open / 1 close)`);
+    if (mode > TRADE_MODE.NETTED) return void unresolved(l, name, `bilateral mode ${mode} is not a Core trade mode (0-4)`);
     const qty = u64(d, 2);
     const execPrice = d.length >= 18 ? u64(d, 10) : 0n;
     const [dex, market, longPfl, longOwner, shortPfl, shortOwner] = a;
+    const parent = l.parent;
+    const rcParent: LeanIx | null = parent !== null && isRc(parent) ? parent : null;
+    const viaRc = rcParent !== null;
+    if (parent && !viaRc && !programs.core.has(parent.programId)) {
+      return void unresolved(l, name, `Core Trade reached by CPI from ${parent.programId}, which is not a configured RiskController: trader not attributable`);
+    }
+    // the row is the pflL party's (volume is not doubled)
+    let trader = longOwner;
+    let traderPfl = longPfl;
+    let traderBuys = pflLBuys(mode);
+    let rcDetail: Record<string, unknown> = {};
+    let utilFeeBps: bigint | null = null;
+    let logQty: bigint | null = null;
+    let logPx: bigint | null = null;
+    if (rcParent) {
+      const parent = rcParent;
+      const rcOp = parent.data[0];
+      if (rcOp === RC_OP.Drain || rcOp === RC_OP.Split) {
+        // internal LP/receiver moves: the RC op's own instruction produced the rc_drain / rc_split event; never a user trade
+        out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "core", op: CORE_OP.Trade, name: `Trade (RC ${rcOp === RC_OP.Drain ? "Drain" : "Split"} internal move)` });
+        return;
+      }
+      if (rcOp !== RC_OP.Trade) return void unresolved(l, name, `Core Trade under RiskController op ${rcOp}: not a known RC trade path`);
+      if (parent.accounts.length < RC_TRADE.minAccounts || parent.data.length < 24) {
+        return void unresolved(l, name, `RC Trade shape ${parent.data.length} data bytes / ${parent.accounts.length} accounts (need >= 24 / ${RC_TRADE.minAccounts})`);
+      }
+      const takerBuys = parent.data[1] === 1;
+      const takerPfl = parent.accounts[RC_TRADE.takerPfl];
+      const takerOwner = parent.accounts[RC_TRADE.takerOwner];
+      const rcPda = parent.accounts[RC_TRADE.rcPda];
+      // cross-check against the Core call the RC built (cpiTrade: buyer is pflL; the LP side's owner is the RC PDA)
+      const takerIsL = takerBuys;
+      const coreTakerPfl = takerIsL ? longPfl : shortPfl;
+      const coreTakerOwner = takerIsL ? longOwner : shortOwner;
+      const coreRcOwner = takerIsL ? shortOwner : longOwner;
+      if (mode !== TRADE_MODE.NETTED || coreTakerPfl !== takerPfl || coreTakerOwner !== takerOwner || coreRcOwner !== rcPda) {
+        return void unresolved(l, name, `RC Trade does not match its Core call (mode ${mode}, takerBuys ${takerBuys}): taker portfolio/owner/rcPda disagree`);
+      }
+      trader = takerOwner;
+      traderPfl = takerPfl;
+      traderBuys = takerBuys;
+      const fl = classifyRcFill(frameEvents(locs.find((x) => x.ix === parent)!));
+      if (fl.fill) {
+        // EVT_FILL (fill layout) must agree with the instruction the Core executed; if it does not, neither is trusted
+        if (fl.fill.qty !== qty || fl.fill.px !== execPrice || fl.fill.takerBuys !== takerBuys) {
+          return void unresolved(l, name, `EVT_FILL (qty ${fl.fill.qty}, px ${fl.fill.px}, buys ${fl.fill.takerBuys}) != Core Trade (qty ${qty}, px ${execPrice}, takerBuys ${takerBuys})`);
+        }
+        utilFeeBps = fl.fill.utilFeeBps;
+        logQty = fl.fill.qty;
+        logPx = fl.fill.px;
+      }
+      const route = frameEvents(locs.find((x) => x.ix === parent)!).find((e) => e.tag === 161);
+      rcDetail = {
+        via: "RiskController",
+        rc_program: parent.programId,
+        rc_cfg: parent.accounts[0],
+        taker_buys: takerBuys,
+        taker_portfolio: takerPfl,
+        lp_portfolio: parent.accounts[4],
+        rc_pda: rcPda,
+        reduce_only: (parent.data[3] & 1) === 1,
+        requested_qty: u64(parent.data, 8).toString(),
+        limit_px_e6: u64(parent.data, 16).toString(),
+        evt_fill_seen: fl.fill !== null,
+        evt_gate: fl.gate ? { w_after: fl.gate.wAfter.toString(), n_cap: fl.gate.nCap.toString(), rc_long: fl.gate.rcLong.toString(), rc_short: fl.gate.rcShort.toString() } : null,
+        util_fee_bps: utilFeeBps === null ? null : utilFeeBps.toString(),
+        exit_case: route ? route.fields.exitCase.toString() : null,
+      };
+    }
     let priceE6 = execPrice;
     if (priceE6 === 0n) {
       const m = snap(market);
@@ -269,12 +374,22 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       priceE6 = mk.markPrice;
     }
     if (qty <= 0n || priceE6 <= 0n) return void unresolved(l, name, `qty ${qty} / price ${priceE6} not positive`);
-    const fee = feeOf(market);
-    // The long party BUYS on an open and SELLS on a close; the row is the long party's (one row per fill: volume is not doubled).
+    let fee = feeOf(market);
+    let feeEstimated = false;
+    if (viaRc && fee.atoms === null) {
+      // no market pre/post: fall back to the Core's own fee rule on the one fee-affecting instruction, tradeFeeBps of whatever
+      // market snapshot exists. An ESTIMATE (a netted fill may close part of its size fee-free), flagged as such in the event.
+      const mk = readMarket(snap(market).post) ?? readMarket(snap(market).pre);
+      if (mk && mk.tradeFeeBps > 0n && (marketTouches.get(market) ?? 0) === 1) {
+        const notional = (qty * priceE6 + BigInt(E6) - 1n) / BigInt(E6);
+        fee = { atoms: (notional * mk.tradeFeeBps + 9_999n) / 10_000n, why: null };
+        feeEstimated = true;
+      }
+    }
     out.trades.push({
       slab_address: market,
-      trader: longOwner,
-      side: mode === TRADE_MODE.OPEN ? "long" : "short",
+      trader,
+      side: traderBuys ? "long" : "short",
       size: qty.toString(),
       price: Number(priceE6) / E6,
       fee: fee.atoms === null ? 0 : usd(fee.atoms),
@@ -286,10 +401,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       created_at: blockTime ?? undefined,
     });
     if (fee.atoms === null) unresolved(l, name, `fee not attributed (${fee.why}); trades.fee written as 0`, true);
+    else if (feeEstimated) unresolved(l, name, "fee is an ESTIMATE (tradeFeeBps x notional, one fee-affecting instruction); no market pre/post state to measure it", true);
     event(l, "fill", {
       slab_address: market,
-      actor: longOwner,
-      subject: longPfl,
+      actor: trader,
+      subject: traderPfl,
       amount: qty.toString(),
       detail: {
         op: "Trade",
@@ -298,10 +414,14 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         exec_price_e6: priceE6.toString(),
         at_mark: execPrice === 0n,
         fee_atoms: fee.atoms === null ? null : fee.atoms.toString(),
+        fee_provenance: fee.atoms === null ? "unknown" : feeEstimated ? "bps_estimate" : "market_reward_accrued_delta",
         dex,
         long_portfolio: longPfl,
+        long_owner: longOwner,
         short_owner: shortOwner,
         short_portfolio: shortPfl,
+        ...(logQty !== null && logPx !== null ? { evt_fill_qty: logQty.toString(), evt_fill_px_e6: logPx.toString() } : {}),
+        ...rcDetail,
       },
     }, FILL_INNER_BASE + fillOrdinal);
     fillOrdinal++;
@@ -452,6 +572,20 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       return void unresolved(l, name, `instruction amount ${amount} != dex vault token balance change ${vaultDelta}`);
     }
     const owner = readPortfolio(snap(a[1]).post ?? snap(a[1]).pre)?.owner ?? null;
+    const rcP = isRc(l.parent) ? l.parent : null;
+    if (deposit && rcP && rcP.data[0] === RC_OP.Split && rcP.accounts.length >= RC_SPLIT.minAccounts) {
+      // RC Split's receiver top-up (v8b): the holder's tokens, deposited by the RC into the receiver portfolio. Not a user deposit
+      // into the user's own portfolio, so it is its own kind and the actor is the holder (who signed the Split), not the rcPda.
+      const top = frameEvents(locs.find((x) => x.ix === rcP)!).find((e) => e.tag === 168);
+      event(l, "rc_topup", {
+        slab_address: rcP.accounts[3],
+        actor: rcP.accounts[RC_SPLIT.holderOwner],
+        subject: a[1],
+        amount: amount.toString(),
+        detail: { dex: a[0], receiver_portfolio: a[1], holder_token: a[3], vault: a[5], side: top ? top.fields.side.toString() : null, rx_held_after: top ? top.fields.rxHeld.toString() : null, verified_by_token_delta: vaultDelta !== null },
+      });
+      return;
+    }
     event(l, deposit ? "collateral_deposit" : "collateral_withdraw", {
       actor: a[2],
       subject: a[1],
@@ -600,10 +734,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // Companion modules' own events (insurance tags 51-54, reward tags 41-44), read from the logs.
   // =====================================================================================================================
   function decodeCompanions(): void {
-    const set = new Map<string, CompanionModule>();
-    for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault]] as const)
-      for (const id of ids ?? []) set.set(id, mod);
-    for (const e of decodeCompanionLog64(tx.logs, set)) {
+    for (const e of logEvents) {
       const insurance = e.module === "insurance";
       out.events.push({
         signature: tx.signature,
@@ -683,6 +814,35 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         break;
       default:
         unresolved(l, name, `core op ${op} is not a live Core opcode (123 invalidInstruction on chain) or is not decoded`);
+    }
+  }
+  // RiskController v8 internal LP / receiver moves: one event per RC instruction, never a trade
+  for (const l of locs) {
+    if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split)) continue;
+    const a = l.ix.accounts;
+    const frame = frameEvents(l);
+    const ev = (tag: number) => frame.find((e) => e.tag === tag);
+    const str = (e: SolLog64Event | undefined) => (e ? Object.fromEntries(Object.entries(e.fields).map(([k, v]) => [k, v.toString()])) : null);
+    if (l.ix.data[0] === RC_OP.Drain) {
+      if (!shape(l, "RC Drain", 2, 8)) continue;
+      const e = ev(167);
+      event(l, "rc_drain", {
+        slab_address: a[3],
+        actor: tx.feePayer,
+        subject: a[l.ix.data[1] === 1 ? 5 : 6] ?? null,
+        amount: e ? e.fields.qty.toString() : null,
+        detail: { rc_cfg: a[0], side: l.ix.data[1] === 1 ? "long_receiver" : "short_receiver", lp_portfolio: a[4], landed: e ? e.fields.landed === 1n : null, exit_case: e ? e.fields.exitCase.toString() : null, evt_drain: str(e) },
+      });
+    } else {
+      if (!shape(l, "RC Split", 1, RC_SPLIT.minAccounts)) continue;
+      const e = ev(166);
+      event(l, "rc_split", {
+        slab_address: a[3],
+        actor: a[RC_SPLIT.holderOwner],
+        subject: a[RC_SPLIT.holderPfl],
+        amount: e ? e.fields.j.toString() : null,
+        detail: { rc_cfg: a[0], lp_portfolio: a[4], with_topup: a.length >= RC_SPLIT.minAccounts + 4, evt_split: str(e), evt_topup: str(ev(168)) },
+      });
     }
   }
   if (programs.vault) {

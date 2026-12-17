@@ -70,6 +70,9 @@ export interface SolLog64Event {
   module: CompanionModule;
   /** index of the line in `logs` */
   logIndex: number;
+  /** 0-based count of `invoke [n]` lines before this one: the position of the emitting frame in the transaction's pre-order
+   *  instruction list (top-level ix, then its CPIs in execution order, then the next top-level ix, ...) */
+  invokeSeq: number;
 }
 
 const LINE = /^Program log: (0x[0-9a-f]{1,16}), (0x[0-9a-f]{1,16}), (0x[0-9a-f]{1,16}), (0x[0-9a-f]{1,16}), (0x[0-9a-f]{1,16})$/;
@@ -81,11 +84,13 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
   const out: SolLog64Event[] = [];
   if (!Array.isArray(logs) || programs.size === 0) return out;
   const stack: string[] = [];
+  let invokes = 0;
   for (let i = 0; i < logs.length; i++) {
     const line = logs[i];
     if (typeof line !== "string") continue;
     const inv = INVOKE.exec(line);
     if (inv) {
+      invokes++;
       const depth = Number(inv[2]);
       if (depth >= 1 && depth <= 64) {
         stack.length = Math.min(stack.length, depth - 1);
@@ -111,7 +116,35 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
     spec.fields.forEach((f, j) => {
       if (f !== z) fields[f] = w[j + 1];
     });
-    out.push({ tag: Number(w[0]), name: spec.name, fields, program, module, logIndex: i });
+    out.push({ tag: Number(w[0]), name: spec.name, fields, program, module, logIndex: i, invokeSeq: invokes - 1 });
+  }
+  return out;
+}
+
+/** The two argument layouts RiskController v8 logs under tag 152 EVT_FILL (RiskController.lean :1721/:1739 and :2162). A successful
+ *  RC Op 1 Trade logs the GATE form first (inside `postFillGate`) and the FILL form last (end of `handleTrade`). */
+export interface RcFillLogs {
+  /** layout B `[qty, px, utilFeeBps, takerBuys 0/1]`: the executed fill (RiskController.lean :2162) */
+  fill: { qty: bigint; px: bigint; utilFeeBps: bigint; takerBuys: boolean } | null;
+  /** layout A `[wAfter (or 0), nCap (or the pre-fill LP w), rcLong, rcShort]` (:1721, :1739): the post-fill gate summary */
+  gate: { wAfter: bigint; nCap: bigint; rcLong: bigint; rcShort: bigint } | null;
+}
+/** Split the EVT_FILL lines of ONE RC frame into the gate and the fill layout (the last line is the fill; its 4th word is 0/1). */
+export function classifyRcFill(frameFills: readonly SolLog64Event[]): RcFillLogs {
+  const out: RcFillLogs = { fill: null, gate: null };
+  const f = frameFills.filter((e) => e.tag === 152);
+  if (f.length === 0) return out;
+  const w = (e: SolLog64Event) => [e.fields.arg1, e.fields.arg2, e.fields.arg3, e.fields.arg4];
+  const last = w(f[f.length - 1]);
+  if (f.length >= 2 && (last[3] === 0n || last[3] === 1n)) {
+    out.fill = { qty: last[0], px: last[1], utilFeeBps: last[2], takerBuys: last[3] === 1n };
+    const g = w(f[f.length - 2]);
+    out.gate = { wAfter: g[0], nCap: g[1], rcLong: g[2], rcShort: g[3] };
+  } else if (f.length === 1) {
+    // a lone line cannot be told apart by position; it is the gate form unless it was the only line of a fill, which never
+    // happens on a successful Trade (the gate always logs first): report it as the gate, never as a fill.
+    const g = last;
+    out.gate = { wAfter: g[0], nCap: g[1], rcLong: g[2], rcShort: g[3] };
   }
   return out;
 }

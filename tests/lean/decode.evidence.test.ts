@@ -195,11 +195,14 @@ describe("bilateral Trade (op 11) built from the capture's real account bytes", 
     expect(d.trades).toEqual([]);
     expect(d.unresolved[0].reason).toContain("mark");
   });
-  it("a hand-off / netted bilateral mode is not decoded (reported)", () => {
+  it("a hand-off bilateral mode (2) is decoded as the pflL owner's sale (modes 2/3/4: tests/lean/rcTrade.test.ts); a non-Core mode is refused", () => {
     const { t } = build(2, 49_900_000_000n);
     const d = decodeFixture(t);
-    expect(d.trades).toEqual([]);
-    expect(d.unresolved[0].reason).toContain("mode 2");
+    expect(d.trades).toHaveLength(1);
+    expect(d.trades[0].side).toBe("short");
+    const bad = decodeFixture(build(9, 49_900_000_000n).t);
+    expect(bad.trades).toEqual([]);
+    expect(bad.unresolved[0].reason).toContain("mode 9");
   });
 });
 
