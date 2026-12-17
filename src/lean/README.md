@@ -12,7 +12,7 @@ Input adapters: `tx.ts` (`leanTxFromParsed` for a jsonParsed transaction, `state
 | Lean op | handler | writes | amounts come from |
 |---|---|---|---|
 | core 23 TradeWithMatcher | `decodeTradeWithMatcher` :152 | `trades` (one row per fill leg, `size_provenance = matcher_exact`) + `lean_events.fill` | matcher ctx POST quote slot `(execPrice, fillQty)`, accepted only if ctx `seq` == the CPI request's `seq`; fee = market `rewardAccrued` POST-PRE (one fee-affecting ix per market) |
-| core 11 Trade (bilateral, modes 0/1) | `decodeBilateralTrade` :247 | `trades` (one row, long owner) + `lean_events.fill` | ix data `qty`, `execPrice` (0 = market mark); fee as above. Modes 2/3/4: reported, not decoded |
+| core 11 Trade (bilateral, modes 0-4) | `decodeBilateralTrade` | `trades` (one row, pflL's owner; via a RiskController v8 Op 1 the real taker) + `lean_events.fill` | ix data `qty`, `execPrice` (0 = market mark); fee as above, RC fills may fall back to a flagged tradeFeeBps estimate |
 | core 12 Liquidate | `decodeLiquidate` :307 | `trades` (`is_liquidation = true`, victim owner as `trader`, `leg_index = 1000 + 100*ix`) + `lean_events.liquidation` | size = victim leg rawBasis PRE-POST, price = market mark, fee = liquidator token balance change |
 | core 2 CreateMarket | `decodeCreateMarket` :369 | `markets` (via `insertMarketRow`) + `lean_events.market_created` | ix data; `deployer` = tx fee payer (ASSUMED); `marketId` = market POST state |
 | core 6 / 7 DepositCollateral / WithdrawCollateral | `decodeCollateralMove` :437 | `lean_events.collateral_deposit` / `collateral_withdraw` | ix data, cross-checked with the dex vault token delta |
@@ -38,3 +38,22 @@ Anything a fill/liquidation needs and cannot prove (ctx rewritten, state missing
 `tests/fixtures/lean/m1-local/`: `capture-fixtures.mjs` (run against a LIVE surfpool 1.10 right after an e2e, it uses the
 `surfnet_getTransactionProfile` cheatcode for exact pre/post account data), `build-fixture.mjs` (trims it). Source run: percolator-lean
 `d8dee78`, lean-svm `4adb202`, ~/leanmig/e2e/e2e-local.sh (GREEN, 58/58).
+
+
+## Companion programs of the journey slice (RiskController v8, Launcher v10, FeedRelay v3)
+Decoded from instruction data + logs + token balances; they work with NO pre/post account state (`ingest.ts`). The CPI parent of every
+inner instruction is reconstructed from `stackHeight` (`Loc.parent`), and each companion log line is attributed to its own frame
+(`invokeSeq` in `events.ts`: the n-th `invoke [d]` line is the n-th instruction in pre-order).
+
+| program op | writes | notes |
+|---|---|---|
+| RC Op 1 Trade -> Core Op 11 mode 4 | `trades` (trader = RC account 9 takerOwner, side = takerBuys) + `fill` event | EVT_FILL (152) has two layouts: the gate line `[wAfter, nCap, rcLong, rcShort]` first, the fill `[qty, px, utilFeeBps, takerBuys]` last; the fill must equal the Core call or the row is refused |
+| RC Op 14 Drain / Op 13 Split | `rc_drain` / `rc_split` (+ `rc_topup` for the Split's Core deposit) | never a `trades` row; their Core calls go to `ignored` |
+| Launcher Op 1 -> Core CreateMarket | `markets` (deployer = Op 1 account 2, status `unverified`) + `market_created` | a Core CreateMarket NOT through the Launcher is not listed once `programs.launcher` is configured |
+| Launcher Op 3 / 7 / 9 | `market_activated` / `market_unverified` + `LeanDecoded.marketStatus` (recorder -> `markets.status`) | needs EVT_ACTIVATE 93 / EVT_UNVERIFY 98 in the frame when logs exist |
+| Launcher logs 91-99 | `launcher_event` | fee splits are EVT_DISTRIBUTE 92 / EVT_LP_SHARE 95 |
+| FeedRelay Op 2 / 5 / 6, EVT_HOLD target 0 | `relay_halt` / `relay_register` / `relay_retire` / `relay_hold_not_active` | EVT_CRANK 123 and live holds are `ignored` |
+| FeedRelay Op 3 crank -> Core Op 4 UpdateOracle | `relay_crank` (price, fund sign, fund units) | exact from the Core ix; the collateral each position paid in funding is NOT derivable without account state |
+
+Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL transfer CPI, not a transaction-wide vault delta.
+`ingest.ts` lists what each Core op needs when there is no state.
