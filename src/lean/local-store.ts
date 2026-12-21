@@ -101,6 +101,8 @@ export class LocalLeanStore {
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.db.prepare("SELECT 1 FROM seen WHERE signature=?").get(sig); }
   markSeen(sig: string, slot: number): void { this.db.prepare("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
+  /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
+  recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }
   setMeta(k: string, v: string): void { this.db.prepare("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }
   deleteMeta(k: string): void { this.db.prepare("DELETE FROM meta WHERE k=?").run(k); }
   getMeta(k: string): string | null { return (this.db.prepare("SELECT v FROM meta WHERE k=?").get(k) as { v: string } | undefined)?.v ?? null; }

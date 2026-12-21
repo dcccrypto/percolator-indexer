@@ -221,17 +221,16 @@ describe.each([["m1-local", true], ["journey", false], ["winddown-devnet", false
     expect(scopedRun.foreign).toBe(0);
     expect(scopedRun.out).toBe(plain.out);
   });
-  it("with a different dex configured nothing of the dex-bound kinds is recorded", async () => {
+  it("with a different dex configured no event of any kind (dex-bound or companion) is recorded", async () => {
     const r = await run({ ...progs, dex: FOREIGN });
     expect(r.foreign).toBeGreaterThan(0);
     const c = r.counts;
     expect(c.trades).toBe(0);
     expect(c.markets).toBe(0);
-    const bound = ["dex_init", "market_created", "market_resolved", "portfolio_open", "collateral_deposit", "collateral_withdraw", "insurance_deposit", "insurance_withdraw", "buffer_deposit", "buffer_withdraw", "reward_claim", "fill", "liquidation", "dead_leg_cleared", "resolved_claim", "unresolved_fill", "rc_drain", "rc_split", "market_winddown", "matcher_bound", "account_close", "relay_crank"];
     const store = new LocalLeanStore(":memory:");
     store.setMeta("backfilled", "x");
     for (const t of txs) await recordLeanTransaction(asTx(t), { ...progs, dex: FOREIGN }, withState && t.accountStates ? stateReaderFromBase64(t.accountStates) : () => undefined, store.deps());
-    const left = (store.db.prepare("SELECT DISTINCT kind FROM lean_events").all() as { kind: string }[]).map((x) => x.kind).filter((k) => bound.includes(k));
+    const left = (store.db.prepare("SELECT DISTINCT kind FROM lean_events").all() as { kind: string }[]).map((x) => x.kind);
     expect(left).toEqual([]);
   });
 });

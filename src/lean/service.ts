@@ -17,7 +17,8 @@ import http from "node:http";
 import { ingestLean, programsFromJson } from "./ingest.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
-import { bindStoreCluster, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
+import { ownerUnknownGate } from "./unknownGate.js";
+import { bindStoreCluster, bindStoreDex, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -41,10 +42,12 @@ async function main() {
   if (!live.length) throw new Error("no RPC endpoint answered: cannot start");
   const store = new LocalLeanStore(arg("--db")!); // opened only after config AND every reachable endpoint passed the cluster check: a mis-pointed run leaves no database file behind
   bindStoreCluster(store, cfg);
+  bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
   const rpc = resilientRpc(live);
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
   let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
+  const unknownGate = ownerUnknownGate(Number(process.env.LEAN_OWNER_UNKNOWN_RETRIES ?? 3)); // a tx with an owner-unknown drop is read again by the next passes (the owning creation row may be recorded by then), a few times
   const failures = new Map<string, { n: number; since: number }>(); // signature -> consecutive passes that could not fetch it, and since when
   const GIVE_UP_MS = Number(process.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
   const MAX_FETCH_FAILS = Number(process.env.LEAN_MAX_FETCH_FAILS ?? 20);
@@ -54,7 +57,7 @@ async function main() {
         const first = store.getMeta("backfilled") === null, full = first || behind; // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
         // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
         const r = await ingestLean({ rpc, programs, sourceAddresses: sources, limit: full ? 1000 : 100, maxPages: full ? Number(process.env.LEAN_BACKFILL_PAGES ?? 300) : 40, pageToEnd: full, abortIfTruncated: !full, deps, headState: true, stopOnFetchError: true, fetchAhead: Number(process.env.LEAN_FETCH_AHEAD ?? 8),
-          skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
+          skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { if (unknownGate.keepOpen(info.signature, d.ownerUnknown.length)) return; store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
         if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");

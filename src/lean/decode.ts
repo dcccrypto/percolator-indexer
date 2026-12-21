@@ -121,6 +121,11 @@ const CORE_DEX_OPS: ReadonlySet<number> = new Set([
  * (which Core checked against the dex) names it, or the recorded history knows it (`PositionContext.ownsAccount`). Else it is skipped.
  */
 const CORE_ACCOUNT_OPS: Readonly<Record<number, number>> = { [CORE_OP.UpdateOracle]: 0, [CORE_OP.StartWindDown]: 0, [CORE_OP.CloseAccount]: 0, [CORE_OP.SetPortfolioMatcher]: 0 };
+/** InsuranceModule op numbers and the dex account position of InitPool / Deposit */
+const INS_OP = { InitPool: 0, Deposit: 1 } as const;
+/** the account counts of those two ABIs (7 / 10): a shorter instruction is not that layout and is not judged */
+const insShaped = (ix: LeanIx): boolean => ix.accounts.length >= (ix.data[0] === INS_OP.InitPool ? 7 : 10);
+const INS_DEX_ACCOUNT = 3;
 /** RiskController Drain / Split: [cfg, percolator, dex, ...] */
 const RC_DEX_ACCOUNT = 2;
 /** PercolatorVault InitVault: [vault, authority, dex, vaultPortfolio] */
@@ -238,8 +243,14 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (pos !== undefined) dropUnlessOurs(l, l.ix.accounts[pos], "core", l.ix.data[0]);
     }
     for (const l of locs) {
-      if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split)) continue;
+      if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split && l.ix.data[0] !== RC_OP.Trade)) continue;
       if (l.ix.accounts[RC_DEX_ACCOUNT] !== dexKey) outOfScope.add(l.ix);
+    }
+    // Insurance module InitPool (op 0) / Deposit (op 1) carry the dex at account 3 and check it against the pool and market (InsuranceModule.lean handleInitPool / handleDepositK)
+    const dexChecked = new Set<LeanIx>(); // instructions put out of scope because they name ANOTHER dex (proven foreign, as against owner-unknown)
+    for (const l of locs) {
+      if (!programs.insurance?.has(l.ix.programId) || l.ix.data.length < 1 || (l.ix.data[0] !== INS_OP.InitPool && l.ix.data[0] !== INS_OP.Deposit) || !insShaped(l.ix)) continue;
+      if (l.ix.accounts[INS_DEX_ACCOUNT] !== dexKey) { outOfScope.add(l.ix); dexChecked.add(l.ix); }
     }
     for (const l of locs) {
       if (!programs.vault?.has(l.ix.programId) || l.ix.data.length < 1) continue;
@@ -249,7 +260,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     for (const l of locs) {
       if (!programs.vault?.has(l.ix.programId) || l.ix.data.length < 1 || l.ix.data[0] === VAULT_OP.InitVault) continue;
       // evidence: the vault op's own Core CPI on the stack's dex (Core checked the dex at its accounts[0]); the vault's state names no dex
-      const ownCpi = locs.some((x) => x.parent === l.ix && programs.core.has(x.ix.programId) && x.ix.data.length >= 1 && CORE_DEX_OPS.has(x.ix.data[0]) && x.ix.accounts[CORE_DEX_ACCOUNT] === dexKey);
+      // exactly one level below the vault op (stack heights); without them the depth is unknown and an attacker proxy could sit between: not ours
+      const vh = l.innerIndex < 0 ? 1 : l.ix.stackHeight;
+      const ownCpi = vh != null && locs.some((x) => x.parent === l.ix && x.ix.stackHeight != null && x.ix.stackHeight === vh + 1 && programs.core.has(x.ix.programId) && x.ix.data.length >= 1 && CORE_DEX_OPS.has(x.ix.data[0]) && x.ix.accounts[CORE_DEX_ACCOUNT] === dexKey);
       dropUnlessOurs(l, l.ix.accounts[0], "vault", l.ix.data[0], ownCpi);
     }
     for (const l of locs) {
@@ -260,10 +273,23 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       dropUnlessOurs(l, op === LAUNCHER_OP.Unverify ? a[1] : a[2], "launcher", op);
     }
     out.foreignDex = outOfScope.size;
-    // a transaction that is provably another Dex's: a Core instruction names another dex and no dex-scoped instruction of it is the stack's
-    const scopedKinds = (l: Loc): boolean => (programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && (CORE_DEX_OPS.has(l.ix.data[0]) || CORE_ACCOUNT_OPS[l.ix.data[0]] !== undefined)) || !!programs.vault?.has(l.ix.programId) || !!programs.launcher?.has(l.ix.programId) || isRc(l.ix);
-    const provenForeign = locs.some((l) => outOfScope.has(l.ix) && programs.core.has(l.ix.programId) && CORE_DEX_OPS.has(l.ix.data[0]) && l.ix.accounts[CORE_DEX_ACCOUNT] !== dexKey);
-    foreignOnlyTx = provenForeign && !locs.some((l) => scopedKinds(l) && !outOfScope.has(l.ix));
+    // proof that an instruction is the stack's (not merely "not dropped"): an in-scope Core instruction, an insurance InitPool / Deposit, an RC Trade / Split / Drain,
+    // or a vault / launcher op that was not put out of scope (their dex / ownership checks above), or any RC / launcher instruction with an in-scope Core CPI child
+    const isCoreScoped = (l: Loc): boolean => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && (CORE_DEX_OPS.has(l.ix.data[0]) || CORE_ACCOUNT_OPS[l.ix.data[0]] !== undefined);
+    const oursIx = (l: Loc): boolean => {
+      if (outOfScope.has(l.ix)) return false;
+      if (isCoreScoped(l)) return true;
+      const o = l.ix.data[0];
+      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1) return (o === INS_OP.InitPool || o === INS_OP.Deposit) && insShaped(l.ix); // dex@3 was checked above
+      if (isRc(l.ix)) { if (o === RC_OP.Trade || o === RC_OP.Split || o === RC_OP.Drain) return true; } // dex@2 was checked above
+      else if (programs.vault?.has(l.ix.programId) && l.ix.data.length >= 1) return true; // survived the ownership drop
+      else if (programs.launcher?.has(l.ix.programId) && l.ix.data.length >= 1) { if (o === LAUNCHER_OP.Activate || o === LAUNCHER_OP.Unverify || o === LAUNCHER_OP.UnverifyMark) return true; }
+      else return false;
+      return locs.some((x) => x.parent === l.ix && isCoreScoped(x) && !outOfScope.has(x.ix));
+    };
+    // N3: companion log events (insurance / RC / launcher / reward / relay) are recorded only when something in the transaction is proven the stack's.
+    // Nothing is, and some dex-scoped instruction was dropped (it names another dex, or its owner is unknown): the events are not recorded either.
+    foreignOnlyTx = outOfScope.size > 0 && !locs.some(oursIx);
   }
   const isCore = (l: Loc) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && !outOfScope.has(l.ix);
 
