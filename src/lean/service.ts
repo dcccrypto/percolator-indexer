@@ -42,7 +42,8 @@ async function main() {
   const sources = [stack.dex, id("launcher"), id("risk_controller")];
   const deps = store.deps();
   let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
-  const failures = new Map<string, number>(); // signature -> consecutive passes that could not fetch it
+  const failures = new Map<string, { n: number; since: number }>(); // signature -> consecutive passes that could not fetch it, and since when
+  const GIVE_UP_MS = Number(process.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
   const MAX_FETCH_FAILS = Number(process.env.LEAN_MAX_FETCH_FAILS ?? 20);
   const loop = async () => {
     for (;;) {
@@ -53,13 +54,14 @@ async function main() {
           skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
+        if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
         else if (full && !r.fetchErrors.length && !r.truncated) { behind = false; store.deleteMeta("catchup"); }
         if (first && !r.fetchErrors.length && !r.truncated) store.setMeta("backfilled", new Date().toISOString());
         lastPass = Date.now(); passes++; lastErr = "";
         if (r.fetchErrors.length) {
-          const f = r.fetchErrors[0], n = (failures.get(f.signature) ?? 0) + 1; failures.set(f.signature, n);
+          const f = r.fetchErrors[0], prev = failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? Date.now(); failures.set(f.signature, { n, since });
           lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${MAX_FETCH_FAILS}): ${f.error.slice(0, 120)}`);
-          if (n >= MAX_FETCH_FAILS) { store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); failures.delete(f.signature); log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`); }
+          if (n >= MAX_FETCH_FAILS && Date.now() - since >= GIVE_UP_MS) { store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); failures.delete(f.signature); log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`); }
         }
         if (r.signatures.length) log(`pass ${passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       } catch (e) { lastErr = red(String((e as Error).message ?? e)).slice(0, 200); log(`pass failed: ${lastErr}`); }
@@ -70,7 +72,7 @@ async function main() {
   http.createServer((req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
-      if (u.pathname === "/health") { const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : behind ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled") }); }
+      if (u.pathname === "/health") { const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled") }); }
       if (u.pathname === "/lean/trades") return json(res, 200, { trades: store.trades({ trader: q.get("trader") ?? undefined, market: q.get("market") ?? undefined, limit }) });
       if (u.pathname === "/lean/markets") return json(res, 200, { markets: store.markets(limit) });
       if (u.pathname === "/lean/events") return json(res, 200, { events: store.events({ actor: q.get("actor") ?? undefined, market: q.get("market") ?? undefined, kind: q.get("kind") ?? undefined, limit }) });

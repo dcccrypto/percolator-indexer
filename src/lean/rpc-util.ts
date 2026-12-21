@@ -11,7 +11,7 @@ export const addScrubs = (u: string) => {
 };
 export const red = (l: string) => { let t = l; for (const x of scrubs) t = t.split(x).join("***"); return t.replace(/api[-_]key=[^&\s"']+/gi, "api-key=***").replace(/https?:\/\/[^\s"']*/gi, (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname.length > 1 ? "/***" : ""}${x.search ? "?***" : ""}`; } catch { return "url"; } }); };
 
-/** JSON-RPC over the endpoint list: retry 429 / 5xx with backoff (Retry-After honoured), then the next endpoint */
+/** JSON-RPC over the endpoint list: retry 429 / 5xx with backoff, then the next endpoint */
 export function resilientRpc(urls: string[], opts: { baseMs?: number; calls?: RpcCall[] } = {}): RpcCall {
   const calls = opts.calls ?? urls.map((u) => httpRpc(u)), base = opts.baseMs ?? 500;
   return async (method, params) => {
