@@ -12,7 +12,7 @@ import { insertTradeRows, type IndexerTradeRow } from "../db/insertTradeRow.js";
 import { insertLeanEvents } from "../db/insertLeanEvents.js";
 import { decodeLeanTransaction } from "../lean/decode.js";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
-import type { LeanDecoded, LeanEventRow, LeanPrograms, LeanTx, StateReader } from "../lean/types.js";
+import type { LeanDecoded, LeanEventRow, LeanPrograms, LeanTx, PositionContext, StateReader } from "../lean/types.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 import { CURRENT_NETWORK } from "../network.js";
 
@@ -24,6 +24,8 @@ export interface LeanRecorderDeps {
   setMarketStatus?: (slab: string, status: "active" | "unverified") => Promise<boolean>;
   /** the LP-vault event sink (SupabaseLpVaultStore.upsertEvents in production) */
   upsertLpVaultEvents: (network: string, events: readonly LpVaultEvent[]) => Promise<void>;
+  /** lookups of rows recorded earlier, for what one transaction cannot show (the owner / size of a position closed by a wind-down ClearDeadLeg); without it such a close is an event only */
+  positionContext?: PositionContext;
 }
 
 export interface RecordLeanResult {
@@ -45,7 +47,7 @@ export async function recordLeanTransaction(
   deps: LeanRecorderDeps,
   opts: { isKnownMarket?: (slab: string) => boolean } = {},
 ): Promise<RecordLeanResult> {
-  const decoded = decodeLeanTransaction(tx, programs, states);
+  const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext);
   const known = new Set<string>();
   let marketsInserted = 0;
   for (const m of decoded.markets) {

@@ -35,6 +35,7 @@ const INSURANCE: TagTable = {
 // 152 EVT_FILL is logged with two different argument layouts in the Lean source (:1721 / :2162), so its fields are generic.
 const RISK_CONTROLLER: TagTable = {
   152: { name: "EVT_FILL", fields: generic },
+  157: { name: "EVT_SYNC", fields: ["recBefore", "recAfter", "rcLong", "rcShort"] },
   161: { name: "EVT_ROUTE", fields: ["exitCase", "qty", "lpOppositeCap", "takerRawBurn"] },
   165: { name: "EVT_RXINIT", fields: ["side", z, z, z] },
   166: { name: "EVT_SPLIT", fields: ["j", "q", "c", "holderRawBurn"] },
