@@ -55,11 +55,13 @@ const COMPANION_KIND = {
 } as const;
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
-import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, StateReader } from "./types.js";
+import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, PositionContext, StateReader } from "./types.js";
 
 const E6 = 1_000_000;
 /** trades.leg_index of a liquidation row: the v2.2 marker convention (services/v22LogEvents.ts `liquidationMarkers`). */
 const LIQ_LEG_BASE = 1000;
+/** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction) */
+const WIND_DOWN_LEG_BASE = 100_000;
 /** lean_events.inner_index of a `fill` event: one instruction (a k-leg TradeWithMatcher) holds k fills, so the fill ordinal is the key
  *  (same idea as v22FillEvents.LOG_EVENT_INNER_BASE: it cannot collide with a real inner-instruction position). */
 export const FILL_INNER_BASE = 1_000_000;
@@ -113,7 +115,7 @@ interface Loc {
 }
 
 /** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). */
-const RC_OP = { Trade: 1, Split: 13, Drain: 14 } as const;
+const RC_OP = { Trade: 1, SyncRec: 6, Split: 13, Drain: 14 } as const;
 /** Launcher v10 instruction numbers (Launcher.lean header; client/launcher.ts). */
 const LAUNCHER_OP = { LaunchMarket: 1, Distribute: 2, Activate: 3, BindVault: 4, RegisterFeed: 5, RetireFeed: 6, Unverify: 7, RefreshFeed: 8, UnverifyMark: 9 } as const;
 /** RC Op 1 Trade accounts: [cfg, percolator, dex, market, lp, rxL, rxS, rcPda, takerPfl, takerOwner(S), takerRec, sys, ...markets] */
@@ -125,7 +127,7 @@ const iso = (t: number | null): string | null => (t == null ? null : new Date(t 
 const usd = (atoms: bigint): number => Number(atoms) / E6;
 const asNumber = (v: bigint): number | null => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null);
 
-export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader): LeanDecoded {
+export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader, ctx?: PositionContext): LeanDecoded {
   const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [] };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
@@ -763,13 +765,54 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const post = readPortfolio(snap(a[2]).post);
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
+    const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
+    const owner = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
+    // wind-down evidence: a StartWindDown of this market earlier in this transaction, else one recorded earlier
+    const sameTxWindDown = locs.some((x) => x.seq < l.seq && isCore(x) && x.ix.data[0] === CORE_OP.StartWindDown && x.ix.accounts[0] === a[1]);
+    const windDown = sameTxWindDown || (ctx?.windDownSlot(a[1]) ?? Infinity) <= tx.slot;
+    // the RiskController's SyncRec of this portfolio in the same transaction logs the record it clamped (raw basis before / after)
+    const sync = locs.map((x) => (isRc(x.ix) && x.ix.data[0] === RC_OP.SyncRec && x.ix.accounts[2] === a[2] && x.ix.accounts[3] === a[1] ? frameEvents(x).find((e) => e.tag === 157) : undefined)).find((e) => e !== undefined);
+    let size: bigint | null = legPre ? legPre.rawBasis - (legPost ? legPost.rawBasis : 0n) : null;
+    let side: "long" | "short" | null = stateSide;
+    let evidence: "fills_net+evt_sync" | "fills_net" | "state" | null = size !== null ? "state" : null;
+    let why: string | null = null;
+    if (size === null && windDown && owner && ctx) {
+      const net = ctx.netPosition(owner, a[1]);
+      if (net === null) why = "a recorded liquidation of this trader on the market: the fills do not give the position";
+      else if (net === 0n) why = "recorded fills net to zero: no position to attribute";
+      else if (sync && sync.fields.recBefore !== (net < 0n ? -net : net)) why = `RiskController record ${sync.fields.recBefore} != recorded fills net ${net}`;
+      else {
+        size = net < 0n ? -net : net;
+        side = net < 0n ? "short" : "long";
+        evidence = sync ? "fills_net+evt_sync" : "fills_net";
+      }
+    }
     event(l, "dead_leg_cleared", {
       slab_address: a[1],
       subject: a[2],
-      actor: (pre ?? post)?.owner ?? null,
-      amount: legPre ? (legPre.rawBasis - (legPost ? legPost.rawBasis : 0n)).toString() : null,
-      detail: { dex: a[0], side: legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null },
+      actor: owner,
+      amount: size !== null ? size.toString() : null,
+      detail: { dex: a[0], side, wind_down: windDown, ...(evidence ? { size_evidence: evidence } : {}) },
     });
+    if (windDown && size !== null && side !== null && owner) {
+      out.trades.push({
+        slab_address: a[1],
+        trader: owner,
+        side: side === "long" ? "short" : "long", // direction of the closing trade
+        size: size.toString(),
+        price: null, // ClearDeadLeg carries no price and the chain shows none in this transaction
+        fee: 0,
+        tx_signature: tx.signature,
+        asset_index: 0,
+        leg_index: WIND_DOWN_LEG_BASE + l.ixIndex,
+        is_liquidation: false,
+        size_provenance: "legacy_unverified",
+        created_at: blockTime ?? undefined,
+        kind: "wind_down_close",
+        closed_side: side,
+        size_evidence: evidence!,
+      });
+    } else if (windDown) unresolved(l, "ClearDeadLeg", `wind-down close not recorded as a trade: ${why ?? "owner, side or size not known"}`);
   }
 
   // op 19 CloseAccount: [account, authority(S), destination]; what was closed is read from the account's magic
@@ -981,7 +1024,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         if (shape(l, name, 1, 2)) event(l, "matcher_bound", { subject: l.ix.accounts[0], actor: l.ix.accounts[1], detail: { matcher_ctx: l.ix.accounts[2] ?? null, unbind: l.ix.accounts.length < 3 } });
         break;
       case CORE_OP.StartWindDown:
-        if (shape(l, name, 1, 1)) event(l, "market_winddown", { slab_address: l.ix.accounts[0] });
+        // permissionless (Core: stale oracle or deficit mode): whoever submitted it is the fee payer
+        if (shape(l, name, 1, 1)) event(l, "market_winddown", { slab_address: l.ix.accounts[0], actor: tx.feePayer, detail: { permissionless: true } });
         break;
       case CORE_OP.ResolveMarket:
         if (shape(l, name, 1, 2)) event(l, "market_resolved", { slab_address: l.ix.accounts[1], detail: { dex: l.ix.accounts[0] } });

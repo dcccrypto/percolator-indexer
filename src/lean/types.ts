@@ -157,6 +157,17 @@ export interface LeanMarketStatusChange {
   evidence: "log" | "ix";
 }
 
+/** What the decoder cannot read from one transaction and a caller that has recorded the earlier ones can answer (the local store does, from its own rows).
+ *  Every answer is a lookup of RECORDED rows: `null` = not known, and the decoder then writes no trade row (never a guess). */
+export interface PositionContext {
+  /** wallet that owns a Core portfolio (from the `portfolio_open` event that created it) */
+  ownerOfPortfolio(portfolio: string): string | null;
+  /** slot of an earlier recorded StartWindDown of this market, or null */
+  windDownSlot(slab: string): number | null;
+  /** signed net size (long +, short -) of the owner's recorded non-liquidation fills on the market; null when it cannot be known (a liquidation row exists) */
+  netPosition(owner: string, slab: string): bigint | null;
+}
+
 export interface LeanDecoded {
   signature: string;
   trades: IndexerTradeRow[];
