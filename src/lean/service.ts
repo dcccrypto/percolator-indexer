@@ -1,11 +1,12 @@
 /**
- * Self-hosted Lean indexer for a devnet stack: polls the stack's Dex account + Launcher + RiskController programs, decodes with decode.ts, stores in SQLite
+ * Self-hosted Lean indexer for a Lean stack (devnet or mainnet-beta, chosen by the stack manifest + LEAN_CLUSTER, see config.ts): polls the stack's Dex account + Launcher + RiskController programs, decodes with decode.ts, stores in SQLite
  * (local-store.ts) and serves the history over HTTP. Read-only on chain.
  *
  *   tsx src/lean/service.ts --stack <public stack manifest json> --db <file.sqlite> [--port 8791] [--poll-ms 30000]
- *   env: LEAN_RPC_URL (default https://api.devnet.solana.com), LEAN_RPC_FALLBACKS (comma list), LEAN_RPC_FALLBACK_FILE (file with one more url, never logged)
+ *   env: LEAN_CLUSTER (devnet | mainnet-beta; required for mainnet-beta, must match the manifest), LEAN_RPC_URL (devnet default https://api.devnet.solana.com; REQUIRED on mainnet-beta),
+ *        LEAN_RPC_FALLBACKS (comma list, `off` = none), LEAN_RPC_FALLBACK_FILE (file with one more url, never logged), LEAN_INDEXER_CORS_ORIGINS (devnet default *, mainnet-beta default none)
  *
- * HTTP (JSON, CORS open: it serves public devnet chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
+ * HTTP (JSON; it serves public chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
  *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 when the poll loop has not completed a pass for 5 min; status degraded while a transaction was given up on
  *   GET /lean/trades?trader=&market=&limit=      newest first
  *   GET /lean/markets?limit=
@@ -16,6 +17,7 @@ import http from "node:http";
 import { ingestLean, programsFromJson } from "./ingest.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
+import { bindStoreCluster, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -23,23 +25,23 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
+  const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened: a refused run leaves no file behind
+  const { programs: programIds, sources } = programsOf(stack);
+  const programs = programsFromJson(programIds);
   const store = new LocalLeanStore(arg("--db")!);
+  bindStoreCluster(store, cfg);
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
-  const urls = [process.env.LEAN_RPC_URL ?? "https://api.devnet.solana.com", ...(process.env.LEAN_RPC_FALLBACKS ?? "https://devnet.rpcpool.com").split(",").map((s) => s.trim()).filter(Boolean)];
-  if (process.env.LEAN_RPC_FALLBACK_FILE && fs.existsSync(process.env.LEAN_RPC_FALLBACK_FILE)) urls.push(fs.readFileSync(process.env.LEAN_RPC_FALLBACK_FILE, "utf8").split("\n")[0].trim());
+  const urls = cfg.urls;
   urls.forEach(addScrubs);
   const live: string[] = [];
-  for (const u of urls) { // EVERY reachable endpoint must be devnet (a fallback that answered for another cluster would corrupt the history); an unreachable one is dropped, not fatal
+  for (const u of urls) { // EVERY reachable endpoint must be the stack's cluster (a fallback that answered for another cluster would corrupt the history); an unreachable one is dropped, not fatal
     let g: unknown;
     try { g = await resilientRpc([u])("getGenesisHash", []); } catch (e) { log(`endpoint dropped at startup (unreachable): ${red(String((e as Error).message ?? e)).slice(0, 100)}`); continue; }
-    if (g !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" || (stack.genesisHash && g !== stack.genesisHash)) throw new Error("an RPC endpoint is not the stack's devnet cluster: refusing");
+    if (g !== cfg.genesis) throw new Error(`an RPC endpoint is not the stack's ${cfg.cluster} cluster: refusing`);
     live.push(u);
   }
   if (!live.length) throw new Error("no RPC endpoint answered: cannot start");
   const rpc = resilientRpc(live);
-  const id = (k: string) => stack.programs[k].id as string;
-  const programs = programsFromJson({ core: id("percolator"), vault: id("percolator_vault"), insurance: id("insurance_module"), reward: id("reward_module"), riskController: id("risk_controller"), launcher: id("launcher"), feedRelay: id("feed_relay") });
-  const sources = [stack.dex, id("launcher"), id("risk_controller")];
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
   let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
@@ -72,7 +74,7 @@ async function main() {
       await sleep(behind ? 1000 : pollMs);
     }
   };
-  const json = (res: http.ServerResponse, code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "no-store" }); res.end(JSON.stringify(body)); };
+  const json = (res: http.ServerResponse, code: number, body: unknown) => { const acao = corsHeader(cfg.corsOrigins, res.req?.headers.origin); res.writeHead(code, { "content-type": "application/json", ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}), "cache-control": "no-store" }); res.end(JSON.stringify(body)); };
   http.createServer((req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
