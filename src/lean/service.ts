@@ -53,7 +53,7 @@ async function main() {
       try {
         const first = store.getMeta("backfilled") === null, full = first || behind; // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
         // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-        const r = await ingestLean({ rpc, programs, sourceAddresses: sources, limit: full ? 1000 : 100, maxPages: full ? Number(process.env.LEAN_BACKFILL_PAGES ?? 300) : 40, pageToEnd: full, abortIfTruncated: !full, deps, headState: true, stopOnFetchError: true,
+        const r = await ingestLean({ rpc, programs, sourceAddresses: sources, limit: full ? 1000 : 100, maxPages: full ? Number(process.env.LEAN_BACKFILL_PAGES ?? 300) : 40, pageToEnd: full, abortIfTruncated: !full, deps, headState: true, stopOnFetchError: true, fetchAhead: Number(process.env.LEAN_FETCH_AHEAD ?? 8),
           skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }

@@ -90,6 +90,8 @@ export interface IngestOptions {
   skip?: (signature: string) => boolean;
   /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
   stopOnFetchError?: boolean;
+  /** getTransaction calls kept in flight ahead of the transaction being recorded (default 1 = the old fetch-then-record loop). Recording stays strictly oldest first and one at a time; only the fetches overlap, so a pass over N transactions takes about N / fetchAhead round trips instead of N. */
+  fetchAhead?: number;
   /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature. Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
   pageToEnd?: boolean;
   /** if the listing was cut short by maxPages, process NOTHING and return truncated: a cut-short pass would record only the newest window and leave the older gap hidden under it. The caller then runs a pageToEnd pass. */
@@ -169,7 +171,17 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       return;
     }
   };
-  for (const [signature, info] of ordered) {
+  const ahead = Math.max(1, Math.floor(opts.fetchAhead ?? 1));
+  type Fetched = { resp: ParsedTxResponseLike | null } | { error: unknown };
+  const inflight = new Map<string, Promise<Fetched>>();
+  const startFetch = (signature: string): Promise<Fetched> => {
+    let p = inflight.get(signature);
+    if (!p) { p = (async () => (await rpc("getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null)().then((resp): Fetched => ({ resp }), (error): Fetched => ({ error })); inflight.set(signature, p); }
+    return p;
+  };
+  for (let at = 0; at < ordered.length; at++) {
+    const [signature, info] = ordered[at];
+    if (ahead > 1) for (let j = at; j < ordered.length && j < at + ahead; j++) if (!ordered[j][1].err && !opts.skip?.(ordered[j][0])) startFetch(ordered[j][0]); // only the fetches run ahead: the loop body below still records one transaction at a time, oldest first
     if (opts.skip?.(signature)) continue;
     report.signatures.push(signature);
     report.newest = signature;
@@ -179,13 +191,14 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       continue;
     }
     let resp: ParsedTxResponseLike | null;
-    try {
-      resp = (await rpc("getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
-    } catch (e) {
+    const got = await startFetch(signature); inflight.delete(signature);
+    if ("error" in got) {
+      const e = got.error;
       report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
       if (opts.stopOnFetchError) break;
       continue;
     }
+    resp = got.resp;
     if (!resp) {
       report.fetchErrors.push({ signature, error: "getTransaction returned null (not yet available or pruned)" });
       if (opts.stopOnFetchError) break;
