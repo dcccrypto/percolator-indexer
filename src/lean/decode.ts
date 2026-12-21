@@ -101,6 +101,43 @@ const MONEY_MOVE_OPS: ReadonlySet<number> = new Set([
   CORE_OP.DepositCollateral, CORE_OP.WithdrawCollateral, CORE_OP.DepositInsurance, CORE_OP.WithdrawInsurance, CORE_OP.ClaimReward, CORE_OP.DepositBuffer, CORE_OP.WithdrawBuffer,
 ]);
 
+/**
+ * DEX SCOPE (audit I-1). The listing is by the Dex ACCOUNT, so a transaction on another Dex of the same Core program that names the stack's
+ * Dex as an extra account is listed too; the program id alone proves nothing. Every Core op whose ABI carries a dex account has it FIRST
+ * (percolator-lean Core: InitDexAccs, CreateMarketAccs, InitPortfolioAccs, ResolveMarketAccs, DexMarketPortfolioAccs, TradePrefixAccs,
+ * LiquidateBaseAccs, TradeWithMatcherPrefixAccs, VaultTransferAccs, RewardTransferAccs): such an instruction is decoded only when
+ * accounts[0] is the stack's Dex (`LeanPrograms.dex`).
+ */
+const CORE_DEX_ACCOUNT = 0;
+const CORE_DEX_OPS: ReadonlySet<number> = new Set([
+  CORE_OP.InitDex, CORE_OP.CreateMarket, CORE_OP.InitPortfolio, CORE_OP.DepositCollateral, CORE_OP.WithdrawCollateral, CORE_OP.DepositInsurance,
+  CORE_OP.WithdrawInsurance, CORE_OP.RefreshLeg, CORE_OP.Trade, CORE_OP.Liquidate, CORE_OP.ClearDeadLeg, CORE_OP.ResolveMarket, CORE_OP.ClaimResolved,
+  CORE_OP.ClaimReward, CORE_OP.TradeWithMatcher, CORE_OP.DepositBuffer, CORE_OP.WithdrawBuffer,
+]);
+/**
+ * Core ops with NO dex account (UpdateOracleAccs [market, oracleAuth], StartWindDownAccs [market, ..], CloseAccountAccs [account, authority, dest],
+ * SetPortfolioMatcherBaseAccs [portfolio, owner, ctx]): the value is the position of the account the op acts on. Such an instruction is decoded
+ * only for an account the stack owns: the account's own state names the stack's Dex, or an in-scope instruction of the same transaction
+ * (which Core checked against the dex) names it, or the recorded history knows it (`PositionContext.ownsAccount`). Else it is skipped.
+ */
+const CORE_ACCOUNT_OPS: Readonly<Record<number, number>> = { [CORE_OP.UpdateOracle]: 0, [CORE_OP.StartWindDown]: 0, [CORE_OP.CloseAccount]: 0, [CORE_OP.SetPortfolioMatcher]: 0 };
+/** RiskController Drain / Split: [cfg, percolator, dex, ...] */
+const RC_DEX_ACCOUNT = 2;
+/** PercolatorVault InitVault: [vault, authority, dex, vaultPortfolio] */
+const VAULT_DEX_ACCOUNT = 2;
+/** the accounts a dex-bound Core instruction makes Core validate against the dex (market / portfolios): same-transaction evidence for the ops without a dex account */
+function coreBoundAccounts(op: number, d: Uint8Array, a: readonly string[]): string[] {
+  switch (op) {
+    case CORE_OP.Trade: return [a[1], a[2], a[4]];
+    case CORE_OP.Liquidate: return [a[1], a[2], a[7]];
+    case CORE_OP.TradeWithMatcher: return [a[1], a[3], ...a.slice(6, 6 + Math.min(d[1] ?? 0, 8))];
+    case CORE_OP.RefreshLeg: case CORE_OP.ClearDeadLeg: case CORE_OP.ClaimResolved: return [a[1], a[2]];
+    case CORE_OP.CreateMarket: case CORE_OP.InitPortfolio: case CORE_OP.DepositCollateral: case CORE_OP.WithdrawCollateral: case CORE_OP.DepositInsurance:
+    case CORE_OP.WithdrawInsurance: case CORE_OP.DepositBuffer: case CORE_OP.WithdrawBuffer: case CORE_OP.ClaimReward: case CORE_OP.ResolveMarket: return [a[1]];
+    default: return [];
+  }
+}
+
 interface Loc {
   ixIndex: number;
   /** -1 = top level */
@@ -128,7 +165,7 @@ const usd = (atoms: bigint): number => Number(atoms) / E6;
 const asNumber = (v: bigint): number | null => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null);
 
 export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader, ctx?: PositionContext): LeanDecoded {
-  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [] };
+  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [], foreignDex: 0 };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
 
@@ -159,7 +196,60 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
   const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.seq && locs[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
-  const isCore = (l: Loc) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1;
+
+  // ---- dex scope (audit I-1): which Core instructions belong to the stack's Dex ----
+  const dexKey = programs.dex ?? null;
+  const outOfScope = new Set<LeanIx>(); // instructions of another Dex (counted once each in out.foreignDex, decoded never)
+  const ownedHere = new Set<string>(); // accounts that an in-scope instruction of THIS transaction made Core check against the stack's dex
+  if (dexKey) {
+    const coreLocs = locs.filter((l) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1);
+    for (const l of coreLocs) {
+      const op = l.ix.data[0];
+      if (!CORE_DEX_OPS.has(op)) continue;
+      if (l.ix.accounts[CORE_DEX_ACCOUNT] !== dexKey) { outOfScope.add(l.ix); continue; }
+      for (const k of coreBoundAccounts(op, l.ix.data, l.ix.accounts)) if (k) ownedHere.add(k);
+      // a market a Launcher LaunchMarket made: its MarketRecord (account 1) is the stack's too (Activate / Unverify name only the record or the market)
+      if (op === CORE_OP.CreateMarket && l.parent && programs.launcher?.has(l.parent.programId) && l.parent.data[0] === LAUNCHER_OP.LaunchMarket && l.parent.accounts[1]) ownedHere.add(l.parent.accounts[1]);
+    }
+    const stateDex = (k: string): string | null => {
+      const s = states(k);
+      for (const b of [s?.pre, s?.post]) { const dx = readMarket(b)?.dex ?? readPortfolio(b)?.dex; if (dx) return dx; }
+      return null;
+    };
+    /** does the stack own this account? the account's own state is conclusive when it can be read */
+    const ownsAccount = (k: string | undefined): boolean => {
+      if (!k) return false;
+      const sd = stateDex(k);
+      if (sd !== null) return sd === dexKey;
+      return ownedHere.has(k) || ctx?.ownsAccount?.(k) === true;
+    };
+    for (const l of coreLocs) {
+      const pos = CORE_ACCOUNT_OPS[l.ix.data[0]];
+      if (pos !== undefined && !ownsAccount(l.ix.accounts[pos])) outOfScope.add(l.ix);
+    }
+    for (const l of locs) {
+      if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split)) continue;
+      if (l.ix.accounts[RC_DEX_ACCOUNT] !== dexKey) outOfScope.add(l.ix);
+    }
+    for (const l of locs) {
+      if (!programs.vault?.has(l.ix.programId) || l.ix.data.length < 1) continue;
+      // InitVault names the dex; the other vault ops name only the vault registry, which is the stack's once its InitVault was recorded
+      if (l.ix.data[0] === VAULT_OP.InitVault) { if (l.ix.accounts[VAULT_DEX_ACCOUNT] !== dexKey) outOfScope.add(l.ix); else if (l.ix.accounts[0]) ownedHere.add(l.ix.accounts[0]); }
+    }
+    for (const l of locs) {
+      if (!programs.vault?.has(l.ix.programId) || l.ix.data.length < 1 || l.ix.data[0] === VAULT_OP.InitVault) continue;
+      if (!ownsAccount(l.ix.accounts[0])) outOfScope.add(l.ix);
+    }
+    for (const l of locs) {
+      if (!programs.launcher?.has(l.ix.programId) || l.ix.data.length < 1) continue;
+      const op = l.ix.data[0], a = l.ix.accounts;
+      if (op !== LAUNCHER_OP.Activate && op !== LAUNCHER_OP.Unverify && op !== LAUNCHER_OP.UnverifyMark) continue;
+      // the listing decisions name the market (Activate / UnverifyMark: account 2) or only the record (Unverify: account 1); the Launcher's own instance of another Dex owns neither
+      if (!ownsAccount(op === LAUNCHER_OP.Unverify ? a[1] : a[2])) outOfScope.add(l.ix);
+    }
+    out.foreignDex = outOfScope.size;
+  }
+  const isCore = (l: Loc) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && !outOfScope.has(l.ix);
 
   // How many fee-affecting core instructions name each market (fee attribution is exact only for exactly one).
   const marketTouches = new Map<string, number>();
@@ -1059,7 +1149,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
   // RiskController v8 internal LP / receiver moves: one event per RC instruction, never a trade
   for (const l of locs) {
-    if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split)) continue;
+    if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split) || outOfScope.has(l.ix)) continue;
     const a = l.ix.accounts;
     const frame = frameEvents(l);
     const ev = (tag: number) => frame.find((e) => e.tag === tag);
@@ -1089,7 +1179,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // Launcher v10 listing decisions: Op 3 Activate lists a market, Op 7 Unverify / Op 9 UnverifyMark take it back. Evidence: the
   // Launcher's own log (EVT_ACTIVATE 93 / EVT_UNVERIFY 98) in that instruction's frame; instruction only when the tx has no logs.
   for (const l of locs) {
-    if (!programs.launcher?.has(l.ix.programId) || l.ix.data.length < 1) continue;
+    if (!programs.launcher?.has(l.ix.programId) || l.ix.data.length < 1 || outOfScope.has(l.ix)) continue;
     const op = l.ix.data[0];
     const a = l.ix.accounts;
     if (op !== LAUNCHER_OP.Activate && op !== LAUNCHER_OP.Unverify && op !== LAUNCHER_OP.UnverifyMark) continue;
@@ -1113,7 +1203,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
   if (programs.vault) {
     for (const l of locs) {
-      if (programs.vault.has(l.ix.programId) && l.ix.data.length >= 1) decodeVault(l);
+      if (programs.vault.has(l.ix.programId) && l.ix.data.length >= 1 && !outOfScope.has(l.ix)) decodeVault(l);
     }
   }
   decodeRelay();

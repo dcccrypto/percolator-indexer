@@ -101,7 +101,7 @@ const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any): { programs: Record<string, string>; sources: string[] } {
+export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string } {
   const need = (k: string): string => {
     const p = stack.programs?.[k];
     if (!isDeployed(p) || !B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
@@ -112,5 +112,5 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
   if (isDeployed(stack.programs.risk_controller)) programs.riskController = need("risk_controller");
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
-  return { programs, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };
+  return { programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };
 }

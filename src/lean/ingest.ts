@@ -6,7 +6,8 @@
  *   pnpm tsx src/lean/ingest.ts --rpc <url> --programs <json file> [--since <signature>] [--limit N] [--dry] [--no-head-state]
  *
  * `--programs` is a JSON object of arrays of program ids: { "core": [..], "vault": [..], "insurance": [..], "reward": [..],
- * "riskController": [..], "longTailVault": [..], "launcher": [..], "feedRelay": [..] } (only `core` is required).
+ * "riskController": [..], "longTailVault": [..], "launcher": [..], "feedRelay": [..] } (only `core` is required) and optionally "dex": "<the
+ * stack's Dex account>": with it, Core instructions of any other Dex are skipped (decode.ts "DEX SCOPE"); without it nothing is scoped.
  * `--dry` decodes and prints the rows and writes nothing (no database is needed). Without `--dry` the rows go through
  * `recordLeanTransaction` (needs the usual Supabase environment).
  *
@@ -59,7 +60,8 @@ export function programsFromJson(j: unknown): LeanPrograms {
     out[k] = new Set(arr as string[]);
   }
   if (!out.core || out.core.size === 0) throw new Error("programs.core is required");
-  return out as unknown as LeanPrograms;
+  if (o.dex !== undefined && (typeof o.dex !== "string" || !o.dex)) throw new Error("programs.dex: expected a base58 account address");
+  return { ...out, ...(o.dex !== undefined ? { dex: o.dex as string } : {}) } as unknown as LeanPrograms;
 }
 
 export function leanProgramIds(p: LeanPrograms): string[] {
@@ -110,6 +112,8 @@ export interface IngestReport {
   /** newest signature seen: pass it as `--since` next time */
   newest: string | null;
   failedOnChain: number;
+  /** transactions that held at least one instruction of another Dex than `programs.dex` (skipped, counted once per transaction) */
+  foreignDexTxs: number;
   fetchErrors: Array<{ signature: string; error: string }>;
   trades: number;
   markets: number;
@@ -147,9 +151,9 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
-  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
-  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
   /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
   const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number): Promise<void> => {
@@ -237,6 +241,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
 }
 
 function accumulate(rep: IngestReport, d: LeanDecoded): void {
+  if (d.foreignDex > 0) rep.foreignDexTxs++;
   rep.trades += d.trades.length;
   rep.markets += d.markets.length;
   rep.events += d.events.length;
