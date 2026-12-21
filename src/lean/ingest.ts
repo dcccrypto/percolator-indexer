@@ -148,9 +148,13 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
   /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
   const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number): Promise<void> => {
-    if (opts.deps?.positionContext?.windDownSlot(market) != null) return;
+    if (!opts.deps?.positionContext) return; // no position context (CLI path): a close row cannot be produced, so do not search
+    if (opts.deps.positionContext.windDownSlot(market) != null) return;
+    if (lookbackDone.has(market)) return; // already searched without a hit in this pass
+    lookbackDone.add(market);
     const list = (await rpc("getSignaturesForAddress", [market, { limit: WIND_DOWN_LOOKBACK, before, commitment }])) as Array<{ signature: string; slot: number; err: unknown }>;
     for (const s of list) {
       if (s.err || s.slot >= beforeSlot) continue; // a same-slot StartWindDown is not told apart from one after the clear

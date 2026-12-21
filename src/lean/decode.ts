@@ -467,8 +467,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     let priceE6 = execPrice;
     if (priceE6 === 0n) {
       const m = snap(market);
-      const mk = readMarket(m.pre) ?? readMarket(m.post);
-      if (!mk) return void unresolved(l, name, "execPrice 0 (= at mark) and no market state to read the mark from");
+      // only the pre-trade state is the mark at the trade: a head-state `post` is today's mark, never the price of this fill
+      const mk = readMarket(m.pre);
+      if (!mk) return void unresolved(l, name, "execPrice 0 (= at mark) and no pre-trade market state to read the mark from");
       priceE6 = mk.markPrice;
     }
     if (qty <= 0n || priceE6 <= 0n) return void unresolved(l, name, `qty ${qty} / price ${priceE6} not positive`);

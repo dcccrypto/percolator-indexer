@@ -103,7 +103,7 @@ describe("F15 review 2", () => {
     expect(closeRows(store)).toEqual([[CLOSE_SIG, "20000", "fills_net+evt_sync"]]);
   });
 
-  it("N2 no StartWindDown before the clear (real status 1 reading, windDownSlot 0): no row, the clear is unresolved", async () => {
+  it("N2 no StartWindDown before the clear (real status 1 reading, windDownSlot 0): no row, no unresolved marker (only the dead_leg_cleared event, wind_down false)", async () => {
     const clear = variant({ noWindDown: true });
     const store = new LocalLeanStore(":memory:");
     complete(store);
