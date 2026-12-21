@@ -146,6 +146,48 @@ describe("programsFromJson", () => {
     expect(rep.fetchErrors.map((f) => f.signature)).toEqual(["s2"]);
   });
 
+  it("fetchAhead overlaps the getTransaction calls (at most `fetchAhead` in flight) but records oldest first and one at a time; the result equals the sequential pass", async () => {
+    const txs: Record<string, { ixs: SynthIx[]; slot: number }> = {};
+    for (let i = 1; i <= 12; i++) txs[`s${String(i).padStart(2, "0")}`] = { ixs: rcTrade(), slot: 5 + i };
+    const run = async (fetchAhead?: number) => {
+      let inflight = 0, maxIn = 0, recording = 0, maxRec = 0;
+      const { rpc } = fakeRpc(txs, { getTransaction: async (p: unknown[]) => { inflight++; maxIn = Math.max(maxIn, inflight); await new Promise((r) => setTimeout(r, 10)); inflight--; return parsedResp(txs[p[0] as string].ixs, txs[p[0] as string].slot); } });
+      const done: string[] = [];
+      const rep = await ingestLean({ rpc, programs, dry: true, headState: false, ...(fetchAhead ? { fetchAhead } : {}), onDecoded: async (_d, i) => { recording++; maxRec = Math.max(maxRec, recording); done.push(i.signature); recording--; } });
+      return { done, maxIn, maxRec, rep };
+    };
+    const seq = await run(), par = await run(4);
+    expect(seq.maxIn).toBe(1);
+    expect(par.maxIn).toBe(4);
+    expect(par.maxRec).toBe(1);
+    expect(par.done).toEqual(seq.done);
+    expect(par.done).toEqual(Object.keys(txs));
+    expect(par.rep.signatures).toEqual(seq.rep.signatures); expect(par.rep.trades).toBe(seq.rep.trades); expect(par.rep.events).toBe(seq.rep.events);
+  });
+
+  it("fetchAhead + stopOnFetchError: a transaction that fails to load stops the pass; nothing newer is recorded, and the prefetched ones are dropped without an unhandled rejection", async () => {
+    const unhandled: unknown[] = []; const on = (e: unknown) => unhandled.push(e); process.on("unhandledRejection", on);
+    const txs: Record<string, { ixs: SynthIx[]; slot: number }> = {};
+    for (let i = 1; i <= 8; i++) txs[`t${i}`] = { ixs: rcTrade(), slot: 5 + i };
+    const { rpc } = fakeRpc(txs, { getTransaction: async (p: unknown[]) => { await new Promise((r) => setTimeout(r, 5)); if (p[0] === "t3" || p[0] === "t5") throw new Error("429"); return parsedResp(rcTrade(), 5); } });
+    const done: string[] = [];
+    const rep = await ingestLean({ rpc, programs, dry: true, headState: false, fetchAhead: 4, stopOnFetchError: true, onDecoded: (_d, i) => done.push(i.signature) });
+    await new Promise((r) => setTimeout(r, 30)); process.off("unhandledRejection", on);
+    expect(done).toEqual(["t1", "t2"]);
+    expect(rep.fetchErrors.map((f) => f.signature)).toEqual(["t3"]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it("fetchAhead without stopOnFetchError: every failed fetch is reported, the others are still recorded in order", async () => {
+    const txs: Record<string, { ixs: SynthIx[]; slot: number }> = {};
+    for (let i = 1; i <= 6; i++) txs[`u${i}`] = { ixs: rcTrade(), slot: 5 + i };
+    const { rpc } = fakeRpc(txs, { getTransaction: async (p: unknown[]) => { if (p[0] === "u2" || p[0] === "u4") throw new Error("boom"); return parsedResp(rcTrade(), 5); } });
+    const done: string[] = [];
+    const rep = await ingestLean({ rpc, programs, dry: true, headState: false, fetchAhead: 3, onDecoded: (_d, i) => done.push(i.signature) });
+    expect(done).toEqual(["u1", "u3", "u5", "u6"]);
+    expect(rep.fetchErrors.map((f) => f.signature)).toEqual(["u2", "u4"]);
+  });
+
   it("failed-on-chain signatures are handed to onFailedOnChain (so they are marked seen)", async () => {
     const { rpc } = fakeRpc({ s1: { ixs: rcTrade(), slot: 5, err: { InstructionError: [0, "x"] } } });
     const failed: string[] = [];
