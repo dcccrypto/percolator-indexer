@@ -91,6 +91,8 @@ export interface IngestOptions {
   stopOnFetchError?: boolean;
   /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature. Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
   pageToEnd?: boolean;
+  /** if the listing was cut short by maxPages, process NOTHING and return truncated: a cut-short pass would record only the newest window and leave the older gap hidden under it. The caller then runs a pageToEnd pass. */
+  abortIfTruncated?: boolean;
   /** a signature that failed on chain (nothing to decode): the caller can remember it so it is not listed again */
   onFailedOnChain?: (signature: string, slot: number) => void;
   /** called for every decoded transaction (the CLI prints from here) */
@@ -140,6 +142,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
+  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   for (const [signature, info] of ordered) {

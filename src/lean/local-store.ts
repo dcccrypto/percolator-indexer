@@ -30,6 +30,7 @@ export class LocalLeanStore {
   seen(sig: string): boolean { return !!this.db.prepare("SELECT 1 FROM seen WHERE signature=?").get(sig); }
   markSeen(sig: string, slot: number): void { this.db.prepare("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   setMeta(k: string, v: string): void { this.db.prepare("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }
+  deleteMeta(k: string): void { this.db.prepare("DELETE FROM meta WHERE k=?").run(k); }
   getMeta(k: string): string | null { return (this.db.prepare("SELECT v FROM meta WHERE k=?").get(k) as { v: string } | undefined)?.v ?? null; }
   skipped(): number { return (this.db.prepare("SELECT COUNT(*) c FROM meta WHERE k LIKE 'skipped:%'").get() as { c: number }).c; }
   counts(): Record<string, number> {

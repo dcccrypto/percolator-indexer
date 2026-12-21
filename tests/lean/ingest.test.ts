@@ -177,4 +177,17 @@ describe("programsFromJson", () => {
     expect(b.truncated).toBe(false);
     expect(seen.size).toBe(25);
   });
+
+  it("abortIfTruncated: a cut-short listing records nothing (the older gap would otherwise hide under the newest window)", async () => {
+    const all = Array.from({ length: 25 }, (_, i) => ({ signature: `n${String(i).padStart(2, "0")}`, slot: 100 - i, err: null }));
+    const rpc: RpcCall = async (method, params) => {
+      if (method === "getSignaturesForAddress") { if (params[0] !== CORE) return []; const { before, limit } = params[1] as { before?: string; limit: number }; const st = before ? all.findIndex((x) => x.signature === before) + 1 : 0; return all.slice(st, st + limit); }
+      if (method === "getTransaction") return parsedResp(rcTrade(), 5);
+      throw new Error("unexpected " + method);
+    };
+    const done: string[] = [];
+    const rep = await ingestLean({ rpc, programs, sourceAddresses: [CORE], dry: true, headState: false, limit: 10, maxPages: 2, abortIfTruncated: true, onDecoded: (_d, i) => done.push(i.signature) });
+    expect(rep.truncated).toBe(true);
+    expect(done).toEqual([]);
+  });
 });
