@@ -1,0 +1,85 @@
+# Lean indexer image: build, smoke-test, and (push events only) publish ghcr.io/dcccrypto/percolator-lean-indexer:<full git sha>.
+# Pull requests build and smoke-test but never log in to or push to the registry. Deploy uses the git SHA as the release. Does not touch the root Dockerfile / railway.toml (v2.2 Railway indexer).
+name: lean-image
+
+on:
+  push:
+    branches: [feat/v22-indexer, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/dcccrypto/percolator-lean-indexer
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: shell syntax
+        run: for f in deploy/lean/entry.sh deploy/lean/smoke/smoke.sh; do bash -n "$f"; done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build (loaded locally for the smoke test)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/lean/Dockerfile
+          load: true
+          push: false
+          tags: lean-indexer:ci
+          cache-from: type=gha,scope=lean-indexer
+          cache-to: type=gha,scope=lean-indexer,mode=max
+      - name: smoke indexer
+        run: bash deploy/lean/smoke/smoke.sh lean-indexer:ci
+      - name: registry login (push events only)
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: tags
+        if: github.event_name == 'push'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=,format=long
+            type=ref,event=branch
+      - name: publish (push events only)
+        if: github.event_name == 'push'
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/lean/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=lean-indexer
+      - name: summary
+        run: |
+          {
+            echo "### lean-indexer image"
+            echo "- commit: \`${{ github.sha }}\`"
+            if [ "${{ github.event_name }}" = push ]; then
+              echo "- published: \`${{ env.IMAGE }}:${{ github.sha }}\`"
+              echo "- digest: \`${{ steps.push.outputs.digest }}\`"
+            else
+              echo "- pull request: built and smoke-tested, NOT published"
+              echo "- local image id: \`$(docker image inspect lean-indexer:ci -f '{{.Id}}')\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
