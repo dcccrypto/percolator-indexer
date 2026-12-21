@@ -196,4 +196,6 @@ export interface LeanDecoded {
   ignored: LeanIgnored[];
   /** instructions skipped because they belong to another Dex than `programs.dex` (a count, not rows: the ingest counts the transaction once) */
   foreignDex: number;
+  /** the part of `foreignDex` that is NOT proven foreign: the account's ownership could not be established (no state, no same-transaction evidence, not in the store). Retry / audit these. */
+  ownerUnknown: Array<{ ixIndex: number; innerIndex: number; program: string; op: number; account: string | null }>;
 }

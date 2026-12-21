@@ -129,7 +129,8 @@ const VAULT_DEX_ACCOUNT = 2;
 function coreBoundAccounts(op: number, d: Uint8Array, a: readonly string[]): string[] {
   switch (op) {
     case CORE_OP.Trade: return [a[1], a[2], a[4]];
-    case CORE_OP.Liquidate: return [a[1], a[2], a[7]];
+    // a[7] (liqPfl) is checked against the dex only in mode 1 (d[1] === 1); in mode 0 it is a trailing freshness witness Core does not bind
+    case CORE_OP.Liquidate: return d[1] === 1 ? [a[1], a[2], a[7]] : [a[1], a[2]];
     case CORE_OP.TradeWithMatcher: return [a[1], a[3], ...a.slice(6, 6 + Math.min(d[1] ?? 0, 8))];
     case CORE_OP.RefreshLeg: case CORE_OP.ClearDeadLeg: case CORE_OP.ClaimResolved: return [a[1], a[2]];
     case CORE_OP.CreateMarket: case CORE_OP.InitPortfolio: case CORE_OP.DepositCollateral: case CORE_OP.WithdrawCollateral: case CORE_OP.DepositInsurance:
@@ -165,7 +166,7 @@ const usd = (atoms: bigint): number => Number(atoms) / E6;
 const asNumber = (v: bigint): number | null => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null);
 
 export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader, ctx?: PositionContext): LeanDecoded {
-  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [], foreignDex: 0 };
+  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [], foreignDex: 0, ownerUnknown: [] };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
 
@@ -200,6 +201,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // ---- dex scope (audit I-1): which Core instructions belong to the stack's Dex ----
   const dexKey = programs.dex ?? null;
   const outOfScope = new Set<LeanIx>(); // instructions of another Dex (counted once each in out.foreignDex, decoded never)
+  let foreignOnlyTx = false; // N3: every dex-scoped instruction of the transaction is another Dex's: the companion log events (insurance / RC / launcher / reward / relay) are not the stack's
   const ownedHere = new Set<string>(); // accounts that an in-scope instruction of THIS transaction made Core check against the stack's dex
   if (dexKey) {
     const coreLocs = locs.filter((l) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1);
@@ -216,16 +218,24 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       for (const b of [s?.pre, s?.post]) { const dx = readMarket(b)?.dex ?? readPortfolio(b)?.dex; if (dx) return dx; }
       return null;
     };
-    /** does the stack own this account? the account's own state is conclusive when it can be read */
-    const ownsAccount = (k: string | undefined): boolean => {
-      if (!k) return false;
+    /** does the stack own this account? the account's own state is conclusive when it can be read ("foreign"); else evidence ("ours") or "unknown" */
+    const ownership = (k: string | undefined): "ours" | "foreign" | "unknown" => {
+      if (!k) return "unknown";
       const sd = stateDex(k);
-      if (sd !== null) return sd === dexKey;
-      return ownedHere.has(k) || ctx?.ownsAccount?.(k) === true;
+      if (sd !== null) return sd === dexKey ? "ours" : "foreign";
+      return ownedHere.has(k) || ctx?.ownsAccount?.(k) === true ? "ours" : "unknown";
+    };
+    /** drop an instruction whose account is not proven ours; "unknown" is recorded apart from "foreign" (out.ownerUnknown) */
+    const dropUnlessOurs = (l: Loc, account: string | undefined, program: string, op: number, alsoOurs = false): void => {
+      if (alsoOurs) return;
+      const o = ownership(account);
+      if (o === "ours") return;
+      outOfScope.add(l.ix);
+      if (o === "unknown") out.ownerUnknown.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program, op, account: account ?? null });
     };
     for (const l of coreLocs) {
       const pos = CORE_ACCOUNT_OPS[l.ix.data[0]];
-      if (pos !== undefined && !ownsAccount(l.ix.accounts[pos])) outOfScope.add(l.ix);
+      if (pos !== undefined) dropUnlessOurs(l, l.ix.accounts[pos], "core", l.ix.data[0]);
     }
     for (const l of locs) {
       if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split)) continue;
@@ -238,16 +248,22 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     }
     for (const l of locs) {
       if (!programs.vault?.has(l.ix.programId) || l.ix.data.length < 1 || l.ix.data[0] === VAULT_OP.InitVault) continue;
-      if (!ownsAccount(l.ix.accounts[0])) outOfScope.add(l.ix);
+      // evidence: the vault op's own Core CPI on the stack's dex (Core checked the dex at its accounts[0]); the vault's state names no dex
+      const ownCpi = locs.some((x) => x.parent === l.ix && programs.core.has(x.ix.programId) && x.ix.data.length >= 1 && CORE_DEX_OPS.has(x.ix.data[0]) && x.ix.accounts[CORE_DEX_ACCOUNT] === dexKey);
+      dropUnlessOurs(l, l.ix.accounts[0], "vault", l.ix.data[0], ownCpi);
     }
     for (const l of locs) {
       if (!programs.launcher?.has(l.ix.programId) || l.ix.data.length < 1) continue;
       const op = l.ix.data[0], a = l.ix.accounts;
       if (op !== LAUNCHER_OP.Activate && op !== LAUNCHER_OP.Unverify && op !== LAUNCHER_OP.UnverifyMark) continue;
       // the listing decisions name the market (Activate / UnverifyMark: account 2) or only the record (Unverify: account 1); the Launcher's own instance of another Dex owns neither
-      if (!ownsAccount(op === LAUNCHER_OP.Unverify ? a[1] : a[2])) outOfScope.add(l.ix);
+      dropUnlessOurs(l, op === LAUNCHER_OP.Unverify ? a[1] : a[2], "launcher", op);
     }
     out.foreignDex = outOfScope.size;
+    // a transaction that is provably another Dex's: a Core instruction names another dex and no dex-scoped instruction of it is the stack's
+    const scopedKinds = (l: Loc): boolean => (programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && (CORE_DEX_OPS.has(l.ix.data[0]) || CORE_ACCOUNT_OPS[l.ix.data[0]] !== undefined)) || !!programs.vault?.has(l.ix.programId) || !!programs.launcher?.has(l.ix.programId) || isRc(l.ix);
+    const provenForeign = locs.some((l) => outOfScope.has(l.ix) && programs.core.has(l.ix.programId) && CORE_DEX_OPS.has(l.ix.data[0]) && l.ix.accounts[CORE_DEX_ACCOUNT] !== dexKey);
+    foreignOnlyTx = provenForeign && !locs.some((l) => scopedKinds(l) && !outOfScope.has(l.ix));
   }
   const isCore = (l: Loc) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && !outOfScope.has(l.ix);
 
@@ -1206,8 +1222,10 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (programs.vault.has(l.ix.programId) && l.ix.data.length >= 1 && !outOfScope.has(l.ix)) decodeVault(l);
     }
   }
-  decodeRelay();
-  decodeCompanions();
+  if (!foreignOnlyTx) {
+    decodeRelay();
+    decodeCompanions();
+  }
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".

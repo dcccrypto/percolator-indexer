@@ -114,6 +114,12 @@ export interface IngestReport {
   failedOnChain: number;
   /** transactions that held at least one instruction of another Dex than `programs.dex` (skipped, counted once per transaction) */
   foreignDexTxs: number;
+  /** transactions with an instruction skipped because the stack's ownership of its account is unknown (not proven foreign): retry / audit */
+  ownerUnknownTxs: number;
+  /** transactions with an instruction proven to belong to another Dex (a subset of foreignDexTxs) */
+  provenForeignTxs: number;
+  /** those instructions, per signature */
+  ownerUnknown: Array<{ signature: string; program: string; op: number; account: string | null }>;
   fetchErrors: Array<{ signature: string; error: string }>;
   trades: number;
   markets: number;
@@ -151,12 +157,12 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
-  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
-  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
   /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
-  const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number): Promise<void> => {
+  const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number, headStates: StateReader): Promise<void> => {
     if (!opts.deps?.positionContext) return; // no position context (CLI path): a close row cannot be produced, so do not search
     if (opts.deps.positionContext.windDownSlot(market) != null) return;
     if (lookbackDone.has(market)) return; // already searched without a hit in this pass
@@ -169,7 +175,10 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const t = leanTxFromParsed(s.signature, r);
       if (!t.instructions.some((i) => programs.core.has(i.programId) && i.data[0] === CORE_OP.StartWindDown && i.accounts[0] === market)) continue;
       const { recordLeanTransaction } = await import("../services/leanRecorder.js");
-      const rec = await recordLeanTransaction(t, programs, noState, opts.deps!);
+      // the market is proven the stack's: the clear that named it was in scope (Core checked its dex), and its head state is passed so the decoder can read the dex field
+      const own = opts.deps!.positionContext!;
+      const deps = { ...opts.deps!, positionContext: { ...own, ownsAccount: (k: string) => k === market || own.ownsAccount?.(k) === true } };
+      const rec = await recordLeanTransaction(t, programs, (k) => (k === market ? headStates(k) : undefined), deps);
       accumulate(report, rec.decoded);
       opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot });
       return;
@@ -220,7 +229,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);
           if (!view || view.status === 0) continue; // still active now: it was active at the clear
-          await recordEarlierWindDown(m, signature, tx.slot);
+          await recordEarlierWindDown(m, signature, tx.slot, states);
         }
       }
     }
@@ -242,6 +251,9 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
 
 function accumulate(rep: IngestReport, d: LeanDecoded): void {
   if (d.foreignDex > 0) rep.foreignDexTxs++;
+  if (d.foreignDex - d.ownerUnknown.length > 0) rep.provenForeignTxs++;
+  if (d.ownerUnknown.length > 0) rep.ownerUnknownTxs++;
+  for (const u of d.ownerUnknown) rep.ownerUnknown.push({ signature: d.signature, program: u.program, op: u.op, account: u.account });
   rep.trades += d.trades.length;
   rep.markets += d.markets.length;
   rep.events += d.events.length;
