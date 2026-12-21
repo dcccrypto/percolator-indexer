@@ -1,0 +1,817 @@
+{
+ "runId": "ownercheck",
+ "txs": [
+  {
+   "signature": "5d2gg7mZZ8rmsSbUKmk7vT8ZhQZS7hPY9yYmttunK6PpEP45igvph44dPNHRxqBYDbzt43Y13FbLmQzFK82G8SU1",
+   "label": "1a.create+launchMarket",
+   "step": "1.market",
+   "err": null
+  },
+  {
+   "signature": "38CMDsihRavnbcoAqnVsQyBjp4r6zQMU1Qm9pNz2113A5j7pk2nm9j8jxNq2kZMDoam1E5rJ4kgMxEKuSxyiSrVQ",
+   "label": "1b.initRelay+bufferPool",
+   "step": "1.market",
+   "err": null
+  },
+  {
+   "signature": "tu6DkKHbFwcoHgg29rPwy55omDxXfyGnpE3uac7hepwVvX2k5Z6QeqszqeCbxSPAQbZDcuYgDgZ1sgoiXH7wYDi",
+   "label": "1c.crank+activate (one tx)",
+   "step": "1.market",
+   "err": null
+  },
+  {
+   "signature": "4J8ov4JWybgcSnAtpkVnTuAajxZiCPy8HTQEcTgPCX5JNX9uQ4D7mVwhzTvDyigzALsuYCrvMt1V5qH4tWs15XKa",
+   "label": "2.alice.createPortfolio",
+   "step": "2.participants",
+   "err": null
+  },
+  {
+   "signature": "4QgY5APXL6M5U6WbCiypek4i3mnMpa2oF8QcNyQpYYFgw5hwBczCZvcBMTq2oULQMLmDLfzuQQwU3Ftgcgf4b8Vt",
+   "label": "2.alice.deposit",
+   "step": "2.participants",
+   "err": null
+  },
+  {
+   "signature": "3YihBAseAAKG7mA9zd6guXu9Xawr3ckdnYjFso24E6E9F9r81UwN5nMXcMkJA3yv3ggRegfftzU8Yv7BUvGmHUXL",
+   "label": "2.bob.createPortfolio",
+   "step": "2.participants",
+   "err": null
+  },
+  {
+   "signature": "niYhwjwuAXLKvFf4kC1GQcCzLHd2FLGmdr368dpiWBG7h7Avyec5zJ6gXC86dG8tVhKN6dDLxcQZ57qRq2XZAhy",
+   "label": "2.bob.deposit",
+   "step": "2.participants",
+   "err": null
+  },
+  {
+   "signature": "2tZtxrxL2bMRyMNihAk5QX1eyCK5FVFFLXzgQxPaWdKaa6bhK68GX1HihYozcpXfeZ7doDrChCWwpyBNtPkqvrTK",
+   "label": "3.InitRisk",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "33e92S9WJpHAgWPygdZrojrdfobNZrBhrrm1Pww3jEn8cWbpg5CkMn3RPLWaCTQpdZqA1YfYnu2AkUK3U9aiLYqg",
+   "label": "3.InitReceiver x2",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "WuDP6aWNUspGSBLqSTGysMNBRryMayjYvsY458F9UbHVCRE5FZfW8hZkbk15faTfTiV89NvsN116ZkLiXN8qiKT",
+   "label": "3.LP provision",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "5Xmc8PjEomLNXt5yLg4ND6pQ3Tw5y1PvYsF9cJpsiLbNg9gqGraDq3imoQoxPYhN2NUDNqGaGfu37fnY1WJ4MPbL",
+   "label": "3.crank-before-trades",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "1dV9M1s3C5Z1MSR2pjH42cgXNMaPT59Jv4sF9o7neXg5mNBQKyMx2ezbEPD4FojV4mqae8fSV8V7FLxtqj116em",
+   "label": "3.trade bob sell 10.000000",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "2NhEUYFSpAqHT9xf581f4NdcfasBECFK13swkEuJzwQz5Y4Qcvo9N2ZxG85iYqDf2acJsUm78cPpdqF7YY7n5LTA",
+   "label": "3.trade alice buy 2.500000",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "2S389n4VbA99xDTccKbzMok34xe8LvztL9p9NxVZCtiPG5gTH4RuA1zaJBNHwxFNX5krqR6YbK2sQjgkkZU6hqdi",
+   "label": "3.trade alice buy 2.500000",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "4jU5AYx7AUFLywwLPMNTQwwtmAMbX69wySre3Yw3hTWQN43fxZWWQXKJ1BUXvAzesn9epwq13os2brwxSc6SQYhG",
+   "label": "3.trade alice buy 2.500000",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "4AXPf28JpM9biyeV5zeFMH2RGpTQsTEGRJ42boAnPKGfr66EoJaZtiPBZ5qWSDXFZKXm8UVJHta6hyAvZuB3SLEf",
+   "label": "3.trade alice buy 2.500000",
+   "step": "3.risk-controller+opens",
+   "err": null
+  },
+  {
+   "signature": "ZobAkPe8pM9mSnCyQipJgk7vHsbtn5x5caFAHci1oUe8ASYP5CwVWgfygCrjiD7Gf54Vwmuoty4PZYfnjpoSPu5",
+   "label": "4.refreshLeg alice+bob",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "46Zf85G1qXrHmkpsWmSzjrosfWvcxZ2tVe2QjnkTrJdWnVHJp4P7cVV8Ufx3pDecvpakjhVEm2fJqPFz4BZAJ6Ek",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "2y2179yra6iTsSKYGBH1E2sdUX5gwpEmQ6vhpjWDVt6J7JuygMNxoJVBFGfLmgLH5Jwy4a8oDNUuDuy3X1RpDRyZ",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "65X6U9YNzJn3EdwW6rtym2SpHUWGAtEtBgEBvdKZveMb34F2dGbK6aHotTjtBLBw3MX4mNMYLUSapRCzu3Ymjd8o",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "41w3SAwwNUK7SijnqeUQ6hweXwM5TrN38MxfobxosnkXNrc4AjYMfCJajXfKwMqHAgSZn5GoYdz7WfgiYEVbaSJb",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "j9xW3HhSR6hWcYncCmCAYwN2WwM8WNHG9CEx1wHYRKmkkF4kewJ57ezyfRJ6sutEervdRrs7BhruTwc1iGYBsJ6",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "3QReid4H9tuKMwzCqMoCfPQsfFNE1o5a74wFTnTcCQMHWnvutwoHWeyRX3cpEkHX6a9yqjVHCYFrkR3zhPKft5nm",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4gxCxhWD2yvppy8Suv1rkkdJaYhWXYmMb839oG28d7m5Zz9tK1rSdZMLEbiwqE65qfukUQzGS38GXbU66baWgxNA",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "jz6TW9rtUxTBfAxezfNAU4XadWX2dDkyY2ChYtQTSukJJFS9PTLV5Q2fyYSS6qKc8rbT6jC8JLh2cbrCtShJbdA",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "3A27Rh29YTCvJNqoReBsXEXCV5yQjyDraapq3xbbDFBrL1ZuFz7X8XnxpGgQyBamv88k2KQkYvx9eaw8tyVE9wQo",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4jJtndGZtbgpWgELLwdKfBVZT9MLqW5TMrbPR69qKh8ynkzKbeWJGXRZTYjpfLd8soCKhPr84tzAHhnfwDNP76XH",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "5qV4jhD2Xv3yycnkNZWWExxYPnvAhF7xvJWpsEi9cg9p5HHyUnev7kMG1zUSoTCjzhb7NuBwoM5XDfLaDDcWbHN7",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4rnWvW5M6F75xWXgyExqRMA6Ee7kMG4Ss3wv5C2iHK31aZ3ZoxCnkXchwF9FqkGP1BGfjFwwa2vXXb5Mu2jE35uD",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4GWARye7iz8uXtL4JdY16vCBqDkjpsavD7aAjZanWBY2webRBPJXnzgxsSwyXMvVspJN4sJMVJUWi3ooLsqWkEWa",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "3bHVDpsRz8wndGvhYgkVyWM245E2xt8vwF4VyZt4Rbc6RYjv1CucZK2jJ5KRDYboX7J69yk1jUVqqhidtF8HbBuf",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "2fM1kKrgpCd2H1yp8Rw1M3E46yYrpArZfN8jXMDhtJoCuANfMu3g8kuYLhw8uMHufH9iqyhaHJ3ZTz9s3m4NXfDW",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4uKs59bVrS9caLgnhgsuiU56ibSqHgCnTrKwFdU8cj8vavWcms3uyGYMEPKmrUUkZ51H6bSogedWaVjpmRZxQuHK",
+   "label": "4.flat.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "4sk1g2h6KLEAZCs6Ce2kDEzUsMJgnRfAM833zyUuRyKPtgikEYLjhN8XLETJxYaUQeNuaC5rau9jYMMxxm8zD9jJ",
+   "label": "4.refreshLeg alice+bob",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "hyVod7j5QHLQG16ktNq1VjZ5uJL7u51M5dWA9ZXejonoSH6rqaNFqXM69gosCAMvmX47PAATw4ACdDPw5MU6dEJ",
+   "label": "4.refreshLeg alice+bob",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "3JG7A8fh5SPGeb5dyXjfBd4fLJK824WizjFubTHQMC5HC9o3v8fAUA35uZAxTpFsqGbNWAtzzkYHCd9znzTCipZN",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "DFppaYKYHzG3hrC5sWT3wwxHBJoSaqDbJwSZPgCmHQPWprRno1WjYGnyfSr5eNzM4YsS7gFFnrHcELNZkSYarMg",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "5CjYUA9xBbNTAMDiihoDkm41iq2fAWkjux9Rw45kAmLraMZeu7NKp8AyMqDiRECuTPhvGq2EksQVgiBMgqpieicU",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "2oEtKv9RgrxtmuuxgQaYWkyuTQDznmPH3A4673XcV5bUSwz9qdVW4KGHikQwioikee8eg5mBUBUeWoDzWWetSdcM",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "5jK2WiJwjch2Lw9wvVJN8r3ijpBq2V37Ac5jF6cuoySD7PfNssc2Htqf1K7abUoyZsNsaFJaWF1oPgqQAzW5B49V",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "ro65D6F9gwLkreZP7tEKXYzK5mJKmvuHJGMfwD7wzsatkPFPC3zjJThTuzrrCQ2hSVgjoh3EwUs71PaL7YtGsEm",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "2nXDf5i1wTYXiGActzKX5kmvaf66j5jgswyowPrpqxqbPBw7X9gwsGygqraeRYY9UKm6QKVnGw8p7w9NtjCysmCo",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "41ntRjSGaZmdCWYSeFPsHh2Vueg5cNThH8eoZBgjDbyUCcjcx3LXKebZ9g7Vdc9PPAB9TLaPffEPDd9ubaVEoJ9H",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "5J9Xjui5VC9QJyBksJXLpiwgig7DSRrVPryeTSvAhw9DTzqktNGNWVrU2Ros1Vb3B12AdTjWBQEBQZvxbzFzRZUV",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "3ePCrnhL3m3udjgpgXCXCgdy8KJKZ23XGTZrovQf57PBvpC5pArHEPXDRLZEi242QDvA6Nynm9WtgBs3mnnVD76E",
+   "label": "4.move.crank",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "txpENdKTrRfXT2N9VnQrBPXM8yxqJd2UxFeQSimx9VFCy15Rfd7tTxwJ6emqsgMToTiZxWJn3qfmv47AReC4DxL",
+   "label": "4.refreshLeg alice+bob",
+   "step": "4.funding-via-relay",
+   "err": null
+  },
+  {
+   "signature": "5ajfrkfHENAdMhed69YnXYFgt4Kb8AFt4AJwZ63g63oLDUGdVUATu3PmfY5kYH4YrbCXnaJN6XnLgUqN3JEKQUEn",
+   "label": "5.alice.crank",
+   "step": "5.close",
+   "err": null
+  },
+  {
+   "signature": "SaZ5Cax255irjVxmMhFb9TmDDYtPjYq1gmh3DrcH59jSwosmGyjwJCwnRtygmNW1Tsybcsa9Ayo5JEHrNhh9wNf",
+   "label": "5.alice.fullExit",
+   "step": "5.close",
+   "err": null
+  },
+  {
+   "signature": "Myx4RHATcGiCYrMxyu2FSvAb2bVSxwLkUEJ4KzozBx6vXpdiitQmbZCMgmgpTu3t4Jm3HuZCoutj7Amcig2eb28",
+   "label": "5.bob.crank",
+   "step": "5.close",
+   "err": null
+  },
+  {
+   "signature": "2As8v5DD2UN5Uq2mSar89pwBnioxVQYCACcoN3hDuDEu6tPhP34FcdyXaV8NfKH6n2fs4TAxSnyhTxz5emzqBx85",
+   "label": "5.bob.fullExit",
+   "step": "5.close",
+   "err": null
+  },
+  {
+   "signature": "66dhmUqCgu6y22mM5paWzejQrhYq52naY4hQ9NEpWarL8RpJcaZuFxSdhmrumtqBdSKfhPz86XwQ32WuCX24rXs3",
+   "label": "6.alice.withdraw",
+   "step": "6.withdraw",
+   "err": null
+  },
+  {
+   "signature": "QSKwfvpG5gN6B3CLcyTYqLk8AjyGQSr2bz3SJ8tp2ZLWaiAATfo8qDhsXauDr4gJH6iEA3huaVPzYrRzRqmgkp5",
+   "label": "6.bob.withdraw",
+   "step": "6.withdraw",
+   "err": null
+  },
+  {
+   "signature": "2RNyEX5k9kTXWnCoiLKDGRvsCBFfgF1giFGLcUjXKWXno7kmAoiywqbYDMyfwe3ee2RXS3i192rkvbQiNyErczuS",
+   "label": "6.LP.lpWithdraw",
+   "step": "6.withdraw",
+   "err": null
+  },
+  {
+   "signature": "z6o12sTFiHFJTwkwod5VdWtJVfVzBrj5HRJY4kdkb36v4HpAV657n4Dd6XvYGEDKLxEUCeFWQtLL3TQT3ykN4Ex",
+   "label": "6.RX_L.lpWithdraw-all-refused",
+   "step": "6.withdraw",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 1037
+     }
+    ]
+   }
+  },
+  {
+   "signature": "44HLNhToobN2p1xChaAMxnzHVsev6THCU15rkkWMgNtVEULTbcQruiW89r7o3yqF9mV5jKX7TTaJzrLZWfDp1KEa",
+   "label": "6.RX_L.lpWithdraw",
+   "step": "6.withdraw",
+   "err": null
+  },
+  {
+   "signature": "3fLKeWwZD5d7nZtAepYFyX7kS6nP35W77BHgJseL2q68NqtjHMQLML5nSkyqcypjhdz79upPYukGkatbY5G24Upi",
+   "label": "6.RX_S.lpWithdraw-all-refused",
+   "step": "6.withdraw",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 1037
+     }
+    ]
+   }
+  },
+  {
+   "signature": "34Us1pXm47hm3Gz7ge4FtHH5NzrCgMzmB385tTpmwQtyN6D2odGyZA8Hkw25hFS12NahhZztD4WBM5UoXofqwfm8",
+   "label": "6.RX_S.lpWithdraw",
+   "step": "6.withdraw",
+   "err": null
+  },
+  {
+   "signature": "2oHqjxgzoDLR73YrYaAkHcAvjkfz9Ju4dEtuing7VVEq5wMrqm6RC2SgHVjZ2Xa4K67cisz6nnhkxRU4RvheC2ae",
+   "label": "9.crank-wrong-root",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 975
+     }
+    ]
+   }
+  },
+  {
+   "signature": "1PFQTFYhmfuuJpLPSwZyCZP2gknrNn8pPj3aWm4JYNnd7UkApTgx5EHPh25wrbX8xNxK81NhqccT6ombckgguVz",
+   "label": "9.crank-wrong-version-cfg",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 968
+     }
+    ]
+   }
+  },
+  {
+   "signature": "v5PEorfWunF3AZnfyLkhVLqnibNcwXUbZQhPKBkzMgkbUGmuVNX3Ap8cRBL22Ls2yvaX9zJgQim18eDbZgRYqVy",
+   "label": "9.trade-without-receivers",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     1,
+     "InvalidInstructionData"
+    ]
+   }
+  },
+  {
+   "signature": "4A98xzj9gZ5VZjq1eZny6EJQRe5UhSzkTk9bCNDkeLewV7KTSagBpbL49HErvyhEcjYLr9EQMg8NSeUqKutf8sau",
+   "label": "9.trade-wrong-receivers",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 1021
+     }
+    ]
+   }
+  },
+  {
+   "signature": "2vezw8HGnSf889x2CTnMuBR3MxDHD2ah4AHyEGSFJ2vnpKZ6uHQt2t6SeMWpcJruTvdJPGT8HLwVBXmD9MM4oy2G",
+   "label": "9.initRelay-chainlink-981",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     2,
+     {
+      "Custom": 981
+     }
+    ]
+   }
+  },
+  {
+   "signature": "5EEvmYbUmbgaxpHWVpHSEJ99v8XTnMpbab7sDUtFyc5ERxEQEH2f6C9eeq4g3WUU3xNxw89DeN3STxdaD8eXy4mi",
+   "label": "9.initRoot-notUpgradeAuth-980",
+   "step": "9.negative-probes",
+   "err": {
+    "InstructionError": [
+     1,
+     {
+      "Custom": 980
+     }
+    ]
+   }
+  }
+ ],
+ "programs": {
+  "core": "BtWwPpGRNRAkYD4ug5P1asKH8YoLt68hEHmNtPnvEdSV",
+  "vault": "Ei7ZWUqzQWCzwzDnufcNzVJcNE87SfJoSWUoUFkmVNNr",
+  "insurance": "A2VY6d4aUYgXVmPNX8W749WLWLVcbqFyw1kNW1rtLcXg",
+  "reward": "EWNE8fzPtwji2r3rsaYk96h9VjhmCqKMjKy2STg8KSCk",
+  "riskController": "6FpBdHrnJYUXHp5kjfhVrQJmDZ9ryJKeCyjbR3zFgHZb",
+  "launcher": "8yCAHkXsg2wsQHuEWLsZxtwYShqGBmkaRvwKRvx9TXKh",
+  "feedRelay": "HUYdE4xYEgxnqTj6PHL8i2hnwsdvBobR2Ze3dtXcMmyY"
+ },
+ "accounts": {
+  "dex": "4mAB8UB2Qh4xg4CcR5UfCWr6nJfyBs3mcZP4dsHWFRec",
+  "market": "D9uKopampi2XJJz58wHSWgdPsm9xAAbjcXsm9JpYhvhH",
+  "record": "HbMFgLHw2RdM2GJW8Cg5EGbMDrzQddE215N7fR1QJFZQ",
+  "relayCfg": "2mSdDukiaRRFP5rHcNbBBssPQPiBN62CqGUxte5vTsUZ",
+  "rcCfg": "VDXD6dzRaRBTzNYAGSmb46tjs5gyZmTZq2LfaU5hsTM",
+  "lp": "3CANBwi2NChjHxGpALsPgci9VxKcCco57gR2uGU1qT2e",
+  "rxL": "DRzcRRX1NxJQfHAJmXKSso5RchdbpKzjqFSHUBLK6Qp",
+  "rxS": "H5JvBZgDwv6P8NSEWscCCrkugLwtj3RCiTjAL4ZbHjsK",
+  "pfl-alice": "42WJ6u5xSGs5yV7XXRGvgXhwUjoCqTcaVRkTK3DQSwhU",
+  "pfl-bob": "GSU8XjqqWHPNbokVFeyJMt4Kt3Vjd4RP7XMFnKBGpsZU",
+  "launcherCfg": "DDFoVshCFqUCsnwBpcviy6MXvbjvSVcjdauGh3Ct1Nu2"
+ },
+ "dexTotalRewards": [
+  {
+   "label": "before-1-market",
+   "slot": 143,
+   "totalRewards": "0"
+  },
+  {
+   "label": "after-1-market",
+   "slot": 146,
+   "totalRewards": "0"
+  },
+  {
+   "label": "before-2-participants",
+   "slot": 146,
+   "totalRewards": "0"
+  },
+  {
+   "label": "after-2-participants",
+   "slot": 150,
+   "totalRewards": "0"
+  },
+  {
+   "label": "before-3-risk-controller+opens",
+   "slot": 150,
+   "totalRewards": "0"
+  },
+  {
+   "label": "after-3-risk-controller+opens",
+   "slot": 159,
+   "totalRewards": "4500000"
+  },
+  {
+   "label": "before-4-funding-via-relay",
+   "slot": 159,
+   "totalRewards": "4500000"
+  },
+  {
+   "label": "after-4-funding-via-relay",
+   "slot": 293,
+   "totalRewards": "4500000"
+  },
+  {
+   "label": "before-5-close",
+   "slot": 293,
+   "totalRewards": "4500000"
+  },
+  {
+   "label": "after-5-close",
+   "slot": 297,
+   "totalRewards": "6004500"
+  },
+  {
+   "label": "before-6-withdraw",
+   "slot": 297,
+   "totalRewards": "6004500"
+  },
+  {
+   "label": "after-6-withdraw",
+   "slot": 304,
+   "totalRewards": "6004500"
+  },
+  {
+   "label": "before-9-negative-probes",
+   "slot": 304,
+   "totalRewards": "6004500"
+  },
+  {
+   "label": "after-9-negative-probes",
+   "slot": 310,
+   "totalRewards": "6004500"
+  }
+ ],
+ "coreFundingNetE6Final": "-326",
+ "markPriceFinal": "150450000",
+ "relayFinal": {
+  "cumFundE6": "326",
+  "crankCount": "30"
+ },
+ "actors": {
+  "alice": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+  "bob": "86GmKA1uppFtcrxKwCKeiu3jN4aHzTemFc5ZWxLdSno8",
+  "payer": "5rbRtcXCx1yLXf5C8SFQfaDPp3YJ722L6r3QrFPsQDhy",
+  "creator": "3RgW2764pQjANbFKkkY2WGCmycV6ErnrCMKXRurC3zNR"
+ },
+ "expectedTrades": [
+  {
+   "signature": "1dV9M1s3C5Z1MSR2pjH42cgXNMaPT59Jv4sF9o7neXg5mNBQKyMx2ezbEPD4FojV4mqae8fSV8V7FLxtqj116em",
+   "label": "3.trade bob sell 10.000000",
+   "who": "bob",
+   "trader": "86GmKA1uppFtcrxKwCKeiu3jN4aHzTemFc5ZWxLdSno8",
+   "side": "short",
+   "qty": "10000000"
+  },
+  {
+   "signature": "2NhEUYFSpAqHT9xf581f4NdcfasBECFK13swkEuJzwQz5Y4Qcvo9N2ZxG85iYqDf2acJsUm78cPpdqF7YY7n5LTA",
+   "label": "3.trade alice buy 2.500000",
+   "who": "alice",
+   "trader": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+   "side": "long",
+   "qty": "2500000"
+  },
+  {
+   "signature": "2S389n4VbA99xDTccKbzMok34xe8LvztL9p9NxVZCtiPG5gTH4RuA1zaJBNHwxFNX5krqR6YbK2sQjgkkZU6hqdi",
+   "label": "3.trade alice buy 2.500000",
+   "who": "alice",
+   "trader": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+   "side": "long",
+   "qty": "2500000"
+  },
+  {
+   "signature": "4jU5AYx7AUFLywwLPMNTQwwtmAMbX69wySre3Yw3hTWQN43fxZWWQXKJ1BUXvAzesn9epwq13os2brwxSc6SQYhG",
+   "label": "3.trade alice buy 2.500000",
+   "who": "alice",
+   "trader": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+   "side": "long",
+   "qty": "2500000"
+  },
+  {
+   "signature": "4AXPf28JpM9biyeV5zeFMH2RGpTQsTEGRJ42boAnPKGfr66EoJaZtiPBZ5qWSDXFZKXm8UVJHta6hyAvZuB3SLEf",
+   "label": "3.trade alice buy 2.500000",
+   "who": "alice",
+   "trader": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+   "side": "long",
+   "qty": "2500000"
+  },
+  {
+   "signature": "SaZ5Cax255irjVxmMhFb9TmDDYtPjYq1gmh3DrcH59jSwosmGyjwJCwnRtygmNW1Tsybcsa9Ayo5JEHrNhh9wNf",
+   "label": "5.alice.fullExit",
+   "who": "alice",
+   "trader": "4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj",
+   "side": "short",
+   "qty": "10000000"
+  },
+  {
+   "signature": "2As8v5DD2UN5Uq2mSar89pwBnioxVQYCACcoN3hDuDEu6tPhP34FcdyXaV8NfKH6n2fs4TAxSnyhTxz5emzqBx85",
+   "label": "5.bob.fullExit",
+   "who": "bob",
+   "trader": "86GmKA1uppFtcrxKwCKeiu3jN4aHzTemFc5ZWxLdSno8",
+   "side": "long",
+   "qty": "10000000"
+  }
+ ],
+ "expectedZeroTradeLabels": [
+  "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"
+ ],
+ "relayCranks": [
+  "tu6DkKHbFwcoHgg29rPwy55omDxXfyGnpE3uac7hepwVvX2k5Z6QeqszqeCbxSPAQbZDcuYgDgZ1sgoiXH7wYDi",
+  "5Xmc8PjEomLNXt5yLg4ND6pQ3Tw5y1PvYsF9cJpsiLbNg9gqGraDq3imoQoxPYhN2NUDNqGaGfu37fnY1WJ4MPbL",
+  "46Zf85G1qXrHmkpsWmSzjrosfWvcxZ2tVe2QjnkTrJdWnVHJp4P7cVV8Ufx3pDecvpakjhVEm2fJqPFz4BZAJ6Ek",
+  "2y2179yra6iTsSKYGBH1E2sdUX5gwpEmQ6vhpjWDVt6J7JuygMNxoJVBFGfLmgLH5Jwy4a8oDNUuDuy3X1RpDRyZ",
+  "65X6U9YNzJn3EdwW6rtym2SpHUWGAtEtBgEBvdKZveMb34F2dGbK6aHotTjtBLBw3MX4mNMYLUSapRCzu3Ymjd8o",
+  "41w3SAwwNUK7SijnqeUQ6hweXwM5TrN38MxfobxosnkXNrc4AjYMfCJajXfKwMqHAgSZn5GoYdz7WfgiYEVbaSJb",
+  "j9xW3HhSR6hWcYncCmCAYwN2WwM8WNHG9CEx1wHYRKmkkF4kewJ57ezyfRJ6sutEervdRrs7BhruTwc1iGYBsJ6",
+  "3QReid4H9tuKMwzCqMoCfPQsfFNE1o5a74wFTnTcCQMHWnvutwoHWeyRX3cpEkHX6a9yqjVHCYFrkR3zhPKft5nm",
+  "4gxCxhWD2yvppy8Suv1rkkdJaYhWXYmMb839oG28d7m5Zz9tK1rSdZMLEbiwqE65qfukUQzGS38GXbU66baWgxNA",
+  "jz6TW9rtUxTBfAxezfNAU4XadWX2dDkyY2ChYtQTSukJJFS9PTLV5Q2fyYSS6qKc8rbT6jC8JLh2cbrCtShJbdA",
+  "3A27Rh29YTCvJNqoReBsXEXCV5yQjyDraapq3xbbDFBrL1ZuFz7X8XnxpGgQyBamv88k2KQkYvx9eaw8tyVE9wQo",
+  "4jJtndGZtbgpWgELLwdKfBVZT9MLqW5TMrbPR69qKh8ynkzKbeWJGXRZTYjpfLd8soCKhPr84tzAHhnfwDNP76XH",
+  "5qV4jhD2Xv3yycnkNZWWExxYPnvAhF7xvJWpsEi9cg9p5HHyUnev7kMG1zUSoTCjzhb7NuBwoM5XDfLaDDcWbHN7",
+  "4rnWvW5M6F75xWXgyExqRMA6Ee7kMG4Ss3wv5C2iHK31aZ3ZoxCnkXchwF9FqkGP1BGfjFwwa2vXXb5Mu2jE35uD",
+  "4GWARye7iz8uXtL4JdY16vCBqDkjpsavD7aAjZanWBY2webRBPJXnzgxsSwyXMvVspJN4sJMVJUWi3ooLsqWkEWa",
+  "3bHVDpsRz8wndGvhYgkVyWM245E2xt8vwF4VyZt4Rbc6RYjv1CucZK2jJ5KRDYboX7J69yk1jUVqqhidtF8HbBuf",
+  "2fM1kKrgpCd2H1yp8Rw1M3E46yYrpArZfN8jXMDhtJoCuANfMu3g8kuYLhw8uMHufH9iqyhaHJ3ZTz9s3m4NXfDW",
+  "4uKs59bVrS9caLgnhgsuiU56ibSqHgCnTrKwFdU8cj8vavWcms3uyGYMEPKmrUUkZ51H6bSogedWaVjpmRZxQuHK",
+  "3JG7A8fh5SPGeb5dyXjfBd4fLJK824WizjFubTHQMC5HC9o3v8fAUA35uZAxTpFsqGbNWAtzzkYHCd9znzTCipZN",
+  "DFppaYKYHzG3hrC5sWT3wwxHBJoSaqDbJwSZPgCmHQPWprRno1WjYGnyfSr5eNzM4YsS7gFFnrHcELNZkSYarMg",
+  "5CjYUA9xBbNTAMDiihoDkm41iq2fAWkjux9Rw45kAmLraMZeu7NKp8AyMqDiRECuTPhvGq2EksQVgiBMgqpieicU",
+  "2oEtKv9RgrxtmuuxgQaYWkyuTQDznmPH3A4673XcV5bUSwz9qdVW4KGHikQwioikee8eg5mBUBUeWoDzWWetSdcM",
+  "5jK2WiJwjch2Lw9wvVJN8r3ijpBq2V37Ac5jF6cuoySD7PfNssc2Htqf1K7abUoyZsNsaFJaWF1oPgqQAzW5B49V",
+  "ro65D6F9gwLkreZP7tEKXYzK5mJKmvuHJGMfwD7wzsatkPFPC3zjJThTuzrrCQ2hSVgjoh3EwUs71PaL7YtGsEm",
+  "2nXDf5i1wTYXiGActzKX5kmvaf66j5jgswyowPrpqxqbPBw7X9gwsGygqraeRYY9UKm6QKVnGw8p7w9NtjCysmCo",
+  "41ntRjSGaZmdCWYSeFPsHh2Vueg5cNThH8eoZBgjDbyUCcjcx3LXKebZ9g7Vdc9PPAB9TLaPffEPDd9ubaVEoJ9H",
+  "5J9Xjui5VC9QJyBksJXLpiwgig7DSRrVPryeTSvAhw9DTzqktNGNWVrU2Ros1Vb3B12AdTjWBQEBQZvxbzFzRZUV",
+  "3ePCrnhL3m3udjgpgXCXCgdy8KJKZ23XGTZrovQf57PBvpC5pArHEPXDRLZEi242QDvA6Nynm9WtgBs3mnnVD76E",
+  "5ajfrkfHENAdMhed69YnXYFgt4Kb8AFt4AJwZ63g63oLDUGdVUATu3PmfY5kYH4YrbCXnaJN6XnLgUqN3JEKQUEn",
+  "Myx4RHATcGiCYrMxyu2FSvAb2bVSxwLkUEJ4KzozBx6vXpdiitQmbZCMgmgpTu3t4Jm3HuZCoutj7Amcig2eb28"
+ ],
+ "activate": "tu6DkKHbFwcoHgg29rPwy55omDxXfyGnpE3uac7hepwVvX2k5Z6QeqszqeCbxSPAQbZDcuYgDgZ1sgoiXH7wYDi",
+ "launch": "5d2gg7mZZ8rmsSbUKmk7vT8ZhQZS7hPY9yYmttunK6PpEP45igvph44dPNHRxqBYDbzt43Y13FbLmQzFK82G8SU1",
+ "landingFundE6": [
+  {
+   "slot": 161,
+   "dt": 7,
+   "fundE6": "16"
+  },
+  {
+   "slot": 166,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 171,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 176,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 181,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 186,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 191,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 196,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 201,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 206,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 211,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 216,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 221,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 226,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 231,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 236,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 243,
+   "dt": 7,
+   "fundE6": "16"
+  },
+  {
+   "slot": 248,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 253,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 258,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 263,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 268,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 273,
+   "dt": 5,
+   "fundE6": "11"
+  },
+  {
+   "slot": 278,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 283,
+   "dt": 5,
+   "fundE6": "12"
+  },
+  {
+   "slot": 288,
+   "dt": 5,
+   "fundE6": "11"
+  }
+ ],
+ "logHeldCranks": 0
+}
