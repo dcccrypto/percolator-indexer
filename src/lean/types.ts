@@ -162,12 +162,12 @@ export interface LeanMarketStatusChange {
 export interface PositionContext {
   /** wallet that owns a Core portfolio (from the `portfolio_open` event that created it) */
   ownerOfPortfolio(portfolio: string): string | null;
-  /** slot of an earlier recorded StartWindDown of this market, or null */
+  /** slot of a recorded StartWindDown of this market, or null (the first one: the market stays wound down) */
   windDownSlot(slab: string): number | null;
   /**
    * Signed net size (long +, short -) of ONE portfolio on the market, from the `fill` events this store recorded for it strictly before `at`
    * (their trade rows give the side and size). null = the size cannot be established with certainty: the history is not known complete,
-   * a recorded liquidation / unresolved fill touches the portfolio or the market, the portfolio was the short or LP side of a fill that has no row of its own,
+   * a recorded liquidation of the market (its ADL cuts every leg on the other side) / unresolved fill touches the portfolio or the market, an RC Split / Drain moved it, the portfolio was the short or LP side of a fill that has no row of its own,
    * or another event of it sits in the same slot. The decoder then writes no row.
    */
   netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;

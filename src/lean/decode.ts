@@ -767,13 +767,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
     const owner = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
-    // wind-down evidence: a StartWindDown of this market earlier in this transaction, else one recorded earlier
+    // wind-down evidence: a StartWindDown of this market earlier in this transaction, or a recorded one in an EARLIER slot (the ingest looks one up and records it when the
+    // clear is not known to follow one). The instruction alone is no evidence: Core's handleClearDeadLeg (TradeAndLiqOps.lean:382) accepts STATUS_ACTIVE and STATUS_WINDDOWN.
+    // The market's windDownSlot is not used: the deployed Core (a653dcf) never writes it (StartWindDown only sets the status; the live market reads status 1, windDownSlot 0).
     const sameTxWindDown = locs.some((x) => x.seq < l.seq && isCore(x) && x.ix.data[0] === CORE_OP.StartWindDown && x.ix.accounts[0] === a[1]);
-    // or the market's own windDownSlot (current account, fetched by the ingest for a clear not known to be on a wound-down market): StartWindDown sent as its own transaction is never listed.
-    // A clear on a market that was wound down only LATER has windDownSlot > tx.slot; same slot is not told apart, so it does not count.
-    const mkView = readMarket(snap(a[1]).post) ?? readMarket(snap(a[1]).pre);
-    const stateWindDown = mkView !== null && mkView.status !== 0 && mkView.windDownSlot > 0n && mkView.windDownSlot < BigInt(tx.slot);
-    const windDown = sameTxWindDown || stateWindDown || (ctx?.windDownSlot(a[1]) ?? Infinity) <= tx.slot;
+    const windDown = sameTxWindDown || (ctx?.windDownSlot(a[1]) ?? Infinity) < tx.slot;
     // the RiskController's SyncRec of this portfolio in the same transaction logs the record it clamped (raw basis before / after)
     const sync = locs.map((x) => (isRc(x.ix) && x.ix.data[0] === RC_OP.SyncRec && x.ix.accounts[2] === a[2] && x.ix.accounts[3] === a[1] ? frameEvents(x).find((e) => e.tag === 157) : undefined)).find((e) => e !== undefined);
     let size: bigint | null = legPre ? legPre.rawBasis - (legPost ? legPost.rawBasis : 0n) : null;

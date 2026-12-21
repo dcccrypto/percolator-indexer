@@ -56,8 +56,11 @@ async function main() {
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
         if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
-        else if (full && !r.fetchErrors.length && !r.truncated) { behind = false; store.deleteMeta("catchup"); if (rereadPending) { store.finishReread(); rereadPending = false; } }
-        if (first && !r.fetchErrors.length && !r.truncated) store.setMeta("backfilled", new Date().toISOString());
+        else if (full && !r.fetchErrors.length && !r.truncated) {
+          store.deleteMeta("catchup");
+          const e = store.endCleanFullPass(first, rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
+          rereadPending = e.reread; behind = e.behind;
+        }
         lastPass = Date.now(); passes++; lastErr = "";
         if (r.fetchErrors.length) {
           const f = r.fetchErrors[0], prev = failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? Date.now(); failures.set(f.signature, { n, since });

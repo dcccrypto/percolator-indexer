@@ -156,28 +156,19 @@ describe("F15 wind-down close in the history", () => {
     expect(await run(async (s) => addFill(s, { sig: "same", slot: 535365336, pfl: portfolio, wallet, side: "long", size: "1" }))).toEqual([]); // order inside the slot unknown
   });
 
-  it("a StartWindDown sent alone, then a separate close: the later close still gets its row (the market's own windDownSlot says it was wound down)", async () => {
+  it("the market's own state is no evidence: the real devnet reading (status 1, windDownSlot 0) of a clear with no StartWindDown known gives no row (the ingest-level case is in windDownReview2.test.ts)", async () => {
     const store = new LocalLeanStore(":memory:");
     complete(store);
     await replay(store, txs.slice(0, 2));
+    const real = new Uint8Array(Buffer.from(fs.readFileSync(path.join(DIR, "market-7BYQ.b64"), "utf8"), "base64"));
+    expect(real[4]).toBe(1); // STATUS_WINDDOWN
+    expect(Buffer.from(real).readBigUInt64LE(96)).toBe(0n); // the deployed Core never writes windDownSlot
     const t = closeTx({ noWindDown: true });
-    const mk = marketBytes({ marketId: 1n });
-    mk[4] = 1; // STATUS_WINDDOWN
-    mk.set(le64(535365000n), 96); // windDownSlot: an earlier, separate transaction
-    const st = (k: string) => (k === market ? { post: mk } : undefined);
-    // without the market state the clear is not known to be a wind-down: no row, and the event says so
-    const d0 = decodeLeanTransaction(parsed(t), programs, noState, store.positionContext());
+    const d0 = decodeLeanTransaction(parsed(t), programs, (k) => (k === market ? { post: real } : undefined), store.positionContext());
     expect(d0.events.find((e) => e.kind === "dead_leg_cleared")!.detail).toMatchObject({ wind_down: false });
     expect(d0.trades).toEqual([]);
-    await recordLeanTransaction(parsed(t), programs, st, store.deps());
-    expect(closeRows(store)).toEqual([[CLOSE_SIG, "20000", "fills_net+evt_sync"]]);
-    // a market wound down only LATER does not turn an active-market clear into a wind-down close
-    const store2 = new LocalLeanStore(":memory:");
-    complete(store2);
-    await replay(store2, txs.slice(0, 2));
-    mk.set(le64(535365999n), 96);
-    await recordLeanTransaction(parsed(t), programs, st, store2.deps());
-    expect(closeRows(store2)).toEqual([]);
+    await recordLeanTransaction(parsed(t), programs, (k) => (k === market ? { post: real } : undefined), store.deps());
+    expect(closeRows(store)).toEqual([]);
   });
 
   it("the re-read is the service's, not the opener's: another tool opening the DB first changes nothing; the flag is set only after a clean full pass", () => {

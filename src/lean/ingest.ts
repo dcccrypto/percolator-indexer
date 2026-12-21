@@ -25,6 +25,7 @@
  */
 import fs from "node:fs";
 import { decodeLeanTransaction } from "./decode.js";
+import { CORE_OP, readMarket } from "./layout.js";
 import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
 import type { AccountSnap, LeanDecoded, LeanPrograms, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
@@ -118,6 +119,8 @@ export interface IngestReport {
 }
 
 const noState: StateReader = () => undefined;
+/** how many transactions of a market back a StartWindDown is looked for when a clear is not known to follow one */
+const WIND_DOWN_LOOKBACK = 100;
 
 /** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
 export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
@@ -145,6 +148,23 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
+  const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number): Promise<void> => {
+    if (opts.deps?.positionContext?.windDownSlot(market) != null) return;
+    const list = (await rpc("getSignaturesForAddress", [market, { limit: WIND_DOWN_LOOKBACK, before, commitment }])) as Array<{ signature: string; slot: number; err: unknown }>;
+    for (const s of list) {
+      if (s.err || s.slot >= beforeSlot) continue; // a same-slot StartWindDown is not told apart from one after the clear
+      const r = (await rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
+      if (!r) return;
+      const t = leanTxFromParsed(s.signature, r);
+      if (!t.instructions.some((i) => programs.core.has(i.programId) && i.data[0] === CORE_OP.StartWindDown && i.accounts[0] === market)) continue;
+      const { recordLeanTransaction } = await import("../services/leanRecorder.js");
+      const rec = await recordLeanTransaction(t, programs, noState, opts.deps!);
+      accumulate(report, rec.decoded);
+      opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot });
+      return;
+    }
+  };
   for (const [signature, info] of ordered) {
     if (opts.skip?.(signature)) continue;
     report.signatures.push(signature);
@@ -170,11 +190,18 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     const tx = leanTxFromParsed(signature, resp);
     let states: StateReader = noState;
     if (opts.headState !== false) {
-      const first = decodeLeanTransaction(tx, programs, noState);
-      // plus the market of a ClearDeadLeg not known to be on a wound-down market: a StartWindDown sent as its own transaction is never listed, the market's own windDownSlot tells
+      const first = decodeLeanTransaction(tx, programs, noState, opts.deps?.positionContext);
+      // a ClearDeadLeg not known to follow a StartWindDown: that StartWindDown may have been sent as its own transaction, which touches only the market and is never listed
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
       const need = [...new Set([...first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
+      if (!opts.dry && opts.deps) {
+        for (const m of new Set(clears)) {
+          const view = readMarket(states(m)?.post);
+          if (!view || view.status === 0) continue; // still active now: it was active at the clear
+          await recordEarlierWindDown(m, signature, tx.slot);
+        }
+      }
     }
     if (opts.dry || !opts.deps) {
       const d = decodeLeanTransaction(tx, programs, states);
