@@ -10,7 +10,7 @@ trap cleanup EXIT
 fail() { echo "SMOKE FAIL (indexer): $*"; echo "--- container logs"; docker logs "$NAME" 2>&1 | tail -60; exit 1; }
 GEN=EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG; P=11111111111111111111111111111111
 echo "{\"schema\":\"percolator-lean-stack/1\",\"network\":\"devnet\",\"genesisHash\":\"$GEN\",\"dex\":\"$P\",\"programs\":{\"percolator\":{\"id\":\"$P\"},\"percolator_vault\":{\"id\":\"$P\"},\"insurance_module\":{\"id\":\"$P\"},\"reward_module\":{\"id\":\"$P\"},\"launcher\":{\"id\":\"$P\"},\"feed_relay\":{\"id\":\"$P\"},\"risk_controller\":{\"id\":\"NOT_DEPLOYED\"}}}" > "$T/config/stack-manifest.public.json"
-node "$HERE/fake-rpc.mjs" $RPC_PORT $GEN >/dev/null 2>&1 & STUB=$!; sleep 1
+node "$HERE/fake-rpc.mjs" $RPC_PORT $GEN >/dev/null 2>&1 & STUB=$!; for _ in $(seq 1 30); do curl -s -m 1 -d '{"id":1,"method":"getGenesisHash"}' "http://127.0.0.1:$RPC_PORT/" >/dev/null && break; sleep 0.5; done
 echo "http://127.0.0.1:$RPC_PORT/secret-path-$RANDOM$RANDOM" > "$T/secrets/rpc-url"; chmod 644 "$T"/secrets/* "$T"/config/*
 docker run -d --name "$NAME" --network host --tmpfs /data:uid=10001,gid=10001,mode=0755 \
   -v "$T/secrets:/run/secrets:ro" -v "$T/config:/config:ro" \
