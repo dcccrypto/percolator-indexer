@@ -164,8 +164,13 @@ export interface PositionContext {
   ownerOfPortfolio(portfolio: string): string | null;
   /** slot of an earlier recorded StartWindDown of this market, or null */
   windDownSlot(slab: string): number | null;
-  /** signed net size (long +, short -) of the owner's recorded non-liquidation fills on the market; null when it cannot be known (a liquidation row exists) */
-  netPosition(owner: string, slab: string): bigint | null;
+  /**
+   * Signed net size (long +, short -) of ONE portfolio on the market, from the `fill` events this store recorded for it strictly before `at`
+   * (their trade rows give the side and size). null = the size cannot be established with certainty: the history is not known complete,
+   * a recorded liquidation / unresolved fill touches the portfolio or the market, the portfolio was the short or LP side of a fill that has no row of its own,
+   * or another event of it sits in the same slot. The decoder then writes no row.
+   */
+  netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;
 }
 
 export interface LeanDecoded {

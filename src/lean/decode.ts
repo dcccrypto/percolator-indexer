@@ -769,7 +769,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const owner = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
     // wind-down evidence: a StartWindDown of this market earlier in this transaction, else one recorded earlier
     const sameTxWindDown = locs.some((x) => x.seq < l.seq && isCore(x) && x.ix.data[0] === CORE_OP.StartWindDown && x.ix.accounts[0] === a[1]);
-    const windDown = sameTxWindDown || (ctx?.windDownSlot(a[1]) ?? Infinity) <= tx.slot;
+    // or the market's own windDownSlot (current account, fetched by the ingest for a clear not known to be on a wound-down market): StartWindDown sent as its own transaction is never listed.
+    // A clear on a market that was wound down only LATER has windDownSlot > tx.slot; same slot is not told apart, so it does not count.
+    const mkView = readMarket(snap(a[1]).post) ?? readMarket(snap(a[1]).pre);
+    const stateWindDown = mkView !== null && mkView.status !== 0 && mkView.windDownSlot > 0n && mkView.windDownSlot < BigInt(tx.slot);
+    const windDown = sameTxWindDown || stateWindDown || (ctx?.windDownSlot(a[1]) ?? Infinity) <= tx.slot;
     // the RiskController's SyncRec of this portfolio in the same transaction logs the record it clamped (raw basis before / after)
     const sync = locs.map((x) => (isRc(x.ix) && x.ix.data[0] === RC_OP.SyncRec && x.ix.accounts[2] === a[2] && x.ix.accounts[3] === a[1] ? frameEvents(x).find((e) => e.tag === 157) : undefined)).find((e) => e !== undefined);
     let size: bigint | null = legPre ? legPre.rawBasis - (legPost ? legPost.rawBasis : 0n) : null;
@@ -777,8 +781,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     let evidence: "fills_net+evt_sync" | "fills_net" | "state" | null = size !== null ? "state" : null;
     let why: string | null = null;
     if (size === null && windDown && owner && ctx) {
-      const net = ctx.netPosition(owner, a[1]);
-      if (net === null) why = "a recorded liquidation of this trader on the market: the fills do not give the position";
+      const net = ctx.netPosition(a[2], a[1], { slot: tx.slot, signature: tx.signature });
+      if (net === null) why = "the recorded fills of this portfolio are not known to be its whole position (history incomplete, a liquidation / unresolved / short-side / LP-side fill, or a same-slot event)";
       else if (net === 0n) why = "recorded fills net to zero: no position to attribute";
       else if (sync && sync.fields.recBefore !== (net < 0n ? -net : net)) why = `RiskController record ${sync.fields.recBefore} != recorded fills net ${net}`;
       else {
@@ -1120,16 +1124,22 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
+    // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
+    // TradeWithMatcher [dex, taker, takerOwner, lpPfl, matcher, ctx, markets..]); a position of one of them can no longer be read from fills
+    const x = locs.find((y) => y.ixIndex === u.ixIndex && y.innerIndex === u.innerIndex);
+    const ac = x?.ix.accounts ?? [];
+    const scope = u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
+    const pfl = scope.pfl.filter((p): p is string => !!p);
     out.events.push({
       signature: tx.signature,
       ix_index: u.ixIndex,
       inner_index: u.innerIndex,
       kind: "unresolved_fill",
-      slab_address: null,
+      slab_address: scope.slab ?? null,
       actor: null,
       subject: null,
       amount: null,
-      detail: { op: u.op, reason: u.reason },
+      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}) },
       slot: tx.slot,
       block_time: blockTime,
     });

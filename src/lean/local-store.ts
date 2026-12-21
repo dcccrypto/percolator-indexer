@@ -28,32 +28,53 @@ export class LocalLeanStore {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
     this.migrate();
   }
-  /** Existing stores: add trades.kind when missing, and (once) schedule the wind-down closes recorded as events only for a re-read. */
+  /** Existing stores: add trades.kind when missing. Nothing else happens at open: a tool or test that opens the DB first must not consume the re-read below. */
   private migrate(): void {
     const cols = (this.db.prepare("PRAGMA table_info(trades)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("kind")) this.db.exec("ALTER TABLE trades ADD COLUMN kind TEXT");
-    if (this.getMeta("winddown_close_v1") === null) {
-      // transactions that started a wind-down or cleared a leg were decoded before these rows were enriched: drop their two event rows and forget the transaction, so the next (full) pass decodes it again (every other writer is idempotent)
-      const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')";
-      const r = this.db.prepare(`DELETE FROM seen WHERE signature IN (${sigs})`).run();
-      this.db.exec(`DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')`);
-      if (Number(r.changes) > 0 && this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
-      this.setMeta("winddown_close_v1", new Date().toISOString());
-    }
   }
+  /**
+   * Re-read of the transactions decoded before the wind-down close existed (market_winddown / dead_leg_cleared events written without owner and size,
+   * unresolved_fill markers written without the portfolios they concern). Called by the SERVICE at start-up, i.e. by the process that runs the new code:
+   * drops those event rows and the `seen` marks of their transactions and sets `catchup`, so the next full pass decodes them again (every other writer is idempotent).
+   * The persisted flag `winddown_close_v2` is set by finishReread() only after such a pass ran clean to the end, so an interrupted pass repeats at the next start,
+   * whichever process opened the DB first. Returns true when a re-read is (still) pending.
+   */
+  startReread(): boolean {
+    if (this.getMeta("winddown_close_v2") !== null) return false;
+    const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
+    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')`);
+    if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
+    return true;
+  }
+  /** the full pass after startReread() ended clean: the re-read is done */
+  finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
   /** Lookups of what this store recorded earlier (see PositionContext). */
   positionContext(): PositionContext {
     const owner = this.db.prepare("SELECT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND actor IS NOT NULL ORDER BY slot LIMIT 1");
     const wd = this.db.prepare("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
-    const liq = this.db.prepare("SELECT 1 FROM trades WHERE trader=? AND slab_address=? AND is_liquidation=1 LIMIT 1");
-    const fills = this.db.prepare("SELECT side, size FROM trades WHERE trader=? AND slab_address=? AND is_liquidation=0 AND kind IS NULL AND size IS NOT NULL");
+    const q = (sql: string) => this.db.prepare(sql);
+    const liquidated = q("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? AND slot<=? AND (subject=? OR json_extract(row,'$.detail.takeover_portfolio')=?) LIMIT 1");
+    const unresolvedFill = q("SELECT 1 FROM lean_events WHERE kind='unresolved_fill' AND slot<=? AND (json_extract(row,'$.detail.portfolios') IS NULL OR EXISTS (SELECT 1 FROM json_each(json_extract(row,'$.detail.portfolios')) WHERE value=?)) AND (slab_address IS NULL OR slab_address=?) LIMIT 1");
+    // the portfolio was the short side of a bilateral fill (the row is the long side's) or the LP side of a matcher / RC fill: its leg changed with no row of its own
+    const otherSide = q("SELECT 1 FROM lean_events WHERE kind='fill' AND slab_address=? AND slot<=? AND ((json_extract(row,'$.detail.short_portfolio')=? AND json_extract(row,'$.detail.via') IS NULL) OR json_extract(row,'$.detail.lp_portfolio')=?) LIMIT 1");
+    const lastClear = q("SELECT MAX(slot) s FROM lean_events WHERE kind='dead_leg_cleared' AND subject=? AND slab_address=? AND slot<=? AND signature<>?");
+    const sameSlot = q("SELECT 1 FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot=? LIMIT 1");
+    const fillEvents = q("SELECT COUNT(*) c FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot>? AND slot<?");
+    const fills = q("SELECT t.side side, t.size size FROM lean_events e JOIN trades t ON t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.leg_index=json_extract(e.row,'$.detail.fill_ordinal') WHERE e.kind='fill' AND e.subject=? AND e.slab_address=? AND e.slot>? AND e.slot<? AND t.is_liquidation=0 AND t.kind IS NULL AND t.size IS NOT NULL");
     return {
       ownerOfPortfolio: (p) => (owner.get(p) as { actor: string } | undefined)?.actor ?? null,
       windDownSlot: (slab) => (wd.get(slab) as { s: number | null } | undefined)?.s ?? null,
-      netPosition: (who, slab) => {
-        if (liq.get(who, slab)) return null;
+      netPosition: (pfl, slab, at) => {
+        // the fills are only a position when they are all of it: history read from the start (a full backfill, nothing given up on), nothing that moved this portfolio without a row
+        if (this.getMeta("backfilled") === null || this.skipped() > 0) return null;
+        if (liquidated.get(slab, at.slot, pfl, pfl) || unresolvedFill.get(at.slot, pfl, slab) || otherSide.get(slab, at.slot, pfl, pfl)) return null;
+        const c = (lastClear.get(pfl, slab, at.slot, at.signature) as { s: number | null }).s ?? -1;
+        if (sameSlot.get(pfl, slab, at.slot) || (c >= 0 && sameSlot.get(pfl, slab, c))) return null; // order inside a slot is not recorded
+        const rows = fills.all(pfl, slab, c, at.slot) as { side: string; size: string }[];
+        if (rows.length !== (fillEvents.get(pfl, slab, c, at.slot) as { c: number }).c) return null; // a fill event without its trade row
         let n = 0n;
-        for (const f of fills.all(who, slab) as { side: string; size: string }[]) n += f.side === "long" ? BigInt(f.size) : f.side === "short" ? -BigInt(f.size) : 0n;
+        for (const f of rows) n += f.side === "long" ? BigInt(f.size) : f.side === "short" ? -BigInt(f.size) : 0n;
         return n;
       },
     };

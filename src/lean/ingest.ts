@@ -171,7 +171,9 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     let states: StateReader = noState;
     if (opts.headState !== false) {
       const first = decodeLeanTransaction(tx, programs, noState);
-      const need = [...new Set(first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address))];
+      // plus the market of a ClearDeadLeg not known to be on a wound-down market: a StartWindDown sent as its own transaction is never listed, the market's own windDownSlot tells
+      const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
+      const need = [...new Set([...first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
     }
     if (opts.dry || !opts.deps) {

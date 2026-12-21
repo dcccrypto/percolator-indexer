@@ -71,7 +71,7 @@ export const PV_RECEIPT_SIZE = 152;
 export const DexOff = { magic: 0, quoteMint: 8, vaultPda: 40, nextMarketId: 72, vaultBalance: 88, totalCapital: 96, totalRewards: 120 } as const;
 
 export const MktOff = {
-  magic: 0, status: 4, marketId: 8, dex: 16, oracleAuth: 48, markPrice: 80, lastOracleSlot: 88, imBps: 128, mmBps: 136, liqFeeBps: 144,
+  magic: 0, status: 4, marketId: 8, dex: 16, oracleAuth: 48, markPrice: 80, lastOracleSlot: 88, windDownSlot: 96, imBps: 128, mmBps: 136, liqFeeBps: 144,
   tradeFeeBps: 152, maxMoveBps: 160, maxOi: 168, oiLong: 208, oiShort: 216, rewardAccrued: 304, rewardRecipient: 312,
 } as const;
 
@@ -153,6 +153,8 @@ export interface MarketView {
   dex: string;
   oracleAuth: string;
   status: number;
+  /** slot StartWindDown set (0 while the market was never wound down) */
+  windDownSlot: bigint;
   markPrice: bigint;
   imBps: bigint;
   mmBps: bigint;
@@ -196,6 +198,7 @@ export function readMarket(b: Uint8Array | null | undefined): MarketView | null 
     dex: keyAt(b, MktOff.dex),
     oracleAuth: keyAt(b, MktOff.oracleAuth),
     status: u8(b, MktOff.status),
+    windDownSlot: u64(b, MktOff.windDownSlot),
     markPrice: u64(b, MktOff.markPrice),
     imBps: u64(b, MktOff.imBps),
     mmBps: u64(b, MktOff.mmBps),

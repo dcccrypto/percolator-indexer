@@ -41,6 +41,7 @@ async function main() {
   const programs = programsFromJson({ core: id("percolator"), vault: id("percolator_vault"), insurance: id("insurance_module"), reward: id("reward_module"), riskController: id("risk_controller"), launcher: id("launcher"), feedRelay: id("feed_relay") });
   const sources = [stack.dex, id("launcher"), id("risk_controller")];
   const deps = store.deps();
+  let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
   let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
   const failures = new Map<string, { n: number; since: number }>(); // signature -> consecutive passes that could not fetch it, and since when
   const GIVE_UP_MS = Number(process.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
@@ -55,7 +56,7 @@ async function main() {
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
         if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
-        else if (full && !r.fetchErrors.length && !r.truncated) { behind = false; store.deleteMeta("catchup"); }
+        else if (full && !r.fetchErrors.length && !r.truncated) { behind = false; store.deleteMeta("catchup"); if (rereadPending) { store.finishReread(); rereadPending = false; } }
         if (first && !r.fetchErrors.length && !r.truncated) store.setMeta("backfilled", new Date().toISOString());
         lastPass = Date.now(); passes++; lastErr = "";
         if (r.fetchErrors.length) {
