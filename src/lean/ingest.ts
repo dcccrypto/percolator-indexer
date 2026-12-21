@@ -85,8 +85,14 @@ export interface IngestOptions {
   commitment?: "confirmed" | "finalized";
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
-  /** a signature the caller already ingested: not fetched, not decoded */
+  /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier). */
   skip?: (signature: string) => boolean;
+  /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
+  stopOnFetchError?: boolean;
+  /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature. Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
+  pageToEnd?: boolean;
+  /** a signature that failed on chain (nothing to decode): the caller can remember it so it is not listed again */
+  onFailedOnChain?: (signature: string, slot: number) => void;
   /** called for every decoded transaction (the CLI prints from here) */
   onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
 }
@@ -94,6 +100,8 @@ export interface IngestOptions {
 export interface IngestReport {
   /** signatures fetched, oldest first */
   signatures: string[];
+  /** true when a source still had unseen signatures beyond `maxPages` pages (the pass did not reach what was ingested before) */
+  truncated: boolean;
   /** newest signature seen: pass it as `--since` next time */
   newest: string | null;
   failedOnChain: number;
@@ -115,6 +123,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
   const commitment = opts.commitment ?? "confirmed";
   const bySig = new Map<string, { slot: number; err: unknown }>();
+  let truncated = false;
   for (const program of opts.sourceAddresses ?? leanProgramIds(programs)) {
     let before: string | undefined;
     for (let page = 0; page < (opts.maxPages ?? 10); page++) {
@@ -124,19 +133,22 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
       for (const s of list) bySig.set(s.signature, { slot: s.slot, err: s.err });
       if (list.length < limit) break;
+      if (!opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
+      if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
-  const report: IngestReport = { signatures: [], newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   for (const [signature, info] of ordered) {
     if (opts.skip?.(signature)) continue;
     report.signatures.push(signature);
     report.newest = signature;
     if (info.err) {
       report.failedOnChain++;
+      opts.onFailedOnChain?.(signature, info.slot);
       continue;
     }
     let resp: ParsedTxResponseLike | null;
@@ -144,10 +156,12 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       resp = (await rpc("getTransaction", [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
     } catch (e) {
       report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+      if (opts.stopOnFetchError) break;
       continue;
     }
     if (!resp) {
       report.fetchErrors.push({ signature, error: "getTransaction returned null (not yet available or pruned)" });
+      if (opts.stopOnFetchError) break;
       continue;
     }
     const tx = leanTxFromParsed(signature, resp);
@@ -169,6 +183,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       opts.onDecoded?.(r.decoded, { signature, slot: tx.slot });
     }
   }
+  report.truncated = truncated;
   return report;
 }
 

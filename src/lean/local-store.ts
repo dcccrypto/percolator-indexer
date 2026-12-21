@@ -1,7 +1,7 @@
 /**
  * Local (SQLite, node:sqlite) implementation of the Lean recorder writers + the read side of the history API.
- * For a self-hosted devnet indexer that has no Supabase: same rows the Supabase writers get, same idempotency keys
- * (trades: tx_signature + leg_index + slab_address; markets: slab_address; events: signature + ix_index + inner_index + kind).
+ * For a self-hosted devnet indexer that has no Supabase: the same rows the Supabase writers get, idempotent on
+ * keys: trades (tx_signature, leg_index, slab_address); markets slab_address; events (signature, ix_index, inner_index, kind); lp events (signature, ix_index).
  * Rows are stored as JSON next to the columns the API filters on; nothing is recomputed here (accounting lives in decode.ts).
  */
 import { DatabaseSync } from "node:sqlite";
@@ -31,6 +31,7 @@ export class LocalLeanStore {
   markSeen(sig: string, slot: number): void { this.db.prepare("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   setMeta(k: string, v: string): void { this.db.prepare("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }
   getMeta(k: string): string | null { return (this.db.prepare("SELECT v FROM meta WHERE k=?").get(k) as { v: string } | undefined)?.v ?? null; }
+  skipped(): number { return (this.db.prepare("SELECT COUNT(*) c FROM meta WHERE k LIKE 'skipped:%'").get() as { c: number }).c; }
   counts(): Record<string, number> {
     const n = (t: string) => (this.db.prepare(`SELECT COUNT(*) c FROM ${t}`).get() as { c: number }).c;
     return { trades: n("trades"), markets: n("markets"), events: n("lean_events"), lpVaultEvents: n("lp_vault_events"), transactions: n("seen") };

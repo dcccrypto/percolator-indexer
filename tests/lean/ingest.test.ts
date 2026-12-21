@@ -136,4 +136,45 @@ describe("programsFromJson", () => {
     expect(() => programsFromJson({ vault: ["V"] })).toThrow("core");
     expect(() => programsFromJson({ core: [1] })).toThrow("array of base58");
   });
+
+  it("stopOnFetchError: stops at the first transaction it cannot fetch, so nothing newer is recorded ahead of it", async () => {
+    const { rpc } = fakeRpc({ s1: { ixs: rcTrade(), slot: 5 }, s2: { ixs: rcTrade(), slot: 7 }, s3: { ixs: rcTrade(), slot: 9 } },
+      { getTransaction: (() => { let n = 0; return (p: unknown[]) => { if (p[0] === "s2") throw new Error("429"); n++; return parsedResp(rcTrade(), 5); }; })() });
+    const done: string[] = [];
+    const rep = await ingestLean({ rpc, programs, dry: true, headState: false, stopOnFetchError: true, onDecoded: (_d, i) => done.push(i.signature) });
+    expect(done).toEqual(["s1"]);
+    expect(rep.fetchErrors.map((f) => f.signature)).toEqual(["s2"]);
+  });
+
+  it("failed-on-chain signatures are handed to onFailedOnChain (so they are marked seen)", async () => {
+    const { rpc } = fakeRpc({ s1: { ixs: rcTrade(), slot: 5, err: { InstructionError: [0, "x"] } } });
+    const failed: string[] = [];
+    await ingestLean({ rpc, programs, dry: true, headState: false, onFailedOnChain: (sig) => failed.push(sig) });
+    expect(failed).toEqual(["s1"]);
+  });
+
+  it("more signatures than one page: pages back until a seen signature (or to the end with pageToEnd), and says truncated when maxPages runs out first", async () => {
+    const all = Array.from({ length: 25 }, (_, i) => ({ signature: `n${String(i).padStart(2, "0")}`, slot: 100 - i, err: null })); // newest first
+    const rpc: RpcCall = async (method, params) => {
+      if (method === "getSignaturesForAddress") {
+        if (params[0] !== CORE) return [];
+        const { before, limit } = params[1] as { before?: string; limit: number };
+        const start = before ? all.findIndex((x) => x.signature === before) + 1 : 0;
+        return all.slice(start, start + limit);
+      }
+      if (method === "getTransaction") return parsedResp(rcTrade(), 5);
+      throw new Error("unexpected " + method);
+    };
+    const seen = new Set<string>();
+    const run = (maxPages: number, pageToEnd = false) => ingestLean({ pageToEnd, rpc, programs, sourceAddresses: [CORE], dry: true, headState: false, limit: 10, maxPages, skip: (x) => seen.has(x), onDecoded: (_d, i) => seen.add(i.signature) });
+    const a = await run(2);
+    expect(a.truncated).toBe(true);
+    expect(a.signatures).toHaveLength(20);
+    const stuck = await run(5); // without pageToEnd the seen newest page hides the older ones: this is why the service switches to pageToEnd after a cut-short pass
+    expect(stuck.signatures).toHaveLength(0);
+    const b = await run(5, true);
+    expect(b.signatures).toHaveLength(5);
+    expect(b.truncated).toBe(false);
+    expect(seen.size).toBe(25);
+  });
 });
