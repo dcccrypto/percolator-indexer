@@ -1,21 +1,25 @@
 /**
  * PR #581 review round 3: N3 companion events of a transaction proven foreign (RC Trade / LaunchMarket / insurance init / relay),
- * N2 proxy (a vault op's Core CPI counts only one level below it and only with stack heights), owner-unknown retry, N6 boot guard.
+ * N2 proxy (a vault op's Core CPI counts only one level below it and only with stack heights), owner-unknown txs marked seen once, N6 boot guard.
  */
 import { describe, expect, it, vi } from "vitest";
+
+const mocked = vi.hoisted(() => ({ tx: null as unknown }));
+vi.mock("../../src/lean/tx.js", async (orig) => ({ ...(await orig<typeof import("../../src/lean/tx.js")>()), leanTxFromParsed: () => mocked.tx }));
 
 vi.mock("@percolatorct/shared", async (orig) => {
   const actual = await orig<typeof import("@percolatorct/shared")>();
   return { ...actual, getNetwork: vi.fn(() => "devnet"), getSupabase: vi.fn(() => ({})), captureException: vi.fn() };
 });
 
+import { ingestLean, type RpcCall } from "../../src/lean/ingest.js";
 import { decodeLeanTransaction } from "../../src/lean/decode.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { bindStoreDex } from "../../src/lean/config.js";
-import { ownerUnknownGate } from "../../src/lean/unknownGate.js";
 import type { LeanPrograms, PositionContext } from "../../src/lean/types.js";
 import { LAUNCHER, RC, coreIx, key, le64, log64, programs as basePrograms, synthTx, type SynthIx } from "./synth.js";
 
+const CORE_ADDR = key("CoreAddr");
 const STACK = key("StackDex");
 const FOREIGN = key("ForeignDex");
 const INS = key("ZinsMod");
@@ -80,14 +84,31 @@ describe("N2 proxy: a vault op's Core CPI counts only exactly one level below it
   });
 });
 
-describe("N2 residual: a transaction with an owner-unknown drop is read again, a bounded number of times", () => {
-  it("kept open for `max` passes, then seen; a transaction without unknowns is seen at once", () => {
-    const g = ownerUnknownGate(2);
-    expect([g.keepOpen("a", 1), g.keepOpen("a", 1), g.keepOpen("a", 1)]).toEqual([true, true, false]);
-    expect(g.keepOpen("b", 0)).toBe(false);
-    expect(ownerUnknownGate(0).keepOpen("a", 1)).toBe(false);
+describe("N2 residual: an owner-unknown transaction is marked seen like any other and reported once", () => {
+  it("pass 1 reports it (OWNER-UNKNOWN list) and marks it seen; pass 2 skips it, nothing is reported again", async () => {
+    const close = coreIx(14, [mkt]);
+    const t = synthTx([close], { noLogs: true, signature: "OwnerUnknownSig1" });
+    mocked.tx = t;
+    const store = new LocalLeanStore(":memory:");
+    store.setMeta("backfilled", "x");
+    const rpc: RpcCall = async (method) => {
+      if (method === "getSignaturesForAddress") return [{ signature: t.signature, slot: t.slot, err: null }];
+      if (method === "getTransaction") return { slot: t.slot, blockTime: t.blockTime, transaction: {}, meta: {} };
+      throw new Error("unexpected " + method);
+    };
+    const pass = () => ingestLean({ rpc, programs: scoped, sourceAddresses: [CORE_ADDR], limit: 100, deps: store.deps(), skip: (s) => store.seen(s),
+      onDecoded: (_d, info) => { store.markSeen(info.signature, info.slot); } });
+    const r1 = await pass();
+    expect(r1.ownerUnknown).toHaveLength(1);
+    expect(r1.ownerUnknown[0]!.signature).toBe("OwnerUnknownSig1");
+    expect(r1.ownerUnknownTxs).toBe(1);
+    expect(store.seen("OwnerUnknownSig1")).toBe(true);
+    const r2 = await pass();
+    expect(r2.signatures).toEqual([]);
+    expect(r2.ownerUnknown).toEqual([]);
+    expect(r2.ownerUnknownTxs).toBe(0);
   });
-  it("the second read, with the owning row recorded, decodes the instruction (no double rows: same keys)", () => {
+  it("with the owning row recorded the same instruction decodes (the recorded-history path is unchanged)", () => {
     const close = coreIx(14, [mkt]);
     const first = decodeLeanTransaction(synthTx([close], { noLogs: true }), scoped, () => undefined, none);
     expect(first.ownerUnknown).toHaveLength(1);

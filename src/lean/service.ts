@@ -17,7 +17,6 @@ import http from "node:http";
 import { ingestLean, programsFromJson } from "./ingest.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
-import { ownerUnknownGate } from "./unknownGate.js";
 import { bindStoreCluster, bindStoreDex, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
@@ -47,7 +46,6 @@ async function main() {
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
   let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
-  const unknownGate = ownerUnknownGate(Number(process.env.LEAN_OWNER_UNKNOWN_RETRIES ?? 3)); // a tx with an owner-unknown drop is read again by the next passes (the owning creation row may be recorded by then), a few times
   const failures = new Map<string, { n: number; since: number }>(); // signature -> consecutive passes that could not fetch it, and since when
   const GIVE_UP_MS = Number(process.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
   const MAX_FETCH_FAILS = Number(process.env.LEAN_MAX_FETCH_FAILS ?? 20);
@@ -57,7 +55,7 @@ async function main() {
         const first = store.getMeta("backfilled") === null, full = first || behind; // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
         // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
         const r = await ingestLean({ rpc, programs, sourceAddresses: sources, limit: full ? 1000 : 100, maxPages: full ? Number(process.env.LEAN_BACKFILL_PAGES ?? 300) : 40, pageToEnd: full, abortIfTruncated: !full, deps, headState: true, stopOnFetchError: true, fetchAhead: Number(process.env.LEAN_FETCH_AHEAD ?? 8),
-          skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { if (unknownGate.keepOpen(info.signature, d.ownerUnknown.length)) return; store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
+          skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
         // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
         if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
         if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
@@ -72,7 +70,7 @@ async function main() {
           lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${MAX_FETCH_FAILS}): ${f.error.slice(0, 120)}`);
           if (n >= MAX_FETCH_FAILS && Date.now() - since >= GIVE_UP_MS) { store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); failures.delete(f.signature); log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`); }
         }
-        for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit / retry list: distinct from the foreign-Dex skips
+        for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
         if (r.signatures.length) log(`pass ${passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       } catch (e) { lastErr = red(String((e as Error).message ?? e)).slice(0, 200); log(`pass failed: ${lastErr}`); }
       await sleep(behind ? 1000 : pollMs);
