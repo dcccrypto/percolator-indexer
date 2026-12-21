@@ -62,6 +62,12 @@ export interface LeanPrograms {
   launcher?: ReadonlySet<string>;
   /** FeedRelay v3: its crank CPIs Core UpdateOracle (price + funding carry) */
   feedRelay?: ReadonlySet<string>;
+  /**
+   * The stack's Dex account. When set, a Core instruction is decoded only if its own dex account (the position its ABI uses) is this
+   * key, so a transaction on another Dex of the same Core program that merely lists this one as an extra account records nothing.
+   * Unset (the `--programs` CLI file without a dex, unit tests) = no scoping.
+   */
+  dex?: string;
 }
 
 /** Everything the Lean programs do that is not a fill or a market row. Table: `lean_events` (migration 20261214160000). */
@@ -171,6 +177,12 @@ export interface PositionContext {
    * or another event of it sits in the same slot. The decoder then writes no row.
    */
   netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;
+  /**
+   * True when this store recorded the account as the stack's own (a market from its `market_created`, a portfolio from its `portfolio_open`;
+   * both are written only for the stack's dex). Used for the Core ops that carry no dex account (UpdateOracle, StartWindDown, CloseAccount,
+   * SetPortfolioMatcher). Absent = nothing is known, such an op is accepted only on same-transaction or account-state evidence.
+   */
+  ownsAccount?(account: string): boolean;
 }
 
 export interface LeanDecoded {
@@ -182,4 +194,8 @@ export interface LeanDecoded {
   lpVaultEvents: LpVaultEvent[];
   unresolved: LeanUnresolved[];
   ignored: LeanIgnored[];
+  /** instructions skipped because they belong to another Dex than `programs.dex` (a count, not rows: the ingest counts the transaction once) */
+  foreignDex: number;
+  /** the part of `foreignDex` that is NOT proven foreign: the account's ownership could not be established (no state, no same-transaction evidence, not in the store). Retry / audit these. */
+  ownerUnknown: Array<{ ixIndex: number; innerIndex: number; program: string; op: number; account: string | null }>;
 }

@@ -97,11 +97,20 @@ export function bindStoreCluster(store: { getMeta(k: string): string | null; set
   store.setMeta("genesis", cfg.genesis);
 }
 
+/** The store belongs to ONE dex (audit I-1, N6): the account lookups of the position context are not filtered by dex, so rows of another dex would be read as the stack's. */
+export function bindStoreDex(store: { getMeta(k: string): string | null; setMeta(k: string, v: string): void; recordedDexes(): string[] }, dex: string): void {
+  const d = store.getMeta("dex");
+  if (d !== null) { if (d !== dex) throw new Error(`the database belongs to another dex (${d.slice(0, 8)}...), this run is configured for ${dex.slice(0, 8)}...: refusing (use a fresh --db after a dex redeploy)`); return; }
+  const other = store.recordedDexes().find((x) => x !== dex); // a store from before this guard: its dex_init rows name the dex it holds
+  if (other) throw new Error(`the database already holds rows of another dex (${other.slice(0, 8)}...), this run is configured for ${dex.slice(0, 8)}...: refusing (use a fresh --db)`);
+  store.setMeta("dex", dex);
+}
+
 const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_DEPLOYED" && !isUnsetValue(p.id);
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any): { programs: Record<string, string>; sources: string[] } {
+export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string } {
   const need = (k: string): string => {
     const p = stack.programs?.[k];
     if (!isDeployed(p) || !B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
@@ -112,5 +121,5 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
   if (isDeployed(stack.programs.risk_controller)) programs.riskController = need("risk_controller");
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
-  return { programs, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };
+  return { programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };
 }

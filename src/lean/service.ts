@@ -17,7 +17,7 @@ import http from "node:http";
 import { ingestLean, programsFromJson } from "./ingest.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
-import { bindStoreCluster, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
+import { bindStoreCluster, bindStoreDex, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,8 +26,8 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources } = programsOf(stack);
-  const programs = programsFromJson(programIds);
+  const { programs: programIds, sources, dex } = programsOf(stack);
+  const programs = programsFromJson({ ...programIds, dex }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
   urls.forEach(addScrubs);
@@ -41,6 +41,7 @@ async function main() {
   if (!live.length) throw new Error("no RPC endpoint answered: cannot start");
   const store = new LocalLeanStore(arg("--db")!); // opened only after config AND every reachable endpoint passed the cluster check: a mis-pointed run leaves no database file behind
   bindStoreCluster(store, cfg);
+  bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
   const rpc = resilientRpc(live);
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
@@ -69,7 +70,8 @@ async function main() {
           lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${MAX_FETCH_FAILS}): ${f.error.slice(0, 120)}`);
           if (n >= MAX_FETCH_FAILS && Date.now() - since >= GIVE_UP_MS) { store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); failures.delete(f.signature); log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`); }
         }
-        if (r.signatures.length) log(`pass ${passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
+        for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
+        if (r.signatures.length) log(`pass ${passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       } catch (e) { lastErr = red(String((e as Error).message ?? e)).slice(0, 200); log(`pass failed: ${lastErr}`); }
       await sleep(behind ? 1000 : pollMs);
     }
