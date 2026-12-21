@@ -88,6 +88,18 @@ describe("program ids come from the manifest", () => {
   });
 });
 
+describe("review notes (PR 579 review)", () => {
+  it("UNSET-like placeholders are found whatever their case or padding", () => {
+    expect(unsetPaths({ a: "unset", b: " TBD ", c: "<from deploy plan>", d: "ChangeMe", e: "real" })).toEqual(["a", "b", "c", "d"]);
+  });
+  it("a manifest with no programs.risk_controller entry is refused (NOT_DEPLOYED must be explicit)", () => {
+    const m = JSON.parse(JSON.stringify(DEV)); delete m.programs.risk_controller;
+    expect(() => programsOf(m)).toThrow(/risk_controller/);
+    m.programs.risk_controller = { id: "NOT_DEPLOYED" };
+    expect(programsOf(m).programs.riskController).toBeUndefined();
+  });
+});
+
 describe("a database belongs to one cluster", () => {
   const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lean-idx-")), "x.sqlite");
   const cfg = (c: "devnet" | "mainnet-beta") => ({ cluster: c, genesis: GENESIS[c] });

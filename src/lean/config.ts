@@ -27,7 +27,7 @@ export function normalizeCluster(raw: unknown): LeanCluster | null {
   return null;
 }
 
-export const isUnsetValue = (v: unknown) => v === "UNSET" || (typeof v === "string" && /^<[^>]*>$/.test(v));
+export const isUnsetValue = (v: unknown) => typeof v === "string" && (/^\s*(unset|tbd|todo|changeme|not[_ -]?set)\s*$/i.test(v) || /^\s*<[^>]*>\s*$/.test(v));
 
 /** every path of the manifest that is still UNSET / a `<placeholder>` */
 export function unsetPaths(o: unknown, path = ""): string[] {
@@ -108,7 +108,8 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
     return p.id;
   };
   const programs: Record<string, string> = { core: need("percolator"), vault: need("percolator_vault"), insurance: need("insurance_module"), reward: need("reward_module"), launcher: need("launcher"), feedRelay: need("feed_relay") };
-  if (isDeployed(stack.programs?.risk_controller)) programs.riskController = need("risk_controller");
+  if (!stack.programs || !("risk_controller" in stack.programs)) throw new Error("the stack manifest has no programs.risk_controller entry (use id NOT_DEPLOYED to leave RiskController out of a release explicitly)"); // an absent entry is a typo, not a decision
+  if (isDeployed(stack.programs.risk_controller)) programs.riskController = need("risk_controller");
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
   return { programs, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };

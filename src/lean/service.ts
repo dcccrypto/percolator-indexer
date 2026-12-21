@@ -25,11 +25,9 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
-  const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened: a refused run leaves no file behind
+  const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
   const { programs: programIds, sources } = programsOf(stack);
   const programs = programsFromJson(programIds);
-  const store = new LocalLeanStore(arg("--db")!);
-  bindStoreCluster(store, cfg);
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
   urls.forEach(addScrubs);
@@ -41,6 +39,8 @@ async function main() {
     live.push(u);
   }
   if (!live.length) throw new Error("no RPC endpoint answered: cannot start");
+  const store = new LocalLeanStore(arg("--db")!); // opened only after config AND every reachable endpoint passed the cluster check: a mis-pointed run leaves no database file behind
+  bindStoreCluster(store, cfg);
   const rpc = resilientRpc(live);
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
