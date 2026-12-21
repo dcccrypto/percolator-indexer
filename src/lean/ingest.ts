@@ -83,6 +83,10 @@ export interface IngestOptions {
   /** after a first decode, fetch the CURRENT account of every market that has a fill row with an unknown fee, so RC fills can fall back to a tradeFeeBps estimate */
   headState?: boolean;
   commitment?: "confirmed" | "finalized";
+  /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
+  sourceAddresses?: string[];
+  /** a signature the caller already ingested: not fetched, not decoded */
+  skip?: (signature: string) => boolean;
   /** called for every decoded transaction (the CLI prints from here) */
   onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
 }
@@ -111,7 +115,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
   const commitment = opts.commitment ?? "confirmed";
   const bySig = new Map<string, { slot: number; err: unknown }>();
-  for (const program of leanProgramIds(programs)) {
+  for (const program of opts.sourceAddresses ?? leanProgramIds(programs)) {
     let before: string | undefined;
     for (let page = 0; page < (opts.maxPages ?? 10); page++) {
       const cfg: Record<string, unknown> = { limit, commitment };
@@ -128,6 +132,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], newest: null, failedOnChain: 0, fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   for (const [signature, info] of ordered) {
+    if (opts.skip?.(signature)) continue;
     report.signatures.push(signature);
     report.newest = signature;
     if (info.err) {

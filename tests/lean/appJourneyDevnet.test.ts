@@ -43,15 +43,24 @@ d("app journey on devnet: decoder replay (no account state)", () => {
   });
 
   it("the market is listed only at the Launcher activate: created unverified by the creator wallet, active at the activation tx", () => {
+    // The activation is the last landed tx that touches the launcher record AND carries a Launcher instruction. It is NOT "the last tx that touches the record":
+    // since RC v8c, InitRisk (Enable trading) reads the record as its 8th account, so the last record-touching tx is the RC's (facts.activate of older fixtures).
+    const rec = facts.accounts.record, launcherId = manifest.programs.launcher;
+    const touches = landed.filter((t) => t.tx.transaction.message.accountKeys.some((k: any) => (k.pubkey ?? k) === rec));
+    const hasLauncherIx = (t: any) => t.tx.transaction.message.instructions.some((i: any) => i.programId === launcherId);
+    const activate = touches.filter(hasLauncherIx).at(-1)!.signature;
+    expect(activate).not.toBe(facts.launch);
     const created = landed.filter((t) => dec.get(t.signature)!.markets.length > 0);
     expect(created.map((t) => t.signature)).toEqual([facts.launch]);
     const m = dec.get(facts.launch)!.markets[0];
     expect([m.row.deployer, m.row.slab_address, m.row.status]).toEqual([facts.actors.creator, facts.accounts.market, "unverified"]);
     const listing = landed.filter((t) => dec.get(t.signature)!.marketStatus.length > 0);
-    expect(listing.map((t) => t.signature)).toEqual([facts.activate]);
-    expect(dec.get(facts.activate)!.marketStatus[0].status).toBe("active");
-    expect(txs.find((t) => t.signature === facts.activate)!.slot).toBeGreaterThanOrEqual(txs.find((t) => t.signature === facts.launch)!.slot);
-    expect(events("market_activated").map((x) => x.sig)).toEqual([facts.activate]);
+    expect(listing.map((t) => t.signature)).toEqual([activate]);
+    expect(dec.get(activate)!.marketStatus[0].status).toBe("active");
+    expect(txs.find((t) => t.signature === activate)!.slot).toBeGreaterThanOrEqual(txs.find((t) => t.signature === facts.launch)!.slot);
+    expect(events("market_activated").map((x) => x.sig)).toEqual([activate]);
+    // the later record-touching tx (RC InitRisk, a v8c account) lists nothing and activates nothing
+    for (const t of touches) if (t.signature !== facts.launch && t.signature !== activate) { expect(dec.get(t.signature)!.marketStatus, t.signature).toEqual([]); expect(dec.get(t.signature)!.markets, t.signature).toEqual([]); }
   });
 
   it("one relay_crank event per landed crank; funding units == the relay's paid counter == minus Core's funding index", () => {
