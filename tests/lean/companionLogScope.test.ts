@@ -39,10 +39,11 @@ describe("companion sol_log_64_ tags are scoped by the emitting program", () => 
     expect(ev.map((e) => (e.detail as any).event)).toEqual(["EVT_RXINIT", "EVT_TOPUP", "EVT_REDEEM", "EVT_ROOT"]);
   });
 
-  it("a tag not defined for the emitting program is ignored, not mis-decoded", () => {
+  it("a tag not defined for the emitting program is UNKNOWN, not mis-decoded", () => {
     // 162 (EVT_DEP_SR) exists only in LongTailVault; 153 (EVT_CRANK) only in RiskController's range
-    expect(run([`Program ${RC} invoke [1]`, hex(162, 1, 2, 3, 4), `Program ${RC} success`])).toEqual([]);
-    expect(run([`Program ${LTV} invoke [1]`, hex(152, 1, 2, 3, 4), `Program ${LTV} success`])).toEqual([]);
+    const names = (ev: ReturnType<typeof run>) => ev.map((e) => (e.detail as any).event);
+    expect(names(run([`Program ${RC} invoke [1]`, hex(162, 1, 2, 3, 4), `Program ${RC} success`]))).toEqual(["UNKNOWN"]);
+    expect(names(run([`Program ${LTV} invoke [1]`, hex(152, 1, 2, 3, 4), `Program ${LTV} success`]))).toEqual(["UNKNOWN"]);
   });
 
   it("a CPI frame attributes the line to the inner program; an unconfigured program is ignored", () => {

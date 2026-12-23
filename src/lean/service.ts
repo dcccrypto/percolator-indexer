@@ -1,5 +1,5 @@
 /**
- * Self-hosted Lean indexer for a Lean stack (devnet or mainnet-beta, chosen by the stack manifest + LEAN_CLUSTER, see config.ts): polls the stack's Dex account + Launcher + RiskController programs, decodes with decode.ts, stores in SQLite
+ * Self-hosted Lean indexer for a Lean stack (devnet or mainnet-beta, chosen by the stack manifest + LEAN_CLUSTER, see config.ts): polls the stack's Dex account + Launcher + RiskController + vault + insurance programs, decodes with decode.ts, stores in SQLite
  * (local-store.ts) and serves the history over HTTP. Read-only on chain.
  *
  *   tsx src/lean/service.ts --stack <public stack manifest json> --db <file.sqlite> [--port 8791] [--poll-ms 30000]
@@ -86,7 +86,7 @@ async function main() {
       if (u.pathname === "/lean/events") return json(res, 200, { events: store.events({ actor: q.get("actor") ?? undefined, market: q.get("market") ?? undefined, kind: q.get("kind") ?? undefined, limit }) });
       json(res, 404, { error: "not found" });
     } catch (e) { json(res, 500, { error: red(String((e as Error).message ?? e)).slice(0, 200) }); }
-  }).listen(port, host, () => log(`lean indexer on http://${host}:${port}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
+  }).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
   void loop();
 }
 main().catch((e) => { console.error(`FATAL ${red(String(e?.message ?? e)).slice(0, 300)}`); process.exit(1); });

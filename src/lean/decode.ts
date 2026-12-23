@@ -34,6 +34,7 @@ import {
   TRADE_MODE,
   pflLBuys,
   VAULT_OP,
+  INS_OP,
   MAGIC,
   keyAt,
   readCtxQuotes,
@@ -43,9 +44,10 @@ import {
   u32,
   u64,
 } from "./layout.js";
-import { classifyRcFill, decodeCompanionLog64, type CompanionModule, type SolLog64Event } from "./events.js";
+import { classifyRcFill, decodeCompanionLog64, UNKNOWN_EVENT, type CompanionModule, type SolLog64Event } from "./events.js";
 
 const COMPANION_KIND = {
+  vault: "vault_module_event",
   reward: "reward_module_event",
   insurance: "ins_module_event",
   riskController: "risk_controller_event",
@@ -121,8 +123,8 @@ const CORE_DEX_OPS: ReadonlySet<number> = new Set([
  * (which Core checked against the dex) names it, or the recorded history knows it (`PositionContext.ownsAccount`). Else it is skipped.
  */
 const CORE_ACCOUNT_OPS: Readonly<Record<number, number>> = { [CORE_OP.UpdateOracle]: 0, [CORE_OP.StartWindDown]: 0, [CORE_OP.CloseAccount]: 0, [CORE_OP.SetPortfolioMatcher]: 0 };
-/** InsuranceModule op numbers and the dex account position of InitPool / Deposit */
-const INS_OP = { InitPool: 0, Deposit: 1 } as const;
+const INS_OPS: ReadonlySet<number> = new Set(Object.values(INS_OP));
+/** the dex account position of InitPool / Deposit */
 /** the account counts of those two ABIs (7 / 10): a shorter instruction is not that layout and is not judged */
 const insShaped = (ix: LeanIx): boolean => ix.accounts.length >= (ix.data[0] === INS_OP.InitPool ? 7 : 10);
 const INS_DEX_ACCOUNT = 3;
@@ -196,7 +198,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   });
   // the companion modules' log events, attributed to the instruction frame that emitted them (see events.ts `invokeSeq`)
   const companionModules = new Map<string, CompanionModule>();
-  for (const [mod, ids] of [["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault], ["launcher", programs.launcher], ["feedRelay", programs.feedRelay]] as const)
+  for (const [mod, ids] of [["vault", programs.vault], ["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault], ["launcher", programs.launcher], ["feedRelay", programs.feedRelay]] as const)
     for (const id of ids ?? []) companionModules.set(id, mod);
   const logEvents = decodeCompanionLog64(tx.logs, companionModules);
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
@@ -995,9 +997,19 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       case VAULT_OP.WithdrawVault: {
         if (!shape(l, name, 9, 4)) return;
         const burn = u64(d, 1);
-        const got = tokenChange(a[3]);
+        // [.., destToken @3, .., dexVault @8, tokenProgram @9]: this call's own payout, else the tx-wide change when no other vault op shares the destination
+        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 ? tokenChange(a[3]) : null);
         if (got === null || got < 0n) return void unresolved(l, name, "payout (dest token balance change) not in the transaction meta");
         mk("execute_redeem", a[2], got, burn);
+        break;
+      }
+      case VAULT_OP.SettleMaturedWithdrawVault: {
+        // permissionless: the accounts of Op 3 with an owner who does not sign; data is [9], the burn is the receipt's whole queued request
+        if (!shape(l, name, 1, 11)) return;
+        const pre = readPvReceipt(snap(a[1]).pre);
+        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 ? tokenChange(a[3]) : null);
+        if (got === null || got < 0n) return void unresolved(l, name, "payout (dest token balance change) not in the transaction meta");
+        mk("execute_redeem", a[2], got, pre ? pre.pendingWithdrawShares : null); // no receipt state: burn unknown, never guessed
         break;
       }
       case VAULT_OP.RequestWithdrawVault:
@@ -1006,9 +1018,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         break;
       case VAULT_OP.CancelWithdrawVault: {
         if (!shape(l, name, 1, 3)) return;
-        const pre = readPvReceipt(snap(a[1]).pre);
-        void pre;
-        mk("cancel_redeem", a[2], 0n, null);
+        // the newer vault logs the returned shares (EVT_PV_CANCEL_WITHDRAW); the older one logs nothing
+        mk("cancel_redeem", a[2], 0n, frameEvents(l).find((e) => e.tag === 66)?.fields.shares ?? readPvReceipt(snap(a[1]).pre)?.pendingWithdrawShares ?? null);
         break;
       }
       case VAULT_OP.InitVault:
@@ -1016,25 +1027,40 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         break;
       default:
         // SetVaultMatcher / VaultTakeoverLiquidate / Request- and CancelVaultAmmExit: no user-visible money fact (UNHANDLED by design)
-        out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "vault", op, name });
+        if (VAULT_NAMES[op] === undefined) unknownInstruction(l, "vault", op);
+        else out.ignored.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program: "vault", op, name });
     }
+  }
+  function vaultOpsNaming(account: string): number {
+    return locs.filter((x) => programs.vault?.has(x.ix.programId) && x.ix.accounts.includes(account)).length;
+  }
+  /** An opcode this build does not know (a newer program): stored and served as unknown, never dropped. */
+  function unknownInstruction(l: Loc, program: "core" | "vault" | "insurance", op: number): void {
+    event(l, "unknown_instruction", { detail: { program, program_id: l.ix.programId, op, accounts: l.ix.accounts, data_len: l.ix.data.length } });
   }
 
   // =====================================================================================================================
-  // Companion modules' own events (insurance tags 51-54, reward tags 41-44), read from the logs.
+  // Companion modules' own events (insurance tags 51-57, vault tags 65-66, reward tags 41-44, ...), read from the logs.
   // =====================================================================================================================
   function decodeCompanions(): void {
     for (const e of logEvents) {
-      if (e.module === "feedRelay") continue; // read by decodeRelay (halt / register / retire / holdNotActive; crank + live hold are ignored here)
-      const insurance = e.module === "insurance";
+      // read by decodeRelay (halt / register / retire / holdNotActive; crank + live hold are ignored here), except a tag it does not know
+      if (e.module === "feedRelay" && e.name !== UNKNOWN_EVENT) continue;
+      const frame = locs[e.invokeSeq]?.ix.programId === e.program ? locs[e.invokeSeq].ix : null;
+      if (e.module === "vault" && frame && outOfScope.has(frame)) continue; // another Dex's vault
+      // the withdraw-queue events name nobody: the receipt and its owner are accounts of the emitting instruction
+      const queue = frame && e.module === "vault" ? { receipt: frame.accounts[1], owner: frame.accounts[2] }
+        : frame && e.tag === 56 ? { receipt: frame.accounts[0], owner: frame.accounts[1] }
+        : frame && (e.tag === 55 || e.tag === 57) && e.module === "insurance" ? { receipt: frame.accounts[1], owner: frame.accounts[2] }
+        : null;
       out.events.push({
         signature: tx.signature,
         ix_index: -1,
         inner_index: e.logIndex,
         kind: COMPANION_KIND[e.module],
         slab_address: null,
-        actor: null,
-        subject: null,
+        actor: queue?.owner ?? null,
+        subject: queue?.receipt ?? null,
         amount: e.name === "EVT_INS_DEPOSIT" ? (e.fields.amount ?? null)?.toString() ?? null : e.name === "EVT_INS_WITHDRAW" ? (e.fields.payout ?? null)?.toString() ?? null : null,
         detail: { event: e.name, tag: e.tag, program: e.program, fields: Object.fromEntries(Object.entries(e.fields).map(([k, v]) => [k, v.toString()])) },
         slot: tx.slot,
@@ -1187,6 +1213,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         break;
       default:
         unresolved(l, name, `core op ${op} is not a live Core opcode (123 invalidInstruction on chain) or is not decoded`);
+        if (CORE_NAMES[op] === undefined && !foreignOnlyTx) unknownInstruction(l, "core", op);
     }
   }
   // RiskController v8 internal LP / receiver moves: one event per RC instruction, never a trade
@@ -1249,6 +1276,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     }
   }
   if (!foreignOnlyTx) {
+    for (const l of locs) {
+      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1 && !INS_OPS.has(l.ix.data[0]) && !outOfScope.has(l.ix)) unknownInstruction(l, "insurance", l.ix.data[0]);
+    }
     decodeRelay();
     decodeCompanions();
   }

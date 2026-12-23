@@ -23,8 +23,10 @@ Input adapters: `tx.ts` (`leanTxFromParsed` for a jsonParsed transaction, `state
 | core 4 UpdateOracle, 10 RefreshLeg | dispatch :670 | nothing (counted in `ignored`) | high volume, no user-visible fact |
 | vault 2 / 3 / 5 / 6 | `decodeVault` :542 | `lp_vault_events` `deposit` / `execute_redeem` / `request_redeem` / `cancel_redeem` (feeds `kpi_lp_depositors_weekly`) | deposit: ix amount + receipt shares POST-PRE; withdraw: dest token delta + burn |
 | vault 0 | `decodeVault` | `lean_events.vault_init` | accounts |
+| vault 9 SettleMaturedWithdraw | `decodeVault` | `lp_vault_events` `execute_redeem` | own payout transfer; burn = receipt PRE `pendingWithdrawShares`, unknown (null) without account state |
 | vault 1, 4, 7, 8 | `decodeVault` | nothing (`ignored`) | |
-| insurance module tags 51-54, reward 41-44; RiskController (152,161,165-168) and LongTailVault (161-168) tables scoped per emitting program | `decodeCompanions` :595 (`events.ts`) | `lean_events.ins_module_event` / `reward_module_event` | the modules' own `sol_log_64_` lines |
+| unknown core / vault / insurance opcode | `unknownInstruction` | `lean_events.unknown_instruction` | accounts and data length |
+| insurance module tags 51-57, vault 65-66, reward 41-44 (any other tag: `UNKNOWN`); RiskController (152,161,165-168) and LongTailVault (161-168) tables scoped per emitting program | `decodeCompanions` :595 (`events.ts`) | `lean_events.ins_module_event` / `reward_module_event` | the modules' own `sol_log_64_` lines |
 
 Anything a fill/liquidation needs and cannot prove (ctx rewritten, state missing, ...) becomes `LeanDecoded.unresolved` and an
 `unresolved_fill` marker event (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".

@@ -29,6 +29,9 @@ export function resetLeanEventStats(): void {
   failedTotal = 0;
 }
 
+/** kinds added by 20261223000000_lean_events_repin_kinds.sql */
+const REPIN_KINDS: ReadonlySet<string> = new Set(["vault_module_event", "unknown_instruction"]);
+
 /** Postgres undefined_table (42P01) or PostgREST "table not in schema cache" (PGRST205 / 404). */
 function isTableMissing(error: { code?: string; message?: string }): boolean {
   return error.code === "42P01" || error.code === "PGRST205" || /relation .*lean_events.* does not exist|Could not find the table/i.test(error.message ?? "");
@@ -37,7 +40,8 @@ function isTableMissing(error: { code?: string; message?: string }): boolean {
 /**
  * Write Lean events. Idempotent: upsert on (signature, ix_index, inner_index, network), duplicates ignored, so a re-delivered
  * or re-polled transaction writes nothing twice. A missing table (migration 20261214160000 not applied) drops the rows with one
- * loud error per 10 minutes; any other failure is counted, alerted and THROWN.
+ * loud error per 10 minutes. A kind CHECK violation (migration 20261223000000 not applied) drops only the rows of the newer kinds,
+ * loudly, and writes the rest. Any other failure is counted, alerted and THROWN.
  * @returns the number of rows submitted successfully.
  */
 export async function insertLeanEvents(rows: readonly LeanEventRow[]): Promise<number> {
@@ -63,6 +67,15 @@ export async function insertLeanEvents(rows: readonly LeanEventRow[]): Promise<n
           });
         }
         return 0;
+      }
+      const known = rows.filter((r) => !REPIN_KINDS.has(r.kind));
+      if (error.code === "23514" && known.length < rows.length) {
+        logger.error("lean_events rejects a newer kind: those rows are NOT recorded (apply supabase/migrations/20261223000000_lean_events_repin_kinds.sql)", {
+          metric: "indexer_lean_events_dropped_total",
+          dropped: rows.length - known.length,
+          code: error.code,
+        });
+        return insertLeanEvents(known);
       }
       throw writeFailed(rows.length, error.message, error.code, error);
     }
