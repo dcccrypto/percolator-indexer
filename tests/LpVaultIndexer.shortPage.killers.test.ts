@@ -1,13 +1,14 @@
 /**
  * Killers for LpVaultIndexer.shortPage.test.ts (vacuity check J-20261222-IDX-REPORT-LPVAULTSHORTPAGEVACUITY).
  *
- * The existing test kills "stop after the first page", but two mutants of syncRegistry's short-page walk survive it:
- *  - M2b: commit the cursor to the newest signature ENUMERATED (sigs[0]) instead of the newest one FOLDED. With a
- *    drain cap (maxSignaturesPerSync) smaller than the backlog behind a short page, the cursor jumps past
- *    signatures that were never read: their deposits are lost for good.
+ * The existing test kills "stop after the first page", but two mutants of syncRegistry survive it:
  *  - M3: treat a short page as end-of-history when the follow-up `before` call fails (catch + break). The window is
- *    folded and the cursor committed past the signatures the failed call should have returned.
- * Both are reached only with a short page, so the existing test never takes the path.
+ *    folded and the cursor committed past the signatures the failed call should have returned. Needs a short page
+ *    AND a failing follow-up call; the existing test never fails an RPC call.
+ *  - M2b: commit the cursor to the newest signature ENUMERATED (sigs[0]) instead of the newest one FOLDED. With a
+ *    drain cap (maxSignaturesPerSync) smaller than the backlog, the cursor jumps past unread signatures. The
+ *    existing test sets no drain cap. lp-vault-indexer-service.test.ts ("drains a backlog over several syncs") also
+ *    kills M2b; this test adds the drain cap combined with a short page and its `before` follow-up.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -72,15 +73,15 @@ describe("LpVaultIndexer short page: killers", () => {
   it("while draining a short-page backlog the cursor commits to the newest FOLDED signature, never past an unread one", async () => {
     const chain = new ShortPageChain();
     const store = new MemoryLpVaultStore();
-    const ix = new LpVaultIndexer({ chain, store, network: "devnet", programIds: ["PROG"], maxSignaturesPerSync: 1 });
+    const ix = new LpVaultIndexer({ chain, store, network: "devnet", programIds: ["PROG"], maxSignaturesPerSync: 2 });
     chain.add("s1");
     await ix.syncRegistry(REG); // cursor at s1
     for (const s of ["s2", "s3", "s4", "s5"]) chain.add(s);
-    chain.shortNext = true; // first page [s5, s4], follow-up [s3, s2]; only s2 is folded this pass
+    chain.shortNext = true; // first page [s5, s4], follow-up [s3, s2]; only s2, s3 are folded this pass
     const r = await ix.syncRegistry(REG);
     expect(r.backlog).toBe(4);
-    expect(r.signatures).toBe(1);
-    expect(await store.loadCursor("devnet", "REG")).toBe("s2");
+    expect(r.signatures).toBe(2);
+    expect(await store.loadCursor("devnet", "REG")).toBe("s3");
     for (let i = 0; i < 6; i++) await ix.syncRegistry(REG); // drain to quiet
     expect(await folded(store)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
     expect(await store.loadCursor("devnet", "REG")).toBe("s5");
