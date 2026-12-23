@@ -1,5 +1,6 @@
 #!/bin/bash
 # smoke.sh IMAGE [ROLE]   (ROLE = indexer (default) | obs-selftest | obs-selftest-nodsn)
+# An env SENTRY_DSN is always passed too: it must be ignored (events carry the file's key, and without a DSN file obs-selftest still exits 3).
 # Runs the image the way the host runs it: read-only root filesystem, /data and /tmp as the only writable paths, all capabilities dropped, secrets as 0400 files owned by
 # the service user, a stub RPC (answers only getGenesisHash) and a stub Sentry. indexer: the container must stay up for SMOKE_SECS, /health must answer (200 or 503), the
 # SQLite file must be created, no secret may appear in the logs, and no secret except the keyed RPC url may appear in any process environment (see entry.sh); its Sentry
@@ -22,11 +23,16 @@ echo "http://smokekey@127.0.0.1:$SENTRY_PORT/1" > "$T/secrets/sentry-dsn"
 node "$HERE/fake-sentry.mjs" $SENTRY_PORT "$T/sentry.log" >"$T/sentry.err" 2>&1 & SENTRY=$!
 for _ in $(seq 1 30); do curl -s -m 1 -o /dev/null -X POST "http://127.0.0.1:$SENTRY_PORT/probe" && break; sleep 0.3; done
 kill -0 "$SENTRY" 2>/dev/null || fail "the Sentry stub is not running: $(cat "$T/sentry.err" 2>/dev/null)"
+# the values to hunt for are listed BEFORE the files are handed to uid 10001 (the runner could not read them afterwards)
+WATCH="$T/watch.txt"; : > "$WATCH"
+for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 8 ] && { printf '%s\t%s\n' "$(basename "$f")" "$line" >> "$WATCH"; case "$(basename "$f")" in rpc-url|upstreams) printf '%s\t%s\n' "$(basename "$f")" "${line##*/}" >> "$WATCH" ;; esac; }; done < "$f"; done
+printf 'dsn-key\tsmokekey\n' >> "$WATCH"
+[ "$(wc -l < "$WATCH")" -ge 3 ] || fail "the watch list is empty: the secret scan would prove nothing"
 # the files as the host gives them: owned by the service user, read-only (0400). Without sudo (a laptop) world-readable instead.
 if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO find "$T/secrets" "$T/config" -type f -exec chmod 0400 {} +; $SUDO chmod 0500 "$T/secrets" "$T/config"; else find "$T/secrets" "$T/config" -type f -exec chmod 644 {} +; fi
 RUN_ROLE=$ROLE; [ "$ROLE" = obs-selftest-nodsn ] && RUN_ROLE=obs-selftest
 COMMON=(--name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" -v "$T/config:/config:ro"
-  -e "INDEXER_PORT=$PORT" -e LEAN_RPC_URL_FILE=/run/secrets/rpc-url -e LEAN_RPC_FALLBACKS=off)
+  -e "SENTRY_DSN=http://envkey@127.0.0.1:$SENTRY_PORT/1" -e "INDEXER_PORT=$PORT" -e LEAN_RPC_URL_FILE=/run/secrets/rpc-url -e LEAN_RPC_FALLBACKS=off)
 waitsentry() { for _ in $(seq 1 20); do grep -q "$1" "$T/sentry.log" 2>/dev/null && return 0; sleep 1; done; return 1; }
 
 case "$ROLE" in
@@ -54,22 +60,20 @@ done
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "container not running at the end"
 [ "$(docker inspect -f '{{.RestartCount}}' "$NAME")" = 0 ] || fail "container restarted"
 # read-only root filesystem really is read-only; /data is writable and holds the SQLite file
-docker exec "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable"
+[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$NAME")" = true ] || fail "the container was not started with a read-only root filesystem"
+docker exec -u 0 "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable, even for root"
 docker exec "$NAME" sh -c 'test -s /data/lean.sqlite' || fail "no SQLite file in /data"
-# secrets: not in the logs, not in the container's configured env, and (except the keyed rpc url, which entry.sh puts in the service env) not in any process env
+# secrets: not in the logs, the container's configured env, the Sentry payloads, and (except the keyed rpc url, which entry.sh puts in the service env) not in any process env
 docker logs "$NAME" > "$T/logs.txt" 2>&1
 docker inspect -f '{{json .Config.Env}}' "$NAME" > "$T/cfgenv.txt"
-docker exec "$NAME" bash -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
+docker exec "$NAME" sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
 [ -s "$T/procenv.txt" ] || fail "could not read the process environments (check cannot run)"
-for f in "$T"/secrets/*; do
-  while read -r line; do
-    [ ${#line} -ge 12 ] || continue
-    grep -qF -- "$line" "$T/logs.txt" && fail "a secret file's content appears in the logs ($(basename "$f"))"
-    grep -qF -- "$line" "$T/cfgenv.txt" && fail "a secret file's content is in the container config env ($(basename "$f"))"
-    [ "$(basename "$f")" = rpc-url ] && continue
-    grep -qF -- "$line" "$T/procenv.txt" && fail "a secret file's content is in a process environment ($(basename "$f"))"
-  done < "$f"
-done
+SEEN_RPC=0
+while IFS=$'\t' read -r name val; do
+  for w in logs.txt cfgenv.txt sentry.log.raw; do [ -f "$T/$w" ] && grep -qF -- "$val" "$T/$w" && fail "the content of $name is in $w"; done
+  case "$name" in rpc-url|upstreams) grep -qF -- "$val" "$T/procenv.txt" && SEEN_RPC=1 ;; *) grep -qF -- "$val" "$T/procenv.txt" && fail "the content of $name is in a process environment" ;; esac
+done < "$WATCH"
+[ "$SEEN_RPC" = 1 ] || fail "the keyed rpc url is not in the service env: the process-env check cannot see environments (or entry.sh changed)"
 waitsentry "obs: indexer started" || fail "the indexer's Sentry started event never arrived"
 grep -q "key=MISSING" "$T/sentry.log" && fail "an event arrived without the DSN key"
 echo "sentry: $(grep 'obs: indexer started' "$T/sentry.log" | head -1 | cut -c1-120)"

@@ -50,12 +50,32 @@ function start(dsn) {
   const authHeader = `Sentry sentry_version=7, sentry_key=${dsn.key}, sentry_client=percolator-obs/1`;
 
   // ---- scrubbing (messages, urls, stack text) -------------------------------------------------------------------------------------------
-  const scrub = (s) => String(s)
-    .replace(/((?:api[-_]?key|apikey|token|secret|password|auth)=)[^&\s"')]+/gi, "$1***")
-    .replace(/(https?:\/\/[^\s"')\/]+)\/[A-Za-z0-9_\-]{24,}/g, "$1/***")
-    .replace(/(Bearer\s+)[A-Za-z0-9._\-]{12,}/gi, "$1***")
-    .replace(/(discord(?:app)?\.com\/api\/webhooks\/)\d+\/[A-Za-z0-9_\-]+/gi, "$1***")
-    .replace(/https?:\/\/[^\s"'@/]+@[^\s"')]+/g, "<url-with-credentials>");
+  // 1. the literal urls this process was configured with (the keyed RPC url is in the env of the service, see entry.sh): the whole url, its path+query, every path segment and
+  //    query value of 6+ characters. 2. patterns for urls and tokens that were not configured here.
+  const literals = new Set();
+  const addUrl = (u) => {
+    const t = String(u ?? "").trim(); if (t.length < 8 || t === "off") return;
+    try { const x = new URL(t);
+      if (x.pathname === "/" && !x.search && !x.username && !x.password) return;   // a bare public host (https://api.devnet.solana.com) is not a secret
+      literals.add(t);
+      if (x.password) literals.add(x.password); if (x.username) literals.add(x.username); const pq = x.pathname + x.search; if (pq.length > 3) literals.add(pq);
+      for (const seg of x.pathname.split("/")) if (seg.length >= 6) literals.add(seg);
+      for (const [, v] of x.searchParams) if (v.length >= 6) literals.add(v); } catch { literals.add(t); /* not a url: the whole string is redacted */ }
+  };
+  for (const [k, v] of Object.entries(process.env)) if (/(^|_)(RPC|URL|URLS|ENDPOINT|FALLBACKS?|UPSTREAMS?)(_|$)/i.test(k) && !/_FILE$/.test(k)) for (const u of String(v ?? "").split(/[,;|\s]+/)) addUrl(u.split(";")[0]);
+  const literalList = [...literals].sort((a, b) => b.length - a.length);
+  const scrub = (s) => {
+    let t = String(s);
+    for (const l of literalList) if (t.includes(l)) t = t.split(l).join("***");
+    return t
+      .replace(/((?:api[-_]?key|apikey|token|secret|password|auth)=)[^&\s"')]+/gi, "$1***")
+      .replace(/\b((?:https?|wss?):\/\/[^\s"'\/@]+)((?:\/[^\s"')?#\/]*)*)/gi, (_m, host, path) => host + path.replace(/\/[A-Za-z0-9_\-.:~%]{16,}/g, "/***"))
+      .replace(/(hooks\.slack\.com\/services\/)[A-Za-z0-9\/]+/gi, "$1***")
+      .replace(/(api\.telegram\.org\/bot)[^\s\/"')]+/gi, "$1***")
+      .replace(/(Bearer\s+)[A-Za-z0-9._\-]{12,}/gi, "$1***")
+      .replace(/(discord(?:app)?\.com\/api\/webhooks\/)\d+\/[A-Za-z0-9_\-]+/gi, "$1***")
+      .replace(/\b(?:https?|wss?):\/\/[^\s"'@/]+@[^\s"')]+/g, "<url-with-credentials>");
+  };
   const scrubDeep = (o, d = 0) => {
     if (d > 6 || o == null) return o;
     if (typeof o === "string") return scrub(o).slice(0, 4000);
@@ -74,15 +94,24 @@ function start(dsn) {
       req.end(text);
     } catch { resolve(); }
   });
-  // the blocking sender gets its target and payload on stdin (never in argv: a process list must not show the key)
-  const CHILD = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s),u=new URL(j.url),m=u.protocol==="https:"?require("https"):require("http");const r=m.request(u,{method:"POST",timeout:4000,headers:j.headers},x=>{x.resume();x.on("end",()=>process.exit(0))});r.on("error",()=>process.exit(0));r.on("timeout",()=>r.destroy());r.end(j.body)})';
-  let dying = false;
+  // The blocking sender (a child node) gets its target and payloads on stdin, never in argv: a process list must not show the key. Its environment is only PATH: it must
+  // not load this module again (no NODE_OPTIONS) and must not carry the service's env.
+  const CHILD = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s),u=new URL(j.url),m=u.protocol==="https:"?require("https"):require("http");let n=j.bodies.length;const done=()=>{if(--n<=0)process.exit(0)};if(!n)process.exit(0);for(const b of j.bodies){const r=m.request(u,{method:"POST",timeout:3000,headers:j.headers},x=>{x.resume();x.on("end",done)});r.on("error",done);r.on("timeout",()=>r.destroy());r.end(b)}})';
+  const headers = { "content-type": "application/x-sentry-envelope", "x-sentry-auth": authHeader };
+  const sendSync = (texts) => { if (!texts.length) return; try { spawnSync(process.execPath, ["-e", CHILD], { input: JSON.stringify({ url: dsn.url, headers, bodies: texts }), timeout: 4000, env: { PATH: process.env.PATH ?? "" }, stdio: ["pipe", "ignore", "ignore"] }); } catch { /* best effort */ } };
+  // unsent = events whose request has not finished. When the process ends (process.exit(), a crash, SIGTERM handlers calling exit) they go out in ONE blocking child, bounded at 4 s:
+  // a service that logs FATAL and calls process.exit(1) is reported, and its exit code is the same.
+  const unsent = new Map();
+  let seq = 0;
+  const flushSync = () => { const t = [...unsent.values()]; unsent.clear(); sendSync(t); };
   const pending = new Set();
-  const send = (ev) => {
-    const text = body(ev);
-    if (dying) { try { spawnSync(process.execPath, ["-e", CHILD], { input: JSON.stringify({ url: dsn.url, headers: { "content-type": "application/x-sentry-envelope", "x-sentry-auth": authHeader }, body: text }), timeout: 6000, stdio: ["pipe", "ignore", "ignore"] }); } catch { /* best effort */ } return; }
-    const p = post(text).finally(() => pending.delete(p)); pending.add(p);
+  const send = (ev, sync) => {
+    const text = body(ev), id = ++seq;
+    if (sync) { unsent.set(id, text); flushSync(); return; }
+    unsent.set(id, text);
+    const p = post(text).then(() => unsent.delete(id)).finally(() => pending.delete(p)); pending.add(p);
   };
+  process.on("exit", flushSync);
   const eventId = () => randomBytes(16).toString("hex");
   const parseFrames = (stack) => String(stack ?? "").split("\n").map((l) => /^\s*at (?:(.*?) \()?(.*?):(\d+):(\d+)\)?$/.exec(l)).filter(Boolean)
     .map((m) => ({ function: m[1] || "<anonymous>", filename: m[2], lineno: +m[3], colno: +m[4], in_app: !m[2].includes("node_modules") && !m[2].startsWith("node:") })).reverse();
@@ -115,7 +144,7 @@ function start(dsn) {
   // ---- process-level hooks (observe only) -------------------------------------------------------------------------------------------------
   process.on("uncaughtExceptionMonitor", (err) => {
     const e = err instanceof Error ? err : new Error(String(err));
-    if (process.listenerCount("uncaughtException") === 0) { dying = true; send(mk("fatal", norm(`fatal ${e.name} ${e.message}`), { tags: { fatal: "true" }, rest: exceptionOf(e, false) })); return; }
+    if (process.listenerCount("uncaughtException") === 0) { send(mk("fatal", norm(`fatal ${e.name} ${e.message}`), { tags: { fatal: "true" }, rest: exceptionOf(e, false) }), true); return; }
     report("fatal", e.message, e, norm(`uncaught ${e.name} ${e.message}`));
   });
   process.on("unhandledRejection", (reason) => {

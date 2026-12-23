@@ -102,10 +102,57 @@ test("OBS_START_MARKER=0: no started event, errors still reported", () => withSe
 
 test("the blocking sender at death gets the key on stdin, never in its argv", () => withSentry(async ({ got, dsnFile, dir }) => {
   const spy = path.join(dir, "spy.mjs");
-  fs.writeFileSync(spy, "import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'; const o = cp.spawnSync; cp.spawnSync = (...a) => { process.stdout.write('SPAWNARGS ' + JSON.stringify(a[1]) + '\\n'); return o(...a); }; syncBuiltinESMExports();\n");
+  fs.writeFileSync(spy, "import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'; const o = cp.spawnSync; cp.spawnSync = (...a) => { process.stdout.write('SPAWNARGS ' + JSON.stringify(a[1]) + '\\nSPAWNENV ' + JSON.stringify(a[2]?.env) + '\\n'); return o(...a); }; syncBuiltinESMExports();\n");
   const r = await run("setTimeout(()=>{throw new Error('die')},50)", base(dsnFile), ["--import", spy]);
   const m = /SPAWNARGS (.*)/.exec(r.out);
   assert.ok(m, "the blocking sender ran (spy saw its argv)");   // live bindings: the spy's patch reaches obs.mjs through syncBuiltinESMExports
   assert.ok(!m[1].includes(KEY), "the key is not in the sender's argv");
   assert.ok(events(got).some((e) => e.level === "fatal"));
+  const ev = /SPAWNENV (.*)/.exec(r.out);
+  assert.ok(ev, "the sender's env was given"); const env = JSON.parse(ev[1]);
+  assert.deepEqual(Object.keys(env), ["PATH"], "the sender gets PATH only: no NODE_OPTIONS, no service env");
+}));
+
+test("FATAL line then process.exit(1): the event is delivered and the exit code is unchanged", () => withSentry(async ({ got, dsnFile }) => {
+  const r = await run("console.error('FATAL startup failed: no RPC endpoint answered'); process.exit(1)", base(dsnFile));
+  assert.equal(r.rc, 1);
+  assert.ok(events(got).some((e) => JSON.stringify(e).includes("FATAL startup failed")), "FATAL event received");
+}));
+
+test("process.exit(0) right after start: the started event is still delivered", () => withSentry(async ({ got, dsnFile }) => {
+  const r = await run("process.exit(0)", base(dsnFile));
+  assert.equal(r.rc, 0);
+  assert.ok(events(got).some((e) => e.level === "info"));
+}));
+
+test("exit with an unreachable Sentry is bounded (<6 s) and keeps the exit code", () => withSentry(async ({ dir }) => {
+  const f = path.join(dir, "dead2"); fs.writeFileSync(f, `http://${KEY}@127.0.0.1:9/1\n`);
+  const t0 = Date.now(); const r = await run("console.error('x'); process.exit(7)", base(f));
+  assert.equal(r.rc, 7); assert.ok(Date.now() - t0 < 6000);
+}));
+
+test("scrubbing: configured RPC urls (any form) and key-in-path urls never reach Sentry; ordinary text is kept", () => withSentry(async ({ got, dsnFile }) => {
+  const env = base(dsnFile, { LEAN_RPC_URL: "https://x.example.com/rpc/short123key", LEAN_RPC_FALLBACKS: "https://api.devnet.solana.com,https://fb.example.net/q/fbkey99?apikey=qq11ww22", HERMES_URL: "https://hermes.example/path" });
+  const code = [
+    "console.error('a https://x.example.com/rpc/short123key failed')",
+    "console.error('b wss://x.example.com/rpc/short123key closed')",
+    "console.error('c https://solana-devnet.g.alchemy.com/v2/AbCdEfGhIjKlMnOpQrStUvWxYz012345 429')",
+    "console.error('d wss://y.example.com/v2/AbCdEfGhIjKlMnOpQrStUvWxYz012345')",
+    "console.error('e https://fb.example.net/q/fbkey99?apikey=qq11ww22 down')",
+    "console.error('f only the path /rpc/short123key leaked')",
+    "console.error('g https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXX and https://api.telegram.org/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/send')",
+    "console.error('h plain: stack at /app/src/lean-keeper.ts:12 on https://api.devnet.solana.com v2 slot 12345')",
+    "setTimeout(()=>{},100)",
+  ].join(";");
+  await run(code, env);
+  const all = events(got).filter((e) => e.level === "error").map((e) => JSON.stringify(e)).join("\n");
+  for (const secret of ["short123key", "AbCdEfGhIjKlMnOpQrStUvWxYz012345", "fbkey99", "qq11ww22", "XXXXXXXXXXXX", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"]) assert.ok(!all.includes(secret), `leaked: ${secret}`);
+  assert.ok(all.includes("/app/src/lean-keeper.ts:12") && all.includes("https://api.devnet.solana.com v2 slot 12345"), "ordinary text is not mangled");
+}));
+
+test("an uncaught error whose message holds the keyed RPC url is scrubbed in the fatal event", () => withSentry(async ({ got, dsnFile }) => {
+  const r = await run("setTimeout(()=>{throw new Error('fetch failed https://x.example.com/rpc/short123key')},20)", base(dsnFile, { LEAN_RPC_URL: "https://x.example.com/rpc/short123key" }));
+  assert.notEqual(r.rc, 0);
+  const t = JSON.stringify(events(got));
+  assert.ok(t.includes("fetch failed") && !t.includes("short123key"));
 }));

@@ -4,6 +4,9 @@
 # The image does not depend on which indexer commit it is built from: workflow_dispatch builds and publishes any branch of this repo (e.g. after an indexer PR lands).
 name: lean-image
 
+# Publishing happens only from feat/v22-indexer and main (a workflow_dispatch from any other branch builds and smoke-tests, never publishes).
+# Order: per-arch images pushed by digest -> manifest list under a CANDIDATE tag cand-<sha> -> the candidate is pulled anonymously on both architectures and smoke-tested ->
+# only then the release job adds the tags <full git sha> and <branch>. A failed smoke leaves no release tag.
 on:
   push:
     branches: [feat/v22-indexer, main]
@@ -47,7 +50,6 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -76,15 +78,37 @@ jobs:
         run: |
           bash deploy/lean/smoke/smoke.sh lean-indexer:ci obs-selftest
           bash deploy/lean/smoke/smoke.sh lean-indexer:ci obs-selftest-nodsn
-      - name: registry login (not on pull requests)
-        if: github.event_name != 'pull_request'
+      - name: summary
+        run: |
+          { echo "### ${{ env.IMAGE }} linux/${{ matrix.arch }}"; echo "- commit: \`${{ github.sha }}\`: built and smoke-tested (read-only root, secret files, stub Sentry)"; } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    # the only job with a registry token (packages: write); it runs only for push / dispatch on the allow-listed branches
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: registry login
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: publish linux/${{ matrix.arch }} by digest (not on pull requests)
-        if: github.event_name != 'pull_request'
+      - name: publish linux/${{ matrix.arch }} by digest (the layers are cache hits from the build job)
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -97,25 +121,18 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=lean-indexer-${{ matrix.arch }}
       - name: keep the digest
-        if: github.event_name != 'pull_request'
         run: |
           mkdir -p "$RUNNER_TEMP/digests"; d="${{ steps.push.outputs.digest }}"; touch "$RUNNER_TEMP/digests/${d#sha256:}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name != 'pull_request'
         with:
           name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 3
-      - name: summary
-        run: |
-          { echo "### lean-indexer image linux/${{ matrix.arch }}"; echo "- commit: \`${{ github.sha }}\`"
-            if [ "${{ github.event_name }}" = pull_request ]; then echo "- pull request: built and smoke-tested, NOT published"; else echo "- digest: \`${{ steps.push.outputs.digest }}\`"; fi
-          } >> "$GITHUB_STEP_SUMMARY"
 
   merge:
-    if: github.event_name != 'pull_request'
-    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
+    needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -135,31 +152,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: tags
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=sha,prefix=,format=long
-            type=ref,event=branch
       - name: one manifest list for both architectures
         id: manifest
         working-directory: ${{ runner.temp }}/digests
         run: |
           [ "$(find . -type f | wc -l)" = 2 ] || { echo "expected 2 digests (amd64, arm64), got: $(find . -type f)"; exit 1; }
-          tags=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          cand="$IMAGE:cand-${{ github.sha }}"
           # shellcheck disable=SC2046,SC2086
-          docker buildx imagetools create $tags $(printf "$IMAGE@sha256:%s " $(find . -type f -exec basename {} \;))
-          docker buildx imagetools inspect "$IMAGE:${{ github.sha }}" | tee inspect.txt
+          docker buildx imagetools create -t "$cand" $(printf "$IMAGE@sha256:%s " $(find . -type f -exec basename {} \;))
+          docker buildx imagetools inspect "$cand" | tee inspect.txt
           grep -q 'linux/amd64' inspect.txt && grep -q 'linux/arm64' inspect.txt
-          d=$(docker buildx imagetools inspect "$IMAGE:${{ github.sha }}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          d=$(docker buildx imagetools inspect "$cand" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "digest=$d" >> "$GITHUB_OUTPUT"
-          { echo "### lean-indexer image (multi-arch)"; echo "- published: \`$IMAGE:${{ github.sha }}\`"; echo "- manifest list digest: \`$d\`"; echo "- platforms: linux/amd64, linux/arm64"; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### lean-indexer image (multi-arch)"; echo "- candidate: \`$cand\` (not released until verify passes)"; echo "- manifest list digest: \`$d\`"; echo "- platforms: linux/amd64, linux/arm64"; } >> "$GITHUB_STEP_SUMMARY"
 
   verify:
     # the published artifact, pulled by tag on each architecture, passes the same smoke tests
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: merge
     strategy:
       fail-fast: false
@@ -182,3 +191,38 @@ jobs:
           [ "$(docker image inspect lean-indexer:pub -f '{{.Architecture}}')" = "${{ matrix.arch }}" ]
       - run: bash deploy/lean/smoke/smoke.sh lean-indexer:pub indexer
       - run: bash deploy/lean/smoke/smoke.sh lean-indexer:pub obs-selftest
+
+  release:
+    # the SHA tag exists only for an image that passed the smoke tests on both architectures
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
+    needs: [merge, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=,format=long
+            type=ref,event=branch
+      - name: tag the verified manifest list
+        run: |
+          d="${{ needs.merge.outputs.digest }}"
+          tags=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          # shellcheck disable=SC2086
+          docker buildx imagetools create $tags "$IMAGE@$d"
+          for t in $(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON"); do
+            [ "$(docker buildx imagetools inspect "$t" --format '{{json .Manifest.Digest}}' | tr -d '"')" = "$d" ] || { echo "$t does not point at $d"; exit 1; }
+          done
+          { echo "### released"; echo "- \`$IMAGE:${{ github.sha }}\` = \`$d\` (linux/amd64, linux/arm64), smoke-tested on both"; } >> "$GITHUB_STEP_SUMMARY"
