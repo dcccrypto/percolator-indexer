@@ -6,7 +6,7 @@ name: lean-image
 
 on:
   push:
-    branches: [feat/v22-indexer, main, infra/lean-indexer-image]   # TEMP publish-path test
+    branches: [feat/v22-indexer, main]
   pull_request:
   workflow_dispatch:
 
