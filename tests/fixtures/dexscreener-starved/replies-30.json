@@ -1,0 +1,1388 @@
+{
+ "source": "api.dexscreener.com /latest/dex/tokens, captured 2026-12-23 (fields the parser reads only)",
+ "mints": [
+  "So11111111111111111111111111111111111111112",
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+  "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+  "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+  "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+  "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+  "9kKg62fQUWWki7ZWEMHvuepFUzHmLtd1VXjGuV16pump",
+  "2KMKKTqXuaM2tQktwvBDiR2CFkAp8PatNVP6qhiBknot",
+  "FyEFjpG9qWW4Nhc2hvycRnFuVt3RgtL4AzHJYboWS2oF",
+  "5vdz3Mp9i9ruapUoPmz4Nq7gmHQny4PAZexSZjppump",
+  "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+  "DYyD2wTxg79BKvPBiAxvHnbnZCTyE4eEmZEF1dpqXodS",
+  "8KacjbxvutoKAv6x2rFwsK4nUDWUY1VpeA6KjV4apump",
+  "4yY9TZCLBxYzFH61sxetJQEeN9ncE7ynbNT1LnEWpump",
+  "Bojm636PprEXB5TCTLTMX15XsWnng1kwNH7Y9jBbaeuu",
+  "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+  "B1xp3Ymh1HuHNwHB7R5p6k8tH7an5fMLbgVQKZrjmPsU",
+  "FmjGxDHWKnT9oc4TgT2EvZZHSCgWao75vEDDoYYkpump",
+  "wK2cKsPdcZPsWeTpY1U4pjJMPrKCQ7EJPu8P5gmpump",
+  "GxtCiXhVE7avLC6CA5c1Y5oSCNNuWjALcP8vmofgpump",
+  "2gAjYWfmi3FnN6fLfRturuRzfSzkroR62sTdE2Kqpump",
+  "5zwvT7rX36oPBqoXocZ2UgM3mXqdjXReQEDfjFN7pump",
+  "2319mMeRVm124PvYN8QXcGWDYr2XnJiyDKcGxYRcpump",
+  "98njWv4xv188tTeHi92mFKJPBngWpu17kMQ9YUZupump",
+  "E6WJSpFbM3vpE8RxGZuHEeuQqkEPTdd9xNiRwVKupump",
+  "37wAQdPiotA5AnBxMRHeG2JxWXPRz8KYz9Y5E52Ypump"
+ ],
+ "replies": [
+  {
+   "asked": [
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+    "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+    "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+    "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+    "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+    "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+    "9kKg62fQUWWki7ZWEMHvuepFUzHmLtd1VXjGuV16pump",
+    "2KMKKTqXuaM2tQktwvBDiR2CFkAp8PatNVP6qhiBknot",
+    "FyEFjpG9qWW4Nhc2hvycRnFuVt3RgtL4AzHJYboWS2oF",
+    "5vdz3Mp9i9ruapUoPmz4Nq7gmHQny4PAZexSZjppump",
+    "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+    "DYyD2wTxg79BKvPBiAxvHnbnZCTyE4eEmZEF1dpqXodS",
+    "8KacjbxvutoKAv6x2rFwsK4nUDWUY1VpeA6KjV4apump",
+    "4yY9TZCLBxYzFH61sxetJQEeN9ncE7ynbNT1LnEWpump",
+    "Bojm636PprEXB5TCTLTMX15XsWnng1kwNH7Y9jBbaeuu",
+    "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+    "B1xp3Ymh1HuHNwHB7R5p6k8tH7an5fMLbgVQKZrjmPsU",
+    "FmjGxDHWKnT9oc4TgT2EvZZHSCgWao75vEDDoYYkpump",
+    "wK2cKsPdcZPsWeTpY1U4pjJMPrKCQ7EJPu8P5gmpump",
+    "GxtCiXhVE7avLC6CA5c1Y5oSCNNuWjALcP8vmofgpump",
+    "2gAjYWfmi3FnN6fLfRturuRzfSzkroR62sTdE2Kqpump",
+    "5zwvT7rX36oPBqoXocZ2UgM3mXqdjXReQEDfjFN7pump",
+    "2319mMeRVm124PvYN8QXcGWDYr2XnJiyDKcGxYRcpump",
+    "98njWv4xv188tTeHi92mFKJPBngWpu17kMQ9YUZupump",
+    "E6WJSpFbM3vpE8RxGZuHEeuQqkEPTdd9xNiRwVKupump",
+    "37wAQdPiotA5AnBxMRHeG2JxWXPRz8KYz9Y5E52Ypump"
+   ],
+   "pairs": [
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "8KacjbxvutoKAv6x2rFwsK4nUDWUY1VpeA6KjV4apump",
+      "name": "Stealth Cat",
+      "symbol": "sCAT"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/hJvu0cXIC6pk3cAa?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "2gAjYWfmi3FnN6fLfRturuRzfSzkroR62sTdE2Kqpump",
+      "name": "Pepe Classic",
+      "symbol": "PEPEC"
+     },
+     "quoteToken": {
+      "address": "PEPEqnuuCDbBC89p1u9vpnP1KQ2oj1xTcQBsjt9X55m",
+      "name": "Pepe",
+      "symbol": "PEPE"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/9xfGH-PMtLa3f9Y4?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "FmjGxDHWKnT9oc4TgT2EvZZHSCgWao75vEDDoYYkpump",
+      "name": "Zlaude",
+      "symbol": "ZLAUDE"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/6Ck99qk4wKHy_BWE?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+      "name": "JITO",
+      "symbol": "JTO"
+     },
+     "quoteToken": {
+      "address": "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "name": "Jito Staked SOL",
+      "symbol": "JitoSOL"
+     },
+     "liquidity": {
+      "usd": 447616.02
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "name": "Jupiter",
+      "symbol": "JUP"
+     },
+     "quoteToken": {
+      "address": "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+      "name": "Raydium",
+      "symbol": "RAY"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/4afaadf0f388adf44bd3a33cedfc601938f74ab7ede6d78e4063777bb0f64780?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 13540.78
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+      "name": "Marinade staked SOL (mSOL)",
+      "symbol": "mSOL"
+     },
+     "quoteToken": {
+      "address": "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "name": "Jito Staked SOL",
+      "symbol": "JitoSOL"
+     },
+     "liquidity": {
+      "usd": 42371.41
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+      "name": "Marinade staked SOL (mSOL)",
+      "symbol": "mSOL"
+     },
+     "quoteToken": {
+      "address": "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "name": "Jito Staked SOL",
+      "symbol": "JitoSOL"
+     },
+     "liquidity": {
+      "usd": 56058.01
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+      "name": "Marinade staked SOL (mSOL)",
+      "symbol": "mSOL"
+     },
+     "quoteToken": {
+      "address": "orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE",
+      "name": "Orca",
+      "symbol": "ORCA"
+     },
+     "liquidity": {
+      "usd": 43978
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+      "name": "JITO",
+      "symbol": "JTO"
+     },
+     "quoteToken": {
+      "address": "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+      "name": "Jito Staked SOL",
+      "symbol": "JitoSOL"
+     },
+     "liquidity": {
+      "usd": 43657.45
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+      "name": "Marinade staked SOL (mSOL)",
+      "symbol": "mSOL"
+     },
+     "quoteToken": {
+      "address": "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+      "name": "Wrapped Ether (Wormhole)",
+      "symbol": "WETH"
+     },
+     "liquidity": {
+      "usd": 30299.05
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+      "name": "Marinade staked SOL (mSOL)",
+      "symbol": "mSOL"
+     },
+     "quoteToken": {
+      "address": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+      "name": "Jupiter Perps LP",
+      "symbol": "JLP"
+     },
+     "liquidity": {
+      "usd": 29086.78
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "2319mMeRVm124PvYN8QXcGWDYr2XnJiyDKcGxYRcpump",
+      "name": "Quantum Zcash",
+      "symbol": "qZEC"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/kR7U26l0DcIpXLYQ?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "B1xp3Ymh1HuHNwHB7R5p6k8tH7an5fMLbgVQKZrjmPsU",
+      "name": "dog in hood",
+      "symbol": "dih"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/6frqoWR9CNJUpAm0?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 13735.34
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 14810745.75
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "FyEFjpG9qWW4Nhc2hvycRnFuVt3RgtL4AzHJYboWS2oF",
+      "name": "zatoshi",
+      "symbol": "ZAT"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/6D2AQI3NvdtG3f65?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 14826.22
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 102955.5
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 5261135.38
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 9251053.56
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "name": "Jupiter",
+      "symbol": "JUP"
+     },
+     "quoteToken": {
+      "address": "98sMhvDwXj1RQi5c5Mndm3vPe9cBqPrbLaufMXFNMh5g",
+      "name": "HYPE",
+      "symbol": "HYPE"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/4afaadf0f388adf44bd3a33cedfc601938f74ab7ede6d78e4063777bb0f64780?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 105.31
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 110850.57
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "name": "USDT",
+      "symbol": "USDT"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 471252.37
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 235549.12
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/fcfb87378d3198fe753ca08ba51a5552a84f34cf48cd09d83971aa195bdf00d2?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 273752.84
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+      "name": "Raydium",
+      "symbol": "RAY"
+     },
+     "quoteToken": {
+      "address": "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",
+      "name": "World Liberty Financial USD",
+      "symbol": "USD1"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/654ec0cee3ecf3fd5d55c56302d82300ee114ee1ff91e52897798b486993f6c8?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 5752.73
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+      "name": "Pyth Network",
+      "symbol": "PYTH"
+     },
+     "quoteToken": {
+      "address": "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+      "name": "JITO",
+      "symbol": "JTO"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/6041bc5bddf3e7905a571b913487bf6043b0438053007de8318e732f12d45270?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 9002.52
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+      "name": "Pyth Network",
+      "symbol": "PYTH"
+     },
+     "quoteToken": {
+      "address": "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",
+      "name": "BlazeStake Staked SOL (bSOL)",
+      "symbol": "bSOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/6041bc5bddf3e7905a571b913487bf6043b0438053007de8318e732f12d45270?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 5218.34
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+      "name": "Raydium",
+      "symbol": "RAY"
+     },
+     "quoteToken": {
+      "address": "METvsvVRapdj9cFLzq4Tr43xK4tAjQfwX76z3n6mWQL",
+      "name": "Meteora",
+      "symbol": "MET"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/654ec0cee3ecf3fd5d55c56302d82300ee114ee1ff91e52897798b486993f6c8?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 4110.81
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "quoteToken": {
+      "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "name": "USDT",
+      "symbol": "USDT"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/913e72ef4901644569197a61dd198656ab488e9cd648a326fc2fca21b0d2521d?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1872609.3
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "name": "Jupiter",
+      "symbol": "JUP"
+     },
+     "quoteToken": {
+      "address": "METvsvVRapdj9cFLzq4Tr43xK4tAjQfwX76z3n6mWQL",
+      "name": "Meteora",
+      "symbol": "MET"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/4afaadf0f388adf44bd3a33cedfc601938f74ab7ede6d78e4063777bb0f64780?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 2027.61
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "name": "Bonk",
+      "symbol": "Bonk"
+     },
+     "quoteToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/ba03c0370670d176dc33bbd212eb023337a460ad7edfa053ca96ae22f31c3dcf?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1556.56
+     }
+    }
+   ]
+  },
+  {
+   "asked": [
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+    "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+    "9kKg62fQUWWki7ZWEMHvuepFUzHmLtd1VXjGuV16pump",
+    "2KMKKTqXuaM2tQktwvBDiR2CFkAp8PatNVP6qhiBknot",
+    "5vdz3Mp9i9ruapUoPmz4Nq7gmHQny4PAZexSZjppump",
+    "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+    "DYyD2wTxg79BKvPBiAxvHnbnZCTyE4eEmZEF1dpqXodS",
+    "4yY9TZCLBxYzFH61sxetJQEeN9ncE7ynbNT1LnEWpump",
+    "Bojm636PprEXB5TCTLTMX15XsWnng1kwNH7Y9jBbaeuu",
+    "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+    "wK2cKsPdcZPsWeTpY1U4pjJMPrKCQ7EJPu8P5gmpump",
+    "GxtCiXhVE7avLC6CA5c1Y5oSCNNuWjALcP8vmofgpump",
+    "5zwvT7rX36oPBqoXocZ2UgM3mXqdjXReQEDfjFN7pump",
+    "98njWv4xv188tTeHi92mFKJPBngWpu17kMQ9YUZupump",
+    "E6WJSpFbM3vpE8RxGZuHEeuQqkEPTdd9xNiRwVKupump",
+    "37wAQdPiotA5AnBxMRHeG2JxWXPRz8KYz9Y5E52Ypump"
+   ],
+   "pairs": [
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "5zwvT7rX36oPBqoXocZ2UgM3mXqdjXReQEDfjFN7pump",
+      "name": "Forum",
+      "symbol": "FORUM"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/aUCsoEiKmWIM-ytn?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "wK2cKsPdcZPsWeTpY1U4pjJMPrKCQ7EJPu8P5gmpump",
+      "name": "disastra",
+      "symbol": "disastra"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/bxZ-ciyxebtOH4Cc?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "9kKg62fQUWWki7ZWEMHvuepFUzHmLtd1VXjGuV16pump",
+      "name": "Zolana classic",
+      "symbol": "ZOLC"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/G_8bd-ajSnlQoaUE?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 31045.76
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 3244088.04
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 79777.69
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 10983.83
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 10395.23
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "GxtCiXhVE7avLC6CA5c1Y5oSCNNuWjALcP8vmofgpump",
+      "name": "webdroid",
+      "symbol": "webdroid"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/RSjyrBk0mFfkP8um?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "wK2cKsPdcZPsWeTpY1U4pjJMPrKCQ7EJPu8P5gmpump",
+      "name": "disastra",
+      "symbol": "disastra"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/bxZ-ciyxebtOH4Cc?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 12482.15
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "4yY9TZCLBxYzFH61sxetJQEeN9ncE7ynbNT1LnEWpump",
+      "name": "Leaven",
+      "symbol": "LEAVEN"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/RLkCIPbJCd3sL6dl?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "37wAQdPiotA5AnBxMRHeG2JxWXPRz8KYz9Y5E52Ypump",
+      "name": "Gavel",
+      "symbol": "Gavel"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/y7UVsTdRDcVbneQf?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "2KMKKTqXuaM2tQktwvBDiR2CFkAp8PatNVP6qhiBknot",
+      "name": "KnotPad",
+      "symbol": "KNOTPAD"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/0i8Z9I31WPIm_7ng?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 12496.35
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "5vdz3Mp9i9ruapUoPmz4Nq7gmHQny4PAZexSZjppump",
+      "name": "santahat reserve",
+      "symbol": "santahat"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/HvjEhmB593gp2kYE?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 13616.79
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "E6WJSpFbM3vpE8RxGZuHEeuQqkEPTdd9xNiRwVKupump",
+      "name": "Fraude",
+      "symbol": "FRAUDE"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/27wXH7Z-MJTJZs0V?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1251.42
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pancakeswap",
+     "baseToken": {
+      "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "name": "USDT",
+      "symbol": "USDT"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/ad986e3ebe668b0c5ed2ecec0f6bcdc2f4cda3ad8a424a252d33f730c75364a7?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 123626.55
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 6664.58
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+      "name": "USDT",
+      "symbol": "USDT"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/ad986e3ebe668b0c5ed2ecec0f6bcdc2f4cda3ad8a424a252d33f730c75364a7?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 88242.67
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 2436.29
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "DYyD2wTxg79BKvPBiAxvHnbnZCTyE4eEmZEF1dpqXodS",
+      "name": "QuantumCoin",
+      "symbol": "QTC"
+     },
+     "quoteToken": {
+      "address": "ANTBTZQ1EUuTxUs3tfeampxdqTWPHmwyJmcWj4xoAyNe",
+      "name": "Anthropic - Backpack Securities",
+      "symbol": "ANT"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/uUaMhXLQRAbo9Afj?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 9105.05
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 3060.29
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 3752.09
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 499.94
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 670.96
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "name": "USD Coin",
+      "symbol": "USDC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 532.53
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1104.96
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 915.56
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 227.64
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 174.67
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 183.64
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "orca",
+     "baseToken": {
+      "address": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+      "name": "dogwifhat",
+      "symbol": "$WIF"
+     },
+     "quoteToken": {
+      "address": "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",
+      "name": "Fartcoin ",
+      "symbol": "Fartcoin "
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/c3788335fe7010d9c32ede4f211118f4a703e0b47fee61cd503c33cc9cde242a?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 70.76
+     }
+    }
+   ]
+  },
+  {
+   "asked": [
+    "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+    "Bojm636PprEXB5TCTLTMX15XsWnng1kwNH7Y9jBbaeuu",
+    "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+    "98njWv4xv188tTeHi92mFKJPBngWpu17kMQ9YUZupump"
+   ],
+   "pairs": [
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "98njWv4xv188tTeHi92mFKJPBngWpu17kMQ9YUZupump",
+      "name": "dancing fungus",
+      "symbol": "fungus"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/Y88vjuxXYqddWrSr?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 7515.4
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "raydium",
+     "baseToken": {
+      "address": "Bojm636PprEXB5TCTLTMX15XsWnng1kwNH7Y9jBbaeuu",
+      "name": "QuantumCoin",
+      "symbol": "QTC"
+     },
+     "quoteToken": {
+      "address": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "name": "Zcash",
+      "symbol": "ZEC"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/vGt_tc3lI2BHLpuc?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 2381.29
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+      "name": "Attune",
+      "symbol": "ATTUNE"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/Y0pYD-d7dSMukLjo?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1845.49
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "meteora",
+     "baseToken": {
+      "address": "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+      "name": "zkGraph",
+      "symbol": "Graph"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/auortrPJXvuCj4O6?width=800&height=800&quality=95&format=auto"
+     },
+     "liquidity": {
+      "usd": 1.15
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpswap",
+     "baseToken": {
+      "address": "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+      "name": "zkGraph",
+      "symbol": "Graph"
+     },
+     "quoteToken": {
+      "address": "HsRpHQn6VbyMs5b5j5SV6xQ2VvpvvCCzu19GjytVSCoz",
+      "name": "STRK",
+      "symbol": "STRK"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/auortrPJXvuCj4O6?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "HvbpimyhHKA46izYVZ1f1wHivTsbqW8S5shiWod9pump",
+      "name": "Attune",
+      "symbol": "ATTUNE"
+     },
+     "quoteToken": {
+      "address": "So11111111111111111111111111111111111111112",
+      "name": "Wrapped SOL",
+      "symbol": "SOL"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/Y0pYD-d7dSMukLjo?width=800&height=800&quality=95&format=auto"
+     }
+    },
+    {
+     "chainId": "solana",
+     "dexId": "pumpfun",
+     "baseToken": {
+      "address": "7Ha1YRDEfUUPYN4LMUn4ASLizU9p1GpQurokibVapump",
+      "name": "zkGraph",
+      "symbol": "Graph"
+     },
+     "quoteToken": {
+      "address": "HsRpHQn6VbyMs5b5j5SV6xQ2VvpvvCCzu19GjytVSCoz",
+      "name": "STRK",
+      "symbol": "STRK"
+     },
+     "info": {
+      "imageUrl": "https://cdn.dexscreener.com/cms/images/auortrPJXvuCj4O6?width=800&height=800&quality=95&format=auto"
+     }
+    }
+   ]
+  }
+ ]
+}
