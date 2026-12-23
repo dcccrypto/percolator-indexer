@@ -49,11 +49,15 @@ export async function recordLeanTransaction(
 ): Promise<RecordLeanResult> {
   const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext);
   const known = new Set<string>();
+  // the writer refused the market: its row is retired, or the slab's row belongs to another network. Either row still satisfies
+  // the trades foreign key, so without this the fill would land; the refusal wins over the caller's answer and the default.
+  const refused = new Set<string>();
   let marketsInserted = 0;
   for (const m of decoded.markets) {
     const r = await deps.insertMarketRow(m.row);
     if (r === "inserted") marketsInserted++;
     if (r === "inserted" || r === "exists") known.add(m.row.slab_address);
+    else refused.add(m.row.slab_address);
   }
   // Launcher v10: Activate / Unverify change the listing of a market that an EARLIER transaction created (or this one did, above).
   let marketStatusApplied = 0;
@@ -62,7 +66,7 @@ export async function recordLeanTransaction(
     if (await deps.setMarketStatus(c.slab_address, c.status)) marketStatusApplied++;
   }
   // A fill in the same transaction as the market's creation is fine (markets go first); otherwise the caller says what it knows.
-  const isKnown = (slab: string) => known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true);
+  const isKnown = (slab: string) => !refused.has(slab) && (known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true));
   const trades = decoded.trades.filter((t) => isKnown(t.slab_address));
   const written = trades.length ? await deps.insertTradeRows(trades) : [];
   const eventsWritten = await deps.insertLeanEvents(decoded.events);
