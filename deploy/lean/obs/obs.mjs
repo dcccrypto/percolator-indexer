@@ -4,7 +4,7 @@
 // environment, never logged, never sent anywhere but the Sentry host it names. No file, an empty file or a bad DSN = inert (one line on stderr, no content).
 // Observe only: no exit-behaviour change (a process that would crash still crashes), no auto-instrumentation. Port of the Mac's svc/obs/obs-preload.mjs
 // (same scrubbing, same rate limits) with the SDK replaced by hand-built envelopes.
-// env: OBS_COMPONENT (keeper|pusher|indexer|monitor|gateway), OBS_ENV (devnet|mainnet, default devnet), OBS_RELEASE, OBS_ENTRY_MATCH (regex on argv[1]:
+// env: OBS_START_MARKER=0 (no "started" event: for a short-lived process run in a loop), OBS_COMPONENT (keeper|pusher|indexer|monitor|gateway), OBS_ENV (devnet|mainnet, default devnet), OBS_RELEASE, OBS_ENTRY_MATCH (regex on argv[1]:
 //   only the real service process reports, not tsx wrappers or helper scripts), OBS_THROTTLE_BURST (3) / OBS_THROTTLE_WINDOW_MS (600000) / OBS_GLOBAL_MAX (30).
 // Keep the copies in percolator-oracle-keeper, percolator-indexer and percolator-infra byte-identical (each repo's CI runs obs.test.mjs against its copy).
 import fs from "node:fs";
@@ -131,7 +131,7 @@ function start(dsn) {
   console.log = (...a) => { origLog(...a); try { if (typeof a[0] === "string" && /\b(ALARM|FATAL)\b/.test(a[0])) report("error", fmt(a).slice(0, 2000)); } catch { /* ignore */ } };
 
   // started marker: restarts and crash loops show up as a count
-  send(mk("info", "obs-started", { rest: { message: { formatted: `obs: ${COMPONENT} started (${release}, ${ENVIRONMENT})` } } }));
+  if (process.env.OBS_START_MARKER !== "0") send(mk("info", "obs-started", { rest: { message: { formatted: `obs: ${COMPONENT} started (${release}, ${ENVIRONMENT})` } } }));
   let flushed = false;
   process.on("beforeExit", () => { if (flushed || pending.size === 0) return; flushed = true; void Promise.race([Promise.allSettled([...pending]), new Promise((r) => setTimeout(r, 1500).unref())]); });
 }

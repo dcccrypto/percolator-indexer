@@ -92,3 +92,20 @@ test("an unreachable Sentry host never blocks or breaks the service", () => with
   const t0 = Date.now(); const r = await run("console.error('e'); setTimeout(()=>process.exit(3),100)", base(f));
   assert.equal(r.rc, 3); assert.ok(Date.now() - t0 < 5000);
 }));
+
+test("OBS_START_MARKER=0: no started event, errors still reported", () => withSentry(async ({ got, dsnFile }) => {
+  await run("console.error('after start'); setTimeout(()=>{},100)", base(dsnFile, { OBS_START_MARKER: "0" }));
+  const t = events(got);
+  assert.ok(!t.some((e) => e.level === "info"), "no started marker");
+  assert.ok(t.some((e) => JSON.stringify(e).includes("after start")));
+}));
+
+test("the blocking sender at death gets the key on stdin, never in its argv", () => withSentry(async ({ got, dsnFile, dir }) => {
+  const spy = path.join(dir, "spy.mjs");
+  fs.writeFileSync(spy, "import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'; const o = cp.spawnSync; cp.spawnSync = (...a) => { process.stdout.write('SPAWNARGS ' + JSON.stringify(a[1]) + '\\n'); return o(...a); }; syncBuiltinESMExports();\n");
+  const r = await run("setTimeout(()=>{throw new Error('die')},50)", base(dsnFile), ["--import", spy]);
+  const m = /SPAWNARGS (.*)/.exec(r.out);
+  assert.ok(m, "the blocking sender ran (spy saw its argv)");   // live bindings: the spy's patch reaches obs.mjs through syncBuiltinESMExports
+  assert.ok(!m[1].includes(KEY), "the key is not in the sender's argv");
+  assert.ok(events(got).some((e) => e.level === "fatal"));
+}));
