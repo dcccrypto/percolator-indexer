@@ -93,6 +93,8 @@ export type LeanEventKind =
   | "vault_init"
   | "ins_module_event"
   | "reward_module_event"
+  | "vault_module_event"
+  | "unknown_instruction"
   | "risk_controller_event"
   | "long_tail_vault_event"
   | "unresolved_fill"
