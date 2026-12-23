@@ -9,7 +9,7 @@ name: lean-image
 # only then the release job adds the tags <full git sha> and <branch>. A failed smoke leaves no release tag.
 on:
   push:
-    branches: [feat/v22-indexer, main, infra/lean-indexer-image]
+    branches: [feat/v22-indexer, main]
   pull_request:
   workflow_dispatch:
 
@@ -84,7 +84,7 @@ jobs:
 
   publish:
     # the only job with a registry token (packages: write); it runs only for push / dispatch on the allow-listed branches
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/infra/lean-indexer-image')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: build
     strategy:
       fail-fast: false
@@ -131,7 +131,7 @@ jobs:
           retention-days: 3
 
   merge:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/infra/lean-indexer-image')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -168,7 +168,7 @@ jobs:
 
   verify:
     # the published artifact, pulled by tag on each architecture, passes the same smoke tests
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/infra/lean-indexer-image')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: merge
     strategy:
       fail-fast: false
@@ -194,7 +194,7 @@ jobs:
 
   release:
     # the SHA tag exists only for an image that passed the smoke tests on both architectures
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/infra/lean-indexer-image')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: [merge, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
