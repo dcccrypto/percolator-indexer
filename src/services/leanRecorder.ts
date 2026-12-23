@@ -34,7 +34,7 @@ export interface RecordLeanResult {
   tradesWritten: number;
   /** Launcher listing changes applied to an existing markets row */
   marketStatusApplied: number;
-  /** trade rows not written because their market is not (yet) known to the caller */
+  /** trade rows not written because their market is not (yet) known to the caller, or insertMarketRow refused it in this transaction */
   tradesSkippedUnknownMarket: number;
   eventsWritten: number;
   lpVaultEvents: number;
@@ -65,7 +65,7 @@ export async function recordLeanTransaction(
     if (!c.slab_address || !deps.setMarketStatus) continue;
     if (await deps.setMarketStatus(c.slab_address, c.status)) marketStatusApplied++;
   }
-  // A fill in the same transaction as the market's creation is fine (markets go first); otherwise the caller says what it knows.
+  // A fill in the same transaction as the market's creation is fine (markets go first) unless the writer refused it; otherwise the caller says what it knows.
   const isKnown = (slab: string) => !refused.has(slab) && (known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true));
   const trades = decoded.trades.filter((t) => isKnown(t.slab_address));
   const written = trades.length ? await deps.insertTradeRows(trades) : [];
