@@ -4,8 +4,9 @@ import fs from "node:fs";
 const port = Number(process.argv[2] ?? 18900), out = process.argv[3] ?? "/tmp/fake-sentry.log";
 http.createServer((req, res) => {
   let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => {
+    if (!req.headers["x-sentry-auth"]) { res.end("ok"); return; }   // a readiness probe, not an event
     let what = "?"; try { const ev = JSON.parse(b.trim().split("\n")[2]); what = `${ev.level} ${ev.message?.formatted ?? ev.exception?.values?.[0]?.value ?? ""} tags=${JSON.stringify(ev.tags)}`; } catch {}
     fs.appendFileSync(out, `key=${/sentry_key=smokekey/.test(req.headers["x-sentry-auth"] ?? "") ? "ok" : "MISSING"} path=${req.url} ${what}\n`);
     res.end("{}");
   });
-}).listen(port, "127.0.0.1");
+}).on("error", (e) => { console.error("fake-sentry: " + e.message); process.exit(1); }).listen(port, "127.0.0.1");
