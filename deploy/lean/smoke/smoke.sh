@@ -25,8 +25,10 @@ for _ in $(seq 1 30); do curl -s -m 1 -o /dev/null -X POST "http://127.0.0.1:$SE
 kill -0 "$SENTRY" 2>/dev/null || fail "the Sentry stub is not running: $(cat "$T/sentry.err" 2>/dev/null)"
 # the values to hunt for are listed BEFORE the files are handed to uid 10001 (the runner could not read them afterwards)
 WATCH="$T/watch.txt"; : > "$WATCH"
-for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 8 ] && { printf '%s\t%s\n' "$(basename "$f")" "$line" >> "$WATCH"; case "$(basename "$f")" in rpc-url|upstreams) printf '%s\t%s\n' "$(basename "$f")" "${line##*/}" >> "$WATCH" ;; esac; }; done < "$f"; done
+for f in "$T"/secrets/*; do while IFS= read -r line || [ -n "$line" ]; do [ ${#line} -ge 8 ] && { printf '%s\t%s\n' "$(basename "$f")" "$line" >> "$WATCH"; case "$(basename "$f")" in rpc-url|upstreams) printf '%s\t%s\n' "$(basename "$f")" "${line##*/}" >> "$WATCH" ;; esac; }; done < "$f"; done
 printf 'dsn-key\tsmokekey\n' >> "$WATCH"
+printf 'env-dsn\tenvkey\n' >> "$WATCH"   # the DSN passed as an env var: it must reach no service process (entry.sh / run.sh unset it)
+for f in "$T"/secrets/*; do grep -q "^$(basename "$f")	" "$WATCH" || fail "no watch entry for secret file $(basename "$f") (empty file, or no value of 8+ characters)"; done
 [ "$(wc -l < "$WATCH")" -ge 3 ] || fail "the watch list is empty: the secret scan would prove nothing"
 # the files as the host gives them: owned by the service user, read-only (0400). Without sudo (a laptop) world-readable instead.
 if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO find "$T/secrets" "$T/config" -type f -exec chmod 0400 {} +; $SUDO chmod 0500 "$T/secrets" "$T/config"; else find "$T/secrets" "$T/config" -type f -exec chmod 644 {} +; fi
@@ -66,11 +68,15 @@ docker exec "$NAME" sh -c 'test -s /data/lean.sqlite' || fail "no SQLite file in
 # secrets: not in the logs, the container's configured env, the Sentry payloads, and (except the keyed rpc url, which entry.sh puts in the service env) not in any process env
 docker logs "$NAME" > "$T/logs.txt" 2>&1
 docker inspect -f '{{json .Config.Env}}' "$NAME" > "$T/cfgenv.txt"
-docker exec "$NAME" sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
+docker exec -e SENTRY_DSN= "$NAME" sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
+docker exec -e SENTRY_DSN= "$NAME" sh -c 'for p in /proc/[0-9]*; do c=$(tr "\0" " " < "$p/cmdline" 2>/dev/null); case "$c" in *tini*|*entry.sh*|*run.sh*) continue ;; esac; tr "\0" "\n" < "$p/environ" 2>/dev/null; done' > "$T/procenv-children.txt"
 [ -s "$T/procenv.txt" ] || fail "could not read the process environments (check cannot run)"
+grep -q "^OBS_RELEASE_SHA=" "$T/procenv.txt" || fail "the image's own env (OBS_RELEASE_SHA) is not visible in any process env: the scan cannot see environments"
+[ -s "$T/procenv-children.txt" ] || fail "no service process environment could be read"
 SEEN_RPC=0
 while IFS=$'\t' read -r name val; do
-  for w in logs.txt cfgenv.txt sentry.log.raw; do [ -f "$T/$w" ] && grep -qF -- "$val" "$T/$w" && fail "the content of $name is in $w"; done
+  for w in logs.txt cfgenv.txt sentry.log.raw; do [ "$name$w" = env-dsncfgenv.txt ] && continue; [ -f "$T/$w" ] && grep -qF -- "$val" "$T/$w" && fail "the content of $name is in $w"; done
+  if [ "$name" = env-dsn ]; then grep -qF -- "$val" "$T/procenv-children.txt" && fail "the env SENTRY_DSN reached a service process (entry.sh / run.sh must unset it)"; continue; fi
   case "$name" in rpc-url|upstreams) grep -qF -- "$val" "$T/procenv.txt" && SEEN_RPC=1 ;; *) grep -qF -- "$val" "$T/procenv.txt" && fail "the content of $name is in a process environment" ;; esac
 done < "$WATCH"
 [ "$SEEN_RPC" = 1 ] || fail "the keyed rpc url is not in the service env: the process-env check cannot see environments (or entry.sh changed)"
