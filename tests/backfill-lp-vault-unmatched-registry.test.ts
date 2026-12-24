@@ -4,7 +4,7 @@
  * exit(1)) and must not sync, write, or even construct the Supabase store.
  * Everything external (RPC, DB, config) is mocked; no network.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => ({
   listRegistries: vi.fn(),
@@ -69,6 +69,16 @@ async function runScript(argv: string[]) {
 }
 
 describe("backfill-lp-vault main(): unmatched --registry", () => {
+  // The script auto-runs main() on import, so each test must re-import it. Pay the cold cost
+  // (web3.js load + src transforms) once here, outside the per-test 5 s timeout; the per-test
+  // re-imports then hit warm caches.
+  beforeAll(async () => {
+    h.listRegistries.mockResolvedValue([{ registry: "REG_A", market: "MKT_A" }]);
+    h.syncRegistry.mockResolvedValue({ signatures: 0, backlog: 0, events: 0, users: [], reconciled: 0, reconcileSkipped: 0 });
+    await runScript(["--registry", "REG_A"]);
+    vi.restoreAllMocks();
+  }, 300_000);
+
   beforeEach(() => {
     Object.values(h).forEach((f) => f.mockReset());
     h.listRegistries.mockResolvedValue([{ registry: "REG_A", market: "MKT_A" }]);
