@@ -24,12 +24,14 @@ describe("compareEvents tie-breaks", () => {
     expect(compareEvents(ev({ kind: "deposit", ixIndex: 5 }), ev({ kind: "deposit", ixIndex: 2 }))).toBe(3);
     expect(compareEvents(ev({ kind: "deposit" }), ev({ kind: "deposit" }))).toBe(0);
   });
-  it("fold uses the full tie-break: same slot, signature order decides deposit before redeem", () => {
+  it("fold uses the full tie-break: same slot, signature order decides deposit before redeem (and the cross-signature order is flagged as ambiguous)", () => {
     const f = foldPosition([
       ev({ kind: "execute_redeem", signature: "b", collateralAtoms: 150n, lpAmount: 100n }),
       ev({ kind: "deposit", signature: "a", collateralAtoms: 100n, lpAmount: 100n }),
     ]);
-    expect(f.eventsConsistent).toBe(true);
+    // Source rows have no tx index, so a deposit and an execute_redeem of different signatures in one slot
+    // cannot be ordered exactly: the fold still applies signature order but must not claim exactness.
+    expect(f.eventsConsistent).toBe(false);
     expect(f.realizedPnlAtoms).toBe(50n);
     expect(f.lpShares).toBe(0n);
   });
