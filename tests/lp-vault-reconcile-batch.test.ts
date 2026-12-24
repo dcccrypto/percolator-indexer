@@ -32,7 +32,7 @@ type Row = Record<string, unknown>;
 interface Req {
   table: string;
   verb: "select" | "upsert" | "maybeSingle";
-  filters: { col: string; op: "eq" | "in" | "or"; val: unknown }[];
+  filters: { col: string; op: "eq" | "in" | "or" | "gt"; val: unknown }[];
   rows?: Row[];
 }
 const PK: Record<string, string[]> = {
@@ -57,6 +57,10 @@ function fakePostgrest(opts: { maxRows?: number; shuffleTies?: boolean } = {}) {
   const matches = (row: Row, f: Req["filters"][number]) => {
     if (f.op === "eq") return row[f.col] === f.val;
     if (f.op === "in") return (f.val as unknown[]).includes(row[f.col]);
+    if (f.op === "gt") return String(row[f.col]) > String(f.val);
+    // Composite keyset cursor of the batched positions read: registry.gt.R,and(registry.eq.R,user_wallet.gt.U)
+    const ks = /^registry\.gt\.([^,]+),and\(registry\.eq\.([^,]+),user_wallet\.gt\.([^)]+)\)$/.exec(String(f.val));
+    if (ks) return String(row.registry) > ks[1]! || (row.registry === ks[2] && String(row.user_wallet) > ks[3]!);
     return String(f.val).split(",").some((cond) => {
       const [col, op, v] = cond.split(".");
       if (op !== "gt") throw new Error(`fake: unsupported or() ${cond}`);
@@ -114,6 +118,7 @@ function fakePostgrest(opts: { maxRows?: number; shuffleTies?: boolean } = {}) {
         select(s: string) { select = s; return q; },
         eq(col: string, val: unknown) { req.filters.push({ col, op: "eq", val }); return q; },
         in(col: string, val: unknown[]) { req.filters.push({ col, op: "in", val: [...val] }); return q; },
+        gt(col: string, val: unknown) { req.filters.push({ col, op: "gt", val }); return q; },
         or(val: string) { req.filters.push({ col: "", op: "or", val }); return q; },
         order(col: string, o?: { ascending?: boolean }) { orders.push({ col, asc: o?.ascending !== false }); return q; },
         range(from: number, to: number) { return run([from, to]); },
