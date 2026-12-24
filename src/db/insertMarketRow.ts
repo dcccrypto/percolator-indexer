@@ -183,3 +183,23 @@ export async function updateAutoMarketMetadata(
   }
   return (data?.length ?? 0) > 0;
 }
+
+/**
+ * Launcher v10 listing change (`markets.status`): 'unverified' at LaunchMarket, 'active' on Activate, back to 'unverified' on Unverify.
+ * Same guard as the metadata update: only an indexer-written ('auto') row is touched, in the WHERE clause, so a row a human registered
+ * is never overwritten. Returns true when a row was updated.
+ */
+export async function updateMarketStatus(slabAddress: string, status: "active" | "unverified"): Promise<boolean> {
+  const { data, error } = await getSupabase()
+    .from("markets")
+    .update({ status })
+    .eq("slab_address", slabAddress)
+    .eq("network", CURRENT_NETWORK)
+    .eq("metadata_source", "auto")
+    .select("slab_address");
+  if (error) {
+    logger.warn("updateMarketStatus failed", { slab: slabAddress.slice(0, 8), code: error.code, error: error.message });
+    return false;
+  }
+  return (data?.length ?? 0) > 0;
+}

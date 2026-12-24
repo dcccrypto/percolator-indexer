@@ -11,7 +11,7 @@
  * own listener, so a stray rejection is logged and the process stays up whether
  * or not SENTRY_DSN is set.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -103,9 +103,28 @@ const restoredAlerts = () =>
 const checkFailedLogs = () =>
   h.logger.error.mock.calls.filter((c) => c[0] === "DB connection check failed");
 
+// The first import of the real src/index.ts graph (@sentry/node, hono, ...) costs 5-40 s on a loaded
+// host. Pay it here, under the hook timeout, so no test spends its own timeout on a cold import (a
+// timed-out first test left its import and the 30 s interval live and broke the next test).
+beforeAll(async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("LP_VAULT_INDEXER_ENABLED", "false");
+  vi.stubEnv("HELIUS_ATLAS_WS_URL", "");
+  vi.stubEnv("NODE_ENV", "test");
+  h.probe.mockReturnValue({ count: 3, data: null, error: null });
+  try {
+    await loadIndex();
+  } finally {
+    afterEachCleanup();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.resetAllMocks();
+  }
+}, 120_000);
+
 beforeEach(async () => {
   vi.resetModules();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useFakeTimers();
   vi.stubEnv("LP_VAULT_INDEXER_ENABLED", "false");
   vi.stubEnv("HELIUS_ATLAS_WS_URL", "");
