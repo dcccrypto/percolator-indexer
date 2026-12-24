@@ -10,7 +10,7 @@
  * Only the DB (recorder) and the RPC connection (returns the stamped accounts) are fakes.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { Keypair } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { LAYOUT_V21, LAYOUT_V22, type LayoutTable } from "@percolatorct/sdk";
 import { buildMarket } from "../helpers/v22Fixtures.js";
 
@@ -51,11 +51,22 @@ vi.mock("@percolatorct/shared", () => {
   };
 });
 
-const { StatsCollector } = await import("../../src/services/StatsCollector.js");
+import { StatsCollector } from "../../src/services/StatsCollector.js";
 
+// Deterministic slab addresses (no ed25519 keygen) and one built slab per (layout, vault, materialized).
+let nextKey = 1;
+function slabAddress(): string {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, nextKey++, true);
+  return new PublicKey(b).toBase58();
+}
+const built = new Map<string, Uint8Array>();
 function market(layout: LayoutTable, vault: bigint, materialized: bigint): string {
-  const slab = Keypair.generate().publicKey.toBase58();
-  h.accounts.set(slab, buildMarket(layout, { vault, materialized }));
+  const slab = slabAddress();
+  const key = `${layout.version}:${vault}:${materialized}`;
+  let data = built.get(key);
+  if (!data) built.set(key, (data = buildMarket(layout, { vault, materialized })));
+  h.accounts.set(slab, data);
   return slab;
 }
 

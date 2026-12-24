@@ -1,0 +1,38 @@
+{
+ "programs": {
+  "core": "ASMcbk6m69zce6Y1NdvKCHy5XdxXMsteKmCR8fxaMHPF",
+  "adapter": "APbXtFELmuKaQD6u6Wx8hN1bbzYyrmfRo1omHpenWDkP",
+  "reward": "2JFVCF2iEar7rwDpJa9joxKkGAzFYoCaX3VScQmWZoe2",
+  "insurance": "Cat9nbM1kfpgbWMWinyfgm9DzRKjmictaMccKMFtAgYq",
+  "matcher": "9V3m2Vcn23C8HkeB6gHMrsDJFHmULwUEKoD8kRu6TJ3W",
+  "vault": "6NFyDeuZUToedBjPZn69DsRGKjus7VCjFh6k8XpCHcJT"
+ },
+ "usdc": "FYYREYwPwS96JrM6BNLRu19R5tx5yMoPstFPgQBbz3SZ",
+ "dex": "6gyLY3TBewr9yZzoopWAheRuENSEXtGYdULSHFx7kELx",
+ "markets": {
+  "BTC": {
+   "market": "EeSb1b6j4HSLvrAnjjYrBUeVAQTYYTZDXzyefXjrRLMg",
+   "marketId": "1",
+   "tradeFeeBps": 2,
+   "initPrice": "50000000000",
+   "oracleAuth": "FKX8S4L5uHWg4qxSJ3Axzo97tyY9us6QCriDUZRyA5Mh"
+  },
+  "ETH": {
+   "market": "42Mn5ytG1qWJBKiSf7uaR1MZJ9L63QFfMaYSL9LxXYuk",
+   "marketId": "2",
+   "tradeFeeBps": 2,
+   "initPrice": "1500000000",
+   "oracleAuth": "HyuJ7LQUjNziQXJuCaEC14dupgCBR9vH3HRdoexcFxjW"
+  }
+ },
+ "ammCtx": "HZoSQyF5RPUbXMPsiKJje8gCUwzNJki12m7V4YrECSX2",
+ "ammLpPortfolio": "GZshfB1eLoPnMUio8YMjuiZnCGr1Ztx3Mixk7F6d5MQx",
+ "vault": "6NFyDeuZUToedBjPZn69DsRGKjus7VCjFh6k8XpCHcJT",
+ "liquidatorPortfolio": "GviA9m6QvGeSwHHaMXJcV8MAWUA3tnGuuy8eHeD1upgu",
+ "source": {
+  "commit": "d8dee78",
+  "abi": "v2",
+  "percolatorLean": "d8dee78",
+  "leanSvm": "4adb202"
+ }
+}
