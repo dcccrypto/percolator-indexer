@@ -20,16 +20,20 @@ const connection = {
   getParsedTransaction: vi.fn(async (s: string) => signedAs(s, txBySig.get(s) ?? null)),
   getAccountInfo: vi.fn(async () => null),
 };
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+// Local factory: the @percolatorct/shared barrel costs 7-19 s to import (Sentry, web3, pg clients). TradeIndexer only needs
+// the pure base58/trade-size helpers and the event bus, so take those from their dependency-free dist modules.
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { eventBus } = await import("@percolatorct/shared/dist/services/events.js");
   const noop = () => undefined;
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
+    decodeBase58, parseTradeSize, eventBus,
+    config: { allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
     getConnection: () => connection,
     withRetry: async (fn: () => Promise<unknown>) => fn(),
     createLogger: () => ({ info: noop, warn: noop, error: noop, debug: noop }),
     captureException: noop,
+    getSupabase: () => { throw new Error("getSupabase must not be reached: storedLegs and insertTradeRow are mocked"); },
   };
 });
 vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: vi.fn(async () => undefined), assertSkippedSignatureSinkReady: vi.fn() }));
