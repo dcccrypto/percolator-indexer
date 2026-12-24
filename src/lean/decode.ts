@@ -1084,9 +1084,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const market = l.ix.accounts[0];
     const price = u64(d, 1);
     const fundSign = d[9];
-    const fundE6 = u64(d, 10);
+    const sent = u64(d, 10);
     const frame = frameEvents(locs.find((x) => x.ix === relay)!);
     const crank = frame.find((e) => e.tag === 123);
+    // Since the funding fix (percolator-lean #406) Core reads this field in K units, 10,000 per price unit; the relay's event stays in price units.
+    const fundE6 = crank && sent === BigInt(crank.fields.fundE6) * 10_000n ? BigInt(crank.fields.fundE6) : sent;
     if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
       return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
     }
