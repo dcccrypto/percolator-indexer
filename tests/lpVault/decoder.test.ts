@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Keypair, Message, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
+import { Message, PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
 import {
   decodeLpVaultEvents,
   normalizeRpcTransaction,
@@ -22,7 +22,14 @@ const WRAPPERS = new Set([WRAPPER]);
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
 
-const pk = (): string => Keypair.generate().publicKey.toBase58();
+// Distinct deterministic 32-byte keys; no ed25519 key generation (each call was a measurable cost).
+let pkCounter = 0;
+const pk = (): string => {
+  const b = new Uint8Array(32);
+  new DataView(b.buffer).setUint32(0, ++pkCounter);
+  b[31] = 0xa5;
+  return new PublicKey(b).toBase58();
+};
 
 function le(v: bigint, bytes: number): number[] {
   const out: number[] = [];
