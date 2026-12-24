@@ -101,8 +101,8 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     if (health && t - health.at < HEALTH_MS) return health;
     const { lastPass, lastSlot, passes, lastErr, behind } = indexer, ho = o.health;
     const websocket = data ? (indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off") as "up" | "down" | "off" : undefined;
-    // the stale limit follows the safety pass (a slower safety pass is not an outage), never under the configured one
-    const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: store.skipped(), websocket, failing: !!indexer.failing, staleMs: Math.max(ho?.staleMs ?? 300_000, indexer.staleMs) };
+    // the configured limit (LEAN_HEALTH_STALE_MS, default 5 min), plus what a safety pass slower than the default adds (a slower safety pass is not an outage)
+    const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: store.skipped(), websocket, failing: !!indexer.failing, staleMs: (ho?.staleMs ?? 300_000) + Math.max(0, indexer.staleMs - 300_000) };
     if (ho) ho.progress.observe(ho.snap(), t);
     const h = healthOf(i), r = readyOf(i);
     health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
