@@ -9,12 +9,17 @@
  * HTTP (JSON; it serves public chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
  *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 when the poll loop has not completed a pass for 5 min; status degraded while a transaction was given up on
  *   GET /lean/trades?trader=&market=&limit=      newest first
- *   GET /lean/markets?limit=
+ *   GET /lean/markets?limit=&since=     since = unix ms: only rows written after it (compare with a row's `indexedAt`)
+ *   rewrite-v1 only (marketData.ts; live loop in live.ts, LEAN_WS_URL = websocket url, `off` = none, default the RPC url):
+ *   GET /lean/market-stats              all markets, cacheable 5 s
+ *   GET /lean/candles?market=&secs=60|300|900|3600|14400|86400&before=<unix ms>
  *   GET /lean/events?actor=&market=&kind=&limit=
  */
 import fs from "node:fs";
 import http from "node:http";
-import { ingestLean, programsFromJson } from "./ingest.js";
+import { programsFromJson } from "./ingest.js";
+import { Indexer, websocketUrl, type SocketLike } from "./live.js";
+import { CANDLE_SECS, MarketData } from "./marketData.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
 import { bindStoreCluster, bindStoreDex, bindStoreRules, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
@@ -26,7 +31,7 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources, dex, relayKUnitsFromSlot, coreRules } = programsOf(stack, process.env);
+  const { programs: programIds, sources, dex, relayKUnitsFromSlot, coreRules, oracle, manifestMarkets } = programsOf(stack, process.env);
   const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot, coreRules }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
@@ -43,47 +48,35 @@ async function main() {
   bindStoreCluster(store, cfg);
   bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
   bindStoreRules(store, cfg.coreRules);
-  const rpc = resilientRpc(live);
-  const deps = store.deps();
-  let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
-  let lastPass = 0, lastSlot = 0, passes = 0, lastErr = "", behind = store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
-  const failures = new Map<string, { n: number; since: number }>(); // signature -> consecutive passes that could not fetch it, and since when
-  const GIVE_UP_MS = Number(process.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
-  const MAX_FETCH_FAILS = Number(process.env.LEAN_MAX_FETCH_FAILS ?? 20);
+  const rewrite = cfg.coreRules === "rewrite-v1";
+  const data = rewrite ? new MarketData(store.db, oracle, manifestMarkets) : null;
+  const wsUrl = rewrite ? websocketUrl(live[0], process.env.LEAN_WS_URL) : null;
+  if (wsUrl) addScrubs(wsUrl);
+  const indexer = new Indexer({ store, rpc: resilientRpc(live), programs, sources, pollMs, env: process.env, log,
+    ...(data ? { market: { data, dex, launcher: programIds.launcher, ...(wsUrl ? { socket: () => new WebSocket(wsUrl) as unknown as SocketLike } : {}) } } : {}) });
   const loop = async () => {
     for (;;) {
-      try {
-        const first = store.getMeta("backfilled") === null, full = first || behind; // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
-        // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-        const r = await ingestLean({ rpc, programs, sourceAddresses: sources, limit: full ? 1000 : 100, maxPages: full ? Number(process.env.LEAN_BACKFILL_PAGES ?? 300) : 40, pageToEnd: full, abortIfTruncated: !full, deps, headState: true, stopOnFetchError: true, fetchAhead: Number(process.env.LEAN_FETCH_AHEAD ?? 8),
-          skip: (s) => store.seen(s), onFailedOnChain: (sig, slot) => store.markSeen(sig, slot), onDecoded: (d, info) => { store.markSeen(info.signature, info.slot); failures.delete(info.signature); lastSlot = Math.max(lastSlot, info.slot); } });
-        // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
-        if (!full && r.truncated) { behind = true; store.setMeta("catchup", new Date().toISOString()); }
-        if (full && r.truncated) log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
-        else if (full && !r.fetchErrors.length && !r.truncated) {
-          store.deleteMeta("catchup");
-          const e = store.endCleanFullPass(first, rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
-          rereadPending = e.reread; behind = e.behind;
-        }
-        lastPass = Date.now(); passes++; lastErr = "";
-        if (r.fetchErrors.length) {
-          const f = r.fetchErrors[0], prev = failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? Date.now(); failures.set(f.signature, { n, since });
-          lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${MAX_FETCH_FAILS}): ${f.error.slice(0, 120)}`);
-          if (n >= MAX_FETCH_FAILS && Date.now() - since >= GIVE_UP_MS) { store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); failures.delete(f.signature); log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`); }
-        }
-        for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
-        if (r.signatures.length) log(`pass ${passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
-      } catch (e) { lastErr = red(String((e as Error).message ?? e)).slice(0, 200); log(`pass failed: ${lastErr}`); }
-      await sleep(behind ? 1000 : pollMs);
+      if (data) { await indexer.tick(); await sleep(250); }
+      else { await indexer.pass(); await sleep(indexer.behind ? 1000 : pollMs); }
     }
   };
-  const json = (res: http.ServerResponse, code: number, body: unknown) => { const acao = corsHeader(cfg.corsOrigins, res.req?.headers.origin); res.writeHead(code, { "content-type": "application/json", ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}), "cache-control": "no-store" }); res.end(JSON.stringify(body)); };
+  let stats: { at: number; body: unknown } | null = null;
+  const json = (res: http.ServerResponse, code: number, body: unknown, cache = "no-store") => { const acao = corsHeader(cfg.corsOrigins, res.req?.headers.origin); res.writeHead(code, { "content-type": "application/json", ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}), "cache-control": cache }); res.end(JSON.stringify(body)); };
   http.createServer((req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
-      if (u.pathname === "/health") { const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, coreRules: cfg.coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled") }); }
+      if (u.pathname === "/health") { const { lastPass, lastSlot, passes, lastErr, behind } = indexer; const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, coreRules: cfg.coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket: indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off", rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) }); }
+      if (data && u.pathname === "/lean/market-stats") {
+        if (!stats || Date.now() - stats.at >= 5000) stats = { at: Date.now(), body: data.stats(indexer.complete()) };
+        return json(res, 200, stats.body, "public, max-age=5");
+      }
+      if (data && u.pathname === "/lean/candles") {
+        const market = q.get("market") ?? "", secs = Number(q.get("secs") ?? 60), before = q.get("before") === null ? undefined : Number(q.get("before"));
+        if (!market || !(CANDLE_SECS as readonly number[]).includes(secs) || (before !== undefined && !(before >= 0))) return json(res, 400, { error: `market, secs (${CANDLE_SECS.join("|")}) and an optional before (unix ms)` });
+        return json(res, 200, { market, secs, candles: data.candles(market, secs, before, indexer.complete()) }, "public, max-age=5");
+      }
       if (u.pathname === "/lean/trades") return json(res, 200, { trades: store.trades({ trader: q.get("trader") ?? undefined, market: q.get("market") ?? undefined, limit }) });
-      if (u.pathname === "/lean/markets") return json(res, 200, { markets: store.markets(limit) });
+      if (u.pathname === "/lean/markets") return json(res, 200, { markets: store.markets(limit, q.get("since") === null ? -1 : Number(q.get("since")) || 0) });
       if (u.pathname === "/lean/events") return json(res, 200, { events: store.events({ actor: q.get("actor") ?? undefined, market: q.get("market") ?? undefined, kind: q.get("kind") ?? undefined, limit }) });
       json(res, 404, { error: "not found" });
     } catch (e) { json(res, 500, { error: red(String((e as Error).message ?? e)).slice(0, 200) }); }

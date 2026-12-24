@@ -29,7 +29,7 @@ import { decodeLeanTransaction } from "./decode.js";
 import { CORE_OP, keyAt, readersOf } from "./layout.js";
 import { PROP_AMM_CTX_SIZE, PROP_AMM_QUOTE, PropAmmOff, propAmmAnswer } from "./propAmm.js";
 import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
-import type { AccountSnap, LeanDecoded, LeanPrograms, StateReader } from "./types.js";
+import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
 
 /** JSON-RPC transport: injectable so tests (and any other client library) need no network. */
@@ -90,6 +90,8 @@ export interface IngestOptions {
   /** after a first decode, fetch the CURRENT account of every market that has a fill row with an unknown fee, so RC fills can fall back to a tradeFeeBps estimate */
   headState?: boolean;
   commitment?: "confirmed" | "finalized";
+  /** rewrite-v1: account states only the caller can supply (the portfolio before a liquidation); asked when a Liquidate / Takeover is unresolved without them */
+  extraStates?: (tx: LeanTx, first: LeanDecoded) => Promise<StateReader>;
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
   /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier). */
@@ -232,6 +234,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
+      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate")) states = overlay(states, await opts.extraStates(tx, first));
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);

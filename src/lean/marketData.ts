@@ -1,0 +1,273 @@
+/**
+ * rewrite-v1 market data: price samples of every market, 1-minute candles, 24 h statistics and funding, from account bytes the service reads
+ * (getMultipleAccounts) or is pushed (accountSubscribe). Nothing is estimated from outside the chain and nothing unknown is written as 0.
+ *
+ * Funding: Core stores no funding word, but the two index accumulators move by exactly (price change, in index units) -/+ funding, scaled by
+ * OI/raw on each side. So what longs paid between two samples is `dMark * 10_000 - dKLong * rawLong / oiLong`. The accumulators are
+ * cumulative: a gap between samples loses no funding, only its spread over time.
+ */
+import type { DatabaseSync } from "node:sqlite";
+import { PublicKey } from "@solana/web3.js";
+import { RW_MARKET_SIZE, RwMktOff, keyAt, u64 } from "./layout.js";
+
+const MINUTE = 60_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
+const K_SCALE = 10_000n, SLOTS_PER_8H = 72_000;
+/** how far back the "current" funding rate looks */
+const RATE_WINDOW = 5 * MINUTE;
+const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
+const PYTH_DISC = 0xcdf47e9d6323f122n;
+export const CANDLE_SECS = [60, 300, 900, 3600, 14400, 86400] as const;
+const ZERO_KEY = "11111111111111111111111111111111";
+
+export interface Account { data: Uint8Array; owner: string }
+export interface OraclePrograms { launcher?: string; feedRelay?: string; oracleAdapter?: string }
+
+interface State {
+  slot: number; // context slot of the newest read
+  oracleSlot: number;
+  mark: string;
+  status: number;
+  closed?: boolean;
+  kLong: string; kShort: string; oiLong: string; oiShort: string; rawLong: string; rawShort: string;
+  oracleAuth: string;
+  firstMs: number; // when the first sample was taken (observation)
+  sampleMs: number; // time of the newest price sample
+  record?: string;
+  cfg?: string;
+  source?: string;
+  indexE6?: string;
+}
+
+const tag = (b: Uint8Array) => String.fromCharCode(b[0], b[1], b[2], b[3]);
+const i64 = (b: Uint8Array, o: number) => BigInt.asIntN(64, u64(b, o));
+const i32 = (b: Uint8Array, o: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getInt32(o, true);
+
+export class MarketData {
+  private readonly states = new Map<string, State>();
+  /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
+  private readonly recent = new Map<string, [number, bigint][]>();
+
+  constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now) {
+    db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
+      CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
+    for (const r of db.prepare("SELECT market, state FROM market_state").all() as { market: string; state: string }[]) this.states.set(r.market, JSON.parse(r.state));
+  }
+
+  private save(market: string, s: State): void {
+    this.states.set(market, s);
+    this.db.prepare("INSERT INTO market_state (market, state) VALUES (?,?) ON CONFLICT(market) DO UPDATE SET state=excluded.state").run(market, JSON.stringify(s));
+  }
+
+  /** the markets this indexer lists: what it recorded, plus the operator's manifest markets */
+  markets(): string[] {
+    const rows = (this.db.prepare("SELECT slab_address FROM markets").all() as { slab_address: string }[]).map((r) => r.slab_address);
+    return [...new Set([...rows, ...this.manifestMarkets.map((m) => m.market)])];
+  }
+
+  private launcherRecord(market: string): string | undefined {
+    const r = this.db.prepare("SELECT json_extract(row,'$.detail.launcher_record') r FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { r: string | null } | undefined;
+    return r?.r ?? undefined;
+  }
+
+  /** every account a sample has to read, the markets first */
+  wanted(): string[] {
+    const markets = this.markets().filter((m) => !this.states.get(m)?.closed);
+    const rest: string[] = [];
+    for (const m of markets) {
+      const s = this.states.get(m);
+      const cfg = s?.cfg ?? this.manifestMarkets.find((x) => x.market === m)?.cfg;
+      if (cfg) rest.push(cfg);
+      else { const rec = s?.record ?? this.launcherRecord(m); if (rec) rest.push(rec); }
+      if (s?.source) rest.push(s.source);
+    }
+    return [...new Set([...markets, ...rest])];
+  }
+
+  /** one account's bytes at `slot` (null = the account does not exist). Unknown accounts are ignored. */
+  apply(key: string, acc: Account | null, slot: number): void {
+    if (!acc) {
+      const s = this.states.get(key);
+      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot });
+      return;
+    }
+    const b = acc.data;
+    if (b.length === RW_MARKET_SIZE && tag(b) === "MKTP") return this.market(key, b, slot);
+    if (b.length === RECORD_SIZE && tag(b) === "PLMR" && acc.owner === this.programs.launcher) {
+      const market = keyAt(b, 40), cfg = keyAt(b, 176);
+      const s = this.states.get(market);
+      if (s && cfg !== ZERO_KEY && this.authorityOf(cfg, b[6]) === s.oracleAuth) this.save(market, { ...s, record: key, cfg });
+      return;
+    }
+    if (ADAPTER_SIZES.includes(b.length) && tag(b) === "OADP" && acc.owner === this.programs.oracleAdapter) {
+      const market = keyAt(b, 40), s = this.states.get(market);
+      if (!s || this.authorityOf(key, 0) !== s.oracleAuth) return;
+      // the raw price of the last look, before the smoothing; with a quote leg it is their ratio
+      const base = u64(b, 344), quote = u64(b, 400);
+      const index = (b[7] & 1) === 0 ? base : quote > 0n ? (base * 1_000_000n) / quote : 0n;
+      this.save(market, { ...s, cfg: key, source: undefined, indexE6: index > 0n ? index.toString() : undefined });
+      return;
+    }
+    if (b.length === RELAY_SIZE && tag(b) === "FRLY" && acc.owner === this.programs.feedRelay) {
+      const market = keyAt(b, 232), s = this.states.get(market);
+      if (!s || this.authorityOf(key, 1) !== s.oracleAuth) return;
+      this.save(market, { ...s, cfg: key, source: keyAt(b, b[6] === 1 ? 72 : 40) });
+      return;
+    }
+    const index = sourcePrice(b);
+    for (const [market, s] of this.states) if (s.source === key) this.save(market, { ...s, indexE6: index?.toString() });
+  }
+
+  private authorityOf(cfg: string, oracleClass: number): string | null {
+    const program = oracleClass === 1 ? this.programs.feedRelay : this.programs.oracleAdapter;
+    if (!program) return null;
+    return PublicKey.findProgramAddressSync([Buffer.from(oracleClass === 1 ? "frly" : "orac"), new PublicKey(cfg).toBuffer()], new PublicKey(program))[0].toBase58();
+  }
+
+  private market(key: string, b: Uint8Array, slot: number): void {
+    const prev = this.states.get(key);
+    if (prev && slot < prev.slot) return; // an older read than the one already applied
+    const now = this.now();
+    const mark = u64(b, RwMktOff.markPrice), oracleSlot = Number(u64(b, RwMktOff.lastOracleSlot));
+    const word = (o: number) => u64(b, o).toString();
+    const next: State = {
+      ...(prev ?? { firstMs: now, sampleMs: 0 }),
+      slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], closed: false, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
+      kLong: word(MARKET_EXT.kLong), kShort: word(MARKET_EXT.kShort), oiLong: word(MARKET_EXT.oiLong), oiShort: word(MARKET_EXT.oiShort), rawLong: word(MARKET_EXT.rawLong), rawShort: word(MARKET_EXT.rawShort),
+    };
+    if (mark > 0n && (!prev || oracleSlot > prev.oracleSlot)) {
+      // the time of the price, not of the read
+      const at = now - Math.max(0, slot - oracleSlot) * SLOT_MS;
+      next.sampleMs = at;
+      const t = Math.floor(at / MINUTE) * MINUTE, m = Number(mark);
+      this.db.prepare(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
+        first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`).run(key, t, at, m, oracleSlot);
+      const ring = this.recent.get(key) ?? [];
+      ring.push([oracleSlot, mark]);
+      if (ring.length > 600) ring.shift();
+      this.recent.set(key, ring);
+      if (prev && prev.mark !== "0") {
+        const paid = longsPaid(prev, next);
+        this.db.prepare("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5").run(Number(paid * 100n * 1_000_000n / mark) / 1_000_000, oracleSlot - prev.oracleSlot, prev.sampleMs, key, t);
+      }
+    }
+    this.save(key, next);
+  }
+
+  /** the mark in force at `slot`, when this process saw it */
+  markAt(market: string, slot: number): bigint | null {
+    const ring = this.recent.get(market);
+    for (let i = (ring?.length ?? 0) - 1; i >= 0; i--) if (ring![i][0] <= slot) return ring![i][1];
+    return null;
+  }
+
+  snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
+    const r = this.db.prepare("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
+    return r ?? null;
+  }
+  forgetSnapshot(portfolio: string): void { this.db.prepare("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
+  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.db.prepare("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
+
+  private createdMs(market: string): number | null {
+    const r = this.db.prepare("SELECT block_time b FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { b: string | null } | undefined;
+    return r?.b ? Date.parse(r.b) : null;
+  }
+
+  /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
+  private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
+    const iso = new Date(since).toISOString();
+    const rows = (this.db.prepare("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[]);
+    const unknown = (this.db.prepare("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=?").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
+    const out: { at: number; notional: bigint }[] = [];
+    for (const r of rows) {
+      const size = r.size === null ? null : BigInt(r.size);
+      if (size === null || !(r.price > 0)) { unknown.push(Date.parse(r.created_at)); continue; }
+      out.push({ at: Date.parse(r.created_at), notional: ((size < 0n ? -size : size) * BigInt(Math.round(r.price * 1e6))) / 1_000_000n });
+    }
+    return { rows: out, unknown };
+  }
+
+  /** GET /lean/market-stats. `complete` = the transaction history is read up to now (else volume and trade count are unknown). */
+  stats(complete: boolean): { asOf: number; slot: number | null; markets: Record<string, unknown> } {
+    const now = this.now(), cut = now - DAY, markets: Record<string, unknown> = {};
+    let slot = 0;
+    for (const m of this.markets()) {
+      const s = this.states.get(m);
+      const createdAt = this.createdMs(m);
+      if (s) slot = Math.max(slot, s.slot);
+      const mark = s && s.mark !== "0" ? BigInt(s.mark) : null;
+      const w = this.db.prepare("SELECT MIN(first_ms) since, MAX(h) h, MIN(l) l FROM candles_1m WHERE market=? AND t>=?").get(m, Math.floor(cut / MINUTE) * MINUTE) as { since: number | null; h: number | null; l: number | null };
+      const open = w.since === null ? null : (this.db.prepare("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1").get(m, Math.floor(cut / MINUTE) * MINUTE) as { o: number }).o;
+      const fills = this.fills(m, cut);
+      const known = complete && fills.unknown.length === 0;
+      const oi = (v: string | undefined) => (v === undefined ? null : v === "0" ? "0" : mark === null ? null : ((BigInt(v) * mark) / 1_000_000n).toString());
+      const rate = this.db.prepare("SELECT SUM(fund) f, SUM(fund_slots) n FROM candles_1m WHERE market=? AND t>=?").get(m, now - RATE_WINDOW) as { f: number | null; n: number | null };
+      // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
+      const paid = this.db.prepare("SELECT SUM(fund) f, MIN(fund_from) g, SUM(fund_slots) n FROM candles_1m WHERE market=? AND t>=?").get(m, now - EIGHT_H) as { f: number | null; g: number | null; n: number | null };
+      const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
+      const whole = watched && !!paid.n && (paid.g === null || paid.g >= now - EIGHT_H - MINUTE);
+      markets[m] = {
+        markE6: mark?.toString() ?? null,
+        indexE6: s?.indexE6 ?? null,
+        high24hE6: w.h === null ? null : String(w.h),
+        low24hE6: w.l === null ? null : String(w.l),
+        open24hE6: open === null ? null : String(open),
+        since: w.since,
+        volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
+        trades24h: known ? fills.rows.length : null,
+        oiLongE6: oi(s?.oiLong),
+        oiShortE6: oi(s?.oiShort),
+        funding8hE6: rate.n ? String(Math.round((rate.f! / rate.n) * SLOTS_PER_8H)) : null,
+        fundingPaidLast8hE6: whole ? String(Math.round(paid.f!)) : null,
+        createdAt,
+        status: !s ? "setup" : s.closed || s.status >= 2 ? "ended" : s.status === 1 ? "closing" : mark === null ? "setup" : "live",
+      };
+    }
+    return { asOf: now, slot: slot || null, markets };
+  }
+
+  /** GET /lean/candles: at most 500 buckets before `before` (ms, exclusive), oldest first. A bucket without a sample is left out. */
+  candles(market: string, secs: number, before: number | undefined, complete: boolean): { t: number; o: string; h: string; l: string; c: string; v: string | null }[] {
+    const ms = secs * 1000, end = Math.floor((before ?? this.now() + ms) / ms) * ms;
+    const rows = this.db.prepare("SELECT t, o, h, l, c FROM candles_1m WHERE market=? AND t<? AND t>=? ORDER BY t").all(market, end, end - 500 * ms) as { t: number; o: number; h: number; l: number; c: number }[];
+    const out = new Map<number, { t: number; o: number; h: number; l: number; c: number }>();
+    for (const r of rows) {
+      const t = Math.floor(r.t / ms) * ms, b = out.get(t);
+      if (!b) out.set(t, { ...r, t });
+      else { b.h = Math.max(b.h, r.h); b.l = Math.min(b.l, r.l); b.c = r.c; }
+    }
+    if (!out.size) return [];
+    const fills = this.fills(market, Math.min(...out.keys()));
+    return [...out.values()].map((b) => {
+      const within = (at: number) => at >= b.t && at < b.t + ms;
+      const v = !complete || fills.unknown.some(within) ? null : fills.rows.filter((f) => within(f.at)).reduce((a, f) => a + f.notional, 0n).toString();
+      return { t: b.t, o: String(b.o), h: String(b.h), l: String(b.l), c: String(b.c), v };
+    });
+  }
+}
+
+/** what longs paid (index units per unit; negative = received) between two samples of one market */
+function longsPaid(a: State, b: State): bigint {
+  const moved = (BigInt(b.mark) - BigInt(a.mark)) * K_SCALE;
+  const side = (s: State) => ({ long: BigInt(s.oiLong) > 0n && BigInt(s.rawLong) > 0n, short: BigInt(s.oiShort) > 0n && BigInt(s.rawShort) > 0n });
+  const x = side(a), y = side(b);
+  if (!x.long && !x.short && !y.long && !y.short) return 0n;
+  // the side whose cut (raw / OI) did not change between the samples gives the exact figure
+  const same = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort") => BigInt(a[oi]) * BigInt(b[raw]) === BigInt(b[oi]) * BigInt(a[raw]);
+  const useShort = x.long && !same("oiLong", "rawLong") && x.short && same("oiShort", "rawShort");
+  const s = (useShort ? x.short : x.long) ? a : b;
+  const [oi, raw] = useShort ? [BigInt(s.oiShort), BigInt(s.rawShort)] : [BigInt(s.oiLong), BigInt(s.rawLong)];
+  const delta = useShort ? BigInt(b.kShort) - BigInt(a.kShort) : BigInt(b.kLong) - BigInt(a.kLong);
+  const step = oi > 0n && raw > oi ? (delta * raw) / oi : delta;
+  return useShort ? moved + step : moved - step;
+}
+
+/** the price of a feed account: a FeedRelay pushed FEED record, or a fully verified Pyth PriceUpdateV2, in E6 */
+export function sourcePrice(b: Uint8Array): bigint | null {
+  if (b.length === FEED_SIZE && tag(b) === "FEED") return u64(b, 8) > 0n ? u64(b, 8) : null;
+  if (b.length < 133 || u64(b, 0) !== PYTH_DISC || b[40] !== 1) return null;
+  const price = i64(b, 73), e = i32(b, 89) + 6;
+  if (price <= 0n || e < -18 || e > 18) return null;
+  const v = e >= 0 ? price * 10n ** BigInt(e) : price / 10n ** BigInt(-e);
+  return v > 0n ? v : null;
+}

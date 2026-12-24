@@ -117,7 +117,12 @@ const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any, env: Readonly<Record<string, string | undefined>> = {}): { programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number; coreRules?: "rewrite-v1" } {
+export interface StackPrograms {
+  programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number; coreRules?: "rewrite-v1";
+  /** rewrite-v1 only (market data) */
+  oracle?: { launcher?: string; feedRelay?: string; oracleAdapter?: string }; manifestMarkets?: { market: string; cfg?: string }[];
+}
+export function programsOf(stack: any, env: Readonly<Record<string, string | undefined>> = {}): StackPrograms {
   if (stack.coreRules === "rewrite-v1") return rewriteProgramsOf(stack, env);
   const need = (k: string): string => {
     const p = stack.programs?.[k];
@@ -157,7 +162,11 @@ function rewriteProgramsOf(stack: any, env: Readonly<Record<string, string | und
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
   const sources = [dex, programs.launcher, programs.riskController, programs.insurance, env.LEAN_SOURCE_CORE === "1" ? programs.core : undefined].filter((x): x is string => !!x);
-  return { programs, dex, sources, coreRules: "rewrite-v1" as const };
+  // the account owners of the market data: which program an oracle cfg / launcher record must belong to
+  const adapter = stack.programs.oracle_adapter;
+  const oracle = { launcher: programs.launcher, feedRelay: programs.feedRelay, oracleAdapter: isDeployed(adapter) && B58.test(adapter.id) ? (adapter.id as string) : undefined };
+  const manifestMarkets = Object.values((stack.markets ?? {}) as Record<string, any>).filter((m) => typeof m?.market === "string" && B58.test(m.market)).map((m) => ({ market: m.market as string, cfg: (m.adapterCfg ?? m.relayCfg) as string | undefined }));
+  return { programs, dex, sources, coreRules: "rewrite-v1" as const, oracle, manifestMarkets };
 }
 
 /** The store belongs to ONE Core: rows of the rewritten Core never go into a database of the old one, or the other way. */

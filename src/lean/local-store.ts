@@ -32,6 +32,8 @@ export class LocalLeanStore {
   private migrate(): void {
     const cols = (this.db.prepare("PRAGMA table_info(trades)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("kind")) this.db.exec("ALTER TABLE trades ADD COLUMN kind TEXT");
+    const m = (this.db.prepare("PRAGMA table_info(markets)").all() as { name: string }[]).map((c) => c.name);
+    if (!m.includes("indexed_at")) this.db.exec("ALTER TABLE markets ADD COLUMN indexed_at INTEGER NOT NULL DEFAULT 0");
   }
   /**
    * Re-read of the transactions decoded before the wind-down close existed (market_winddown / dead_leg_cleared events written without owner and size,
@@ -113,7 +115,7 @@ export class LocalLeanStore {
   }
 
   deps(): LeanRecorderDeps {
-    const insM = this.db.prepare("INSERT OR IGNORE INTO markets (slab_address, status, row) VALUES (?,?,?)");
+    const insM = this.db.prepare("INSERT OR IGNORE INTO markets (slab_address, status, row, indexed_at) VALUES (?,?,?,?)");
     const updM = this.db.prepare("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?");
     const insT = this.db.prepare("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     const insE = this.db.prepare("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
@@ -121,7 +123,7 @@ export class LocalLeanStore {
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     return {
       positionContext: this.positionContext(),
-      insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row)); return Number(r.changes) ? "inserted" : "exists"; },
+      insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return Number(r.changes) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => Number(updM.run(status, status, slab).changes) > 0,
       insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes) > 0),
       insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) n += Number(insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes); return n; },
@@ -137,7 +139,8 @@ export class LocalLeanStore {
     const rows = this.db.prepare(`SELECT row, kind FROM trades ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY created_at DESC, tx_signature DESC, leg_index DESC LIMIT ?`).all(...a, q.limit) as { row: string; kind: string | null }[];
     return rows.map((r) => ({ ...JSON.parse(r.row), kind: r.kind ?? "trade" })); // additive: `kind` is "trade" for an ordinary fill
   }
-  markets(limit: number): unknown[] { return (this.db.prepare("SELECT row, status FROM markets ORDER BY rowid DESC LIMIT ?").all(limit) as { row: string; status: string }[]).map((r) => ({ ...JSON.parse(r.row), status: r.status })); }
+  /** newest first; `since` = only rows written after that unix ms (their `indexedAt`) */
+  markets(limit: number, since = -1): unknown[] { return (this.db.prepare("SELECT row, status, indexed_at FROM markets WHERE indexed_at>? ORDER BY rowid DESC LIMIT ?").all(since, limit) as { row: string; status: string; indexed_at: number }[]).map((r) => ({ ...JSON.parse(r.row), status: r.status, indexedAt: r.indexed_at })); }
   events(q: { actor?: string; market?: string; kind?: string; limit: number }): unknown[] {
     const w: string[] = [], a: (string | number)[] = [];
     if (q.actor) { w.push("(actor=? OR subject=?)"); a.push(q.actor, q.actor); }
