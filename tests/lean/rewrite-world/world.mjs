@@ -1,11 +1,11 @@
 /**
  * Makes the fixture tests/lean/fixtures/rewrite-world.json: REAL transactions of the rewritten Core (and its PropAMM and insurance module) on a throwaway
- * local validator, each with its jsonParsed getTransaction answer and the bytes of the accounts it names before and after. Test keys only.
+ * local surfpool, each with its jsonParsed getTransaction answer and the bytes of the accounts it names before and after. Test keys only.
  *
  *   node tests/lean/rewrite-world/world.mjs <dir with percolator.so propamm.so insurance_module.so> [--port 18899]
  */
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,13 +28,12 @@ const w = (pubkey, isSigner = false) => ({ pubkey, isSigner, isWritable: true })
 const r = (pubkey, isSigner = false) => ({ pubkey, isSigner, isWritable: false });
 const ix = (programId, keys, d) => new TransactionInstruction({ programId, keys, data: d });
 
+// SBPF v3 programs: surfpool with the pinned devnet feature set (SURFPOOL = binary, FEATURES = surfpool-flags.sh)
 const ledger = fs.mkdtempSync(path.join(os.tmpdir(), "rewrite-world-"));
-const validator = spawn("solana-test-validator", [
-  "--ledger", ledger, "--reset", "--quiet", "--rpc-port", String(port), "--faucet-port", String(port + 2), "--gossip-port", String(port + 3), "--dynamic-port-range", `${port + 10}-${port + 60}`, "--limit-ledger-size", "500000",
-  "--bpf-program", CORE.toBase58(), path.join(elfs, "percolator.so"),
-  "--bpf-program", AMM.toBase58(), path.join(elfs, "propamm.so"),
-  "--bpf-program", INS.toBase58(), path.join(elfs, "insurance_module.so"),
-], { stdio: ["ignore", "ignore", "inherit"] });
+const SURFPOOL = process.env.SURFPOOL ?? `${os.homedir()}/leanmig/tools/surfpool-1.10.0/surfpool`;
+const FEATURES = process.env.FEATURES ?? `${os.homedir()}/leanmig/e2e/live-features/surfpool-flags.sh`;
+const flags = execFileSync(FEATURES, ["devnet"]).toString().trim().split(/\s+/);
+const validator = spawn(SURFPOOL, ["start", "--no-tui", "--no-deploy", "--offline", "--no-studio", "-s", String(port + 3), "--tpu-quic-port", "0", "-p", String(port), "-w", String(port + 1), "-k", "/dev/null", "--log-level", "warn", ...flags], { cwd: ledger, stdio: ["ignore", "ignore", "inherit"] });
 const stop = () => { try { process.kill(validator.pid, "SIGTERM"); } catch { /* gone */ } };
 process.on("exit", () => { stop(); fs.rmSync(ledger, { recursive: true, force: true }); });
 
@@ -45,8 +44,11 @@ const rpc = async (method, params) => {
   return j.result;
 };
 for (let i = 0; ; i++) {
-  try { if ((await conn.getSlot()) > 2) break; } catch { if (i > 120) throw new Error("validator did not start"); }
+  try { if ((await conn.getSlot()) >= 0) break; } catch { if (i > 120) throw new Error("validator did not start"); }
   await sleep(500);
+}
+for (const [id, name] of [[CORE, "percolator"], [AMM, "propamm"], [INS, "insurance_module"]]) {
+  await rpc("surfnet_setAccount", [id.toBase58(), { data: fs.readFileSync(path.join(elfs, `${name}.so`)).toString("hex"), owner: "BPFLoader2111111111111111111111111111111111", executable: true, lamports: 10_000_000_000 }]);
 }
 
 const payer = kp("payer"), admin = kp("admin");
@@ -148,7 +150,7 @@ const refresh = async (label, o) => must(label, [await whole(10, o.pfl)], []);
 const insPoolOf = (m, tag) => PublicKey.findProgramAddressSync([Buffer.from(tag), m.toBuffer(), u64(0), u64(0)], INS)[0];
 const m1Key = kp("market/one").publicKey;
 const m1 = await createMarket("createMarket.one", "one", { tradeFeeBps: 10n, insuranceAuth: insPoolOf(m1Key, "insp"), bufferAuth: admin.publicKey });
-const m2 = await createMarket("createMarket.two", "two", { maxStaleness: 40n, insuranceAuth: admin.publicKey });
+const m2 = await createMarket("createMarket.two", "two", { maxStaleness: 150n, insuranceAuth: admin.publicKey });
 await sleep(800);
 await price("price.one", m1, 100n * U);
 await price("price.two", m2, 100n * U);
@@ -193,6 +195,7 @@ async function fill(label, taker, asks) {
   return must(label, [ix(CORE, [r(dex.publicKey), w(taker.pfl), r(taker.kp.publicKey, true), w(maker.pfl), r(AMM), w(ctx.publicKey), r(IXSYSVAR), ...ms.map((m) => w(m))], data(23, ...rows))], [taker.kp]);
 }
 await fill("matcher.buy", erin, [{ market: m1, qty: 2n * U, buys: true }]);
+await price("price.two.fresh", m2, 100n * U);
 await fill("matcher.bothSides", erin, [{ market: m1, qty: 1n * U, buys: false }, { market: m2, qty: 4n * U, buys: true }]);
 await must("amm.update", [ix(AMM, [w(ctx.publicKey), r(maker.kp.publicKey, true)], await ammData(1, 80n))], [maker.kp]);
 await fill("matcher.afterUpdate", erin, [{ market: m1, qty: 1n * U, buys: false }]);
@@ -224,7 +227,7 @@ if (!broke) throw new Error("no liquidation");
 // ---- market two winds down, is resolved, paid and closed ----
 await sleep(500);
 await price("price.two.up", m2, 108n * U);
-await sleep(Number(45n) * 450);
+await sleep(155 * 450);
 await must("windDown", [ix(CORE, [w(m2)], data(14))], []);
 const holders = [dave, bob, erin, maker];
 for (const o of holders) await attempt(`refresh.windDown.${o.name}`, [await whole(10, o.pfl)], []);
