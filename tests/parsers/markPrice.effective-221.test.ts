@@ -17,6 +17,17 @@ const fixture = JSON.parse(
 ) as { dataBase64: string };
 const LIVE = new Uint8Array(Buffer.from(fixture.dataBase64, "base64"));
 
+// Warm the first-call costs (SDK layout parse, PublicKey construction, async path) at import time,
+// so a loaded host cannot charge them to whichever test happens to run first.
+// The results are discarded; every assertion below still runs against fresh calls.
+parseWrapperConfigV17(LIVE, V17_HEADER_LEN);
+readAssetEffectivePriceE6(LIVE, 0);
+await readMarkPriceE6(
+  { getAccountInfo: async () => ({ data: Buffer.from(LIVE) }) } as any,
+  "Ar6khqrJVfPDx1KGmSP6Q4hxre6NNm66GpDJPHG1oF6N",
+  0,
+);
+
 const BOOKED_E6 = 13_614_586; // asset[0].effective_price on the live account
 const EWMA_E6 = 13_625_479; // WrapperConfigV17.markEwmaE6 — what was stored before #221
 const ASSET1_E6 = 13_810_000; // asset[1]: a separate, never-cranked slot on the same account

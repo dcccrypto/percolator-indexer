@@ -80,6 +80,17 @@ function tradeBytes(): Uint8Array {
 
 const ix = (data: string) => ({ programId: PROGRAM_ID, data, accounts: [TRADER, TRADER, SLAB] });
 
+// First-use costs (Node loads undici's Request/Response lazily; the route's first parse initialises web3/crypto)
+// were landing inside the first case: ~100-350 ms idle, seconds under gate load. They are one-off per worker, not
+// per case, and vitest times only test and hook bodies, not module evaluation. So drive one throwaway delivery
+// through a separate app at module load. decodeBase58 is reset here and call counts are cleared by beforeEach; no case depends on it.
+await (async () => {
+  vi.mocked(shared.decodeBase58).mockReturnValue(tradeBytes());
+  const warm = webhookRoutes({ getMarkets: () => new Map([[SLAB, {}]]) });
+  await warm.fetch(makeRequest([{ signature: SIG, instructions: [ix('good')], innerInstructions: [], accountData: [], logs: [] }]));
+  vi.mocked(shared.decodeBase58).mockReset();
+})();
+
 describe('webhook extraction failures are reported, not swallowed (GH#160)', () => {
   let app: ReturnType<typeof webhookRoutes>;
 
