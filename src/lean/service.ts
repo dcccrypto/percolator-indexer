@@ -31,7 +31,7 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources, dex, relayKUnitsFromSlot, coreRules, oracle, manifestMarkets } = programsOf(stack, process.env);
+  const { programs: programIds, sources, dex, relayKUnitsFromSlot, coreRules, oracle, manifestMarkets, matcherCtxs } = programsOf(stack, process.env);
   const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot, coreRules }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
@@ -49,7 +49,7 @@ async function main() {
   bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
   bindStoreRules(store, cfg.coreRules);
   const rewrite = cfg.coreRules === "rewrite-v1";
-  const data = rewrite ? new MarketData(store.db, oracle, manifestMarkets) : null;
+  const data = rewrite ? new MarketData(store.db, oracle, manifestMarkets, Date.now, matcherCtxs) : null;
   const wsUrl = rewrite ? websocketUrl(live[0], process.env.LEAN_WS_URL) : null;
   if (wsUrl) addScrubs(wsUrl);
   const indexer = new Indexer({ store, rpc: resilientRpc(live), programs, sources, pollMs, env: process.env, log,

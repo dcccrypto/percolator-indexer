@@ -8,6 +8,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { PublicKey } from "@solana/web3.js";
+import { PROP_AMM_CTX_SIZE } from "./propAmm.js";
 import { RW_MARKET_SIZE, RwMktOff, keyAt, u64 } from "./layout.js";
 
 const MINUTE = 60_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
@@ -47,7 +48,10 @@ export class MarketData {
   /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
   private readonly recent = new Map<string, [number, bigint][]>();
 
-  constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now) {
+  /** the newest writes of each watched matcher account, by request number */
+  private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
+
+  constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now, private readonly matcherCtxs: readonly string[] = []) {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
       CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
@@ -81,8 +85,10 @@ export class MarketData {
       else { const rec = s?.record ?? this.launcherRecord(m); if (rec) rest.push(rec); }
       if (s?.source) rest.push(s.source);
     }
-    return [...new Set([...markets, ...rest])];
+    return [...new Set([...markets, ...rest, ...this.matcherCtxs])];
   }
+
+  matcherWrite(ctx: string, number: bigint): Uint8Array | null { return this.matcher.get(ctx)?.get(number) ?? null; }
 
   /** one account's bytes at `slot` (null = the account does not exist). Unknown accounts are ignored. */
   apply(key: string, acc: Account | null, slot: number): void {
@@ -92,6 +98,13 @@ export class MarketData {
       return;
     }
     const b = acc.data;
+    if (b.length === PROP_AMM_CTX_SIZE && tag(b) === "MRET") {
+      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array>();
+      writes.set(u64(b, 8), Uint8Array.from(b));
+      if (writes.size > 200) writes.delete(writes.keys().next().value!);
+      this.matcher.set(key, writes);
+      return;
+    }
     if (b.length === RW_MARKET_SIZE && tag(b) === "MKTP") return this.market(key, b, slot);
     if (b.length === RECORD_SIZE && tag(b) === "PLMR" && acc.owner === this.programs.launcher) {
       const market = keyAt(b, 40), cfg = keyAt(b, 176);

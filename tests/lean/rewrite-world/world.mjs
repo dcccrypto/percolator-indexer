@@ -33,7 +33,7 @@ const ledger = fs.mkdtempSync(path.join(os.tmpdir(), "rewrite-world-"));
 const SURFPOOL = process.env.SURFPOOL ?? `${os.homedir()}/leanmig/tools/surfpool-1.10.0/surfpool`;
 const FEATURES = process.env.FEATURES ?? `${os.homedir()}/leanmig/e2e/live-features/surfpool-flags.sh`;
 const flags = execFileSync(FEATURES, ["devnet"]).toString().trim().split(/\s+/);
-const validator = spawn(SURFPOOL, ["start", "--no-tui", "--no-deploy", "--offline", "--no-studio", "-s", String(port + 3), "--tpu-quic-port", "0", "-p", String(port), "-w", String(port + 1), "-k", "/dev/null", "--log-level", "warn", ...flags], { cwd: ledger, stdio: ["ignore", "ignore", "inherit"] });
+const validator = spawn(SURFPOOL, ["start", "--no-tui", "--no-deploy", "--offline", "--no-studio", "-s", String(port + 3), "--tpu-quic-port", "0", "-p", String(port), "-w", String(port + 1), "-k", "/dev/null", "--log-level", "warn", "--genesis-hash", "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", ...flags], { cwd: ledger, stdio: ["ignore", "ignore", "inherit"] });
 const stop = () => { try { process.kill(validator.pid, "SIGTERM"); } catch { /* gone */ } };
 process.on("exit", () => { stop(); fs.rmSync(ledger, { recursive: true, force: true }); });
 
@@ -146,11 +146,26 @@ async function trade(label, buyer, seller, orders) {
 const whole = async (op, pfl) => ix(CORE, [r(dex.publicKey), w(pfl), ...(await marketsOf(pfl)).map((m) => w(m))], data(op));
 const refresh = async (label, o) => must(label, [await whole(10, o.pfl)], []);
 
+// ---- LIVE=1: the real service beside the scenario ----
+const live = process.env.LIVE ? { port: port + 7, db: path.join(ledger, "live.sqlite"), latency: {} } : null;
+if (live) {
+  const manifest = path.join(ledger, "manifest.json");
+  fs.writeFileSync(manifest, JSON.stringify({ maker: { ctx: kp("ctx/maker").publicKey.toBase58() }, schema: "percolator-lean-stack/1", network: "devnet", genesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", coreRules: "rewrite-v1", dex: dex.publicKey.toBase58(),
+    programs: { percolator: { id: CORE.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: "NOT_DEPLOYED" }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, prop_amm: { id: AMM.toBase58() } } }));
+  const root = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
+  const service = spawn(path.join(root, "node_modules", ".bin", "tsx"), [path.join(root, "src/lean/service.ts"), "--stack", manifest, "--db", live.db, "--port", String(live.port)], { env: { ...process.env, NETWORK: "devnet", PROGRAM_ID: CORE.toBase58(), LEAN_RPC_URL: url, LEAN_RPC_FALLBACKS: "off" }, stdio: ["ignore", fs.openSync(path.join(os.tmpdir(), "rewrite-live-service.log"), "w"), "inherit"] });
+  process.on("exit", () => { try { process.kill(service.pid, "SIGTERM"); } catch { /* gone */ } });
+  live.get = async (p) => (await fetch(`http://127.0.0.1:${live.port}${p}`)).json();
+  for (let i = 0; ; i++) { try { const h = await live.get("/health"); if (h.backfilled && h.websocket === "up") break; } catch { /* not yet */ } if (i > 100) throw new Error("service did not start"); await sleep(200); }
+  live.seen = async (label, market) => { const at = Date.now(); while (!(await live.get("/lean/markets")).markets.some((m) => m.slab_address === market.toBase58())) { if (Date.now() - at > 30_000) throw new Error(`${label} never appeared`); await sleep(100); } live.latency[label] = Date.now() - at; };
+}
+
 // ---- markets, prices, owners ----
 const insPoolOf = (m, tag) => PublicKey.findProgramAddressSync([Buffer.from(tag), m.toBuffer(), u64(0), u64(0)], INS)[0];
 const m1Key = kp("market/one").publicKey;
 const m1 = await createMarket("createMarket.one", "one", { tradeFeeBps: 10n, insuranceAuth: insPoolOf(m1Key, "insp"), bufferAuth: admin.publicKey });
 const m2 = await createMarket("createMarket.two", "two", { maxStaleness: 150n, insuranceAuth: admin.publicKey });
+if (live) await live.seen("one", m1);
 await sleep(800);
 await price("price.one", m1, 100n * U);
 await price("price.two", m2, 100n * U);
@@ -200,12 +215,23 @@ await fill("matcher.bothSides", erin, [{ market: m1, qty: 1n * U, buys: false },
 await must("amm.update", [ix(AMM, [w(ctx.publicKey), r(maker.kp.publicKey, true)], await ammData(1, 80n))], [maker.kp]);
 await fill("matcher.afterUpdate", erin, [{ market: m1, qty: 1n * U, buys: false }]);
 
+// ---- funding: a third market where longs pay at every crank ----
+const m3 = await createMarket("createMarket.three", "three", { fundingCfg: 100n << 32n });
+if (live) await live.seen("three", m3);
+await sleep(800);
+await price("price.three", m3, 100n * U);
+const frank = await owner("frank", 2_000n * U), gina = await owner("gina", 2_000n * U);
+await trade("trade.three", frank, gina, [{ market: m3, qty: 5n * U, price: 100n * U }]);
+const FUNDING = 400_000n;
+for (let i = 0; i < 10; i++) { await sleep(900); await must(`fund.${i}`, [ix(CORE, [w(m3), r(admin.publicKey, true)], data(4, u64(100n * U), 0, u64(FUNDING)))], [admin]); }
+
 // ---- takeover: the price falls until alice can be taken over (by dave) ----
 let n = 0;
 async function fall(m, step = 1000n) { const old = await markOf(m); await sleep(500); await price(`price.fall${n++}`, m, old - (old * (step / 2n)) / 10_000n); }
 let taken = false;
 for (let i = 0; i < 40 && !taken; i++) {
   await fall(m1);
+  if (i % 8 === 4) await price(`price.two.keep${i}`, m2, 100n * U); // market two must stay fresh for dave's refresh
   await attempt(`refresh.alice.${i}`, [await whole(10, alice.pfl)], []);
   await attempt(`refresh.dave.${i}`, [await whole(10, dave.pfl)], []);
   const ms = await passed(alice, dave, []);
@@ -252,7 +278,18 @@ await must("claimReward", [ix(CORE, [r(dex.publicKey), w(m1), r(admin.publicKey,
 await must("unsetMatcher", [ix(CORE, [w(maker.pfl), r(maker.kp.publicKey, true), r(SystemProgram.programId)], data(22))], [maker.kp]);
 await must("closePortfolio", [ix(CORE, [w(idle.pfl), w(idle.kp.publicKey, true)], data(19))], [idle.kp]);
 
-const owners = Object.fromEntries([alice, bob, maker, carol, dave, erin, idle].map((o) => [o.name, { wallet: o.kp.publicKey.toBase58(), portfolio: o.pfl.toBase58(), token: o.tok.toBase58() }]));
+if (live) {
+  await sleep(65_000); // one safety pass and two safety samples
+  const stats = await live.get("/lean/market-stats");
+  console.log(JSON.stringify({ latencyMs: live.latency, health: await live.get("/health"), stats,
+    trades: (await live.get("/lean/trades?limit=100")).trades.map((t) => [t.side, t.size, t.price, t.is_liquidation]),
+    unresolved: (await live.get("/lean/events?kind=unresolved_fill&limit=50")).events.map((e) => [e.detail.op, e.detail.reason, e.slot]),
+    liquidations: (await live.get("/lean/events?kind=liquidation&limit=10")).events.map((e) => [e.detail.mode, e.amount, e.detail.mark_price_e6]),
+    candlesOne: await live.get(`/lean/candles?market=${m1.toBase58()}&secs=60`) }, null, 1));
+  process.exit(0); // the fixture is not rewritten by a live run
+}
+
+const owners = Object.fromEntries([alice, bob, maker, carol, dave, erin, idle, frank, gina].map((o) => [o.name, { wallet: o.kp.publicKey.toBase58(), portfolio: o.pfl.toBase58(), token: o.tok.toBase58() }]));
 const out = {
   made: "tests/lean/rewrite-world/world.mjs",
   elfSha256: Object.fromEntries(["percolator", "propamm", "insurance_module"].map((n) => [n, createHash("sha256").update(fs.readFileSync(path.join(elfs, `${n}.so`))).digest("hex")])),

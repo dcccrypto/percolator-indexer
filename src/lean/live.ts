@@ -12,7 +12,8 @@ import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, type Account } from "./marketData.js";
-import { PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE, readRwPortfolio, MAGIC } from "./layout.js";
+import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwPortfolio, u64 } from "./layout.js";
+import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
 import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
 
@@ -187,7 +188,7 @@ export class Indexer {
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
-        extraStates: market ? (tx, d) => this.liquidationStates(tx, d) : undefined,
+        extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
         skip: (s) => store.seen(s) || (peek && this.peeked.has(s)),
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
@@ -256,6 +257,8 @@ export class Indexer {
   }
 
   private touched(d: LeanDecoded): void {
+    // a fill that could not be read moved positions all the same
+    for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
     for (const e of d.events) {
       if (e.kind !== "fill" && e.kind !== "liquidation" && e.kind !== "dead_leg_cleared") continue;
       const x = e.detail as Record<string, unknown>;
@@ -269,6 +272,21 @@ export class Indexer {
       const res = await this.accounts(keys);
       res.value.forEach((a, i) => { if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) this.o.market!.data.saveSnapshot(keys[i], res.slot, a.data); this.dirty.delete(keys[i]); });
     } catch (e) { this.log(`portfolio read failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); }
+  }
+
+  /** what only this process has: matcher answers it was pushed, and the positions before a liquidation */
+  private async extraStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
+    const { data } = this.o.market!;
+    const answers = new Map<string, Uint8Array>();
+    for (const u of first.unresolved) {
+      const a = u.matcher;
+      if (!a || !this.o.programs.propAmm?.has(a.program)) continue;
+      const was = data.matcherWrite(a.ctx, u64(a.request, RwReqOff.number));
+      const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
+      if (answer) answers.set(a.ctx, answer);
+    }
+    const liquidation = first.unresolved.some((u) => u.op === "Liquidate") ? await this.liquidationStates(tx, first) : null;
+    return (k) => (answers.has(k) ? { post: answers.get(k) } : liquidation?.(k));
   }
 
   /**

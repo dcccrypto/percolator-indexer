@@ -234,7 +234,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
-      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate")) states = overlay(states, await opts.extraStates(tx, first));
+      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);
