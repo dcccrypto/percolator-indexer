@@ -3,8 +3,9 @@
  * liquidation needs. Older rules run the plain loop (one full pass every `pollMs`) as before.
  *
  * rewrite-v1 keeps the RPC budget small:
- *   - websocket up (logsSubscribe on the Launcher and the Dex, accountSubscribe on the markets and their oracles, slotSubscribe as heartbeat):
- *     pushes cost no request; a full pass every 60 s and one getMultipleAccounts every 30 s catch up whatever a push did not bring.
+ *   - websocket up (logsSubscribe on the Launcher and the Dex, ONE programSubscribe for every market of the stack (or accountSubscribe per market, oracle config and price source
+ *     when LEAN_WS_STREAM=accounts), slotSubscribe as heartbeat): pushes cost no request; a full pass every LEAN_SAFETY_PASS_MS (60 s) and one read of the accounts every
+ *     LEAN_SAMPLE_MS (30 s) catch up whatever a push did not bring. With a keyed endpoint 300 s and 60 s are enough and cost a fifth of the idle requests.
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
@@ -379,7 +380,7 @@ export class Indexer {
     for (const [sig, p] of this.pending) if (this.o.store.seen(sig) || now - p.at > 60_000) this.pending.delete(sig);
     if (this.behind || this.o.store.getMeta("backfilled") === null) {
       if (now - this.lastAny >= 1000) { this.lastFull = now; await this.pass(); }
-    } else if (now - this.lastFull >= (up ? 60_000 : this.o.pollMs)) {
+    } else if (now - this.lastFull >= (up ? Number(this.env.LEAN_SAFETY_PASS_MS ?? 60_000) : this.o.pollMs)) {
       this.lastFull = now; await this.pass();
     } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? this.gate.launcher : this.gate.dex))) {
       const due = this.duePushes(now), named = new Set(due.map((p) => p.source));
