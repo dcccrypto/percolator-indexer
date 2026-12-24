@@ -7,7 +7,8 @@
  *        LEAN_RPC_FALLBACKS (comma list, `off` = none), LEAN_RPC_FALLBACK_FILE (file with one more url, never logged), LEAN_INDEXER_CORS_ORIGINS (devnet default *, mainnet-beta default none)
  *
  * HTTP (JSON; it serves public chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
- *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 when the poll loop has not completed a pass for 5 min; status degraded while a transaction was given up on
+ *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, lastProgressAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 only when there was neither a finished pass nor any progress for 5 min (a long first catch-up stays 200, status catching-up); degraded while a transaction was given up on
+ *   GET /ready                        { ready, reasons[], ...same fields }   200 only when status is ok, the last pass is under 2 min old and the live feed is not down (apps wait for this; probes use /health)
  *   GET /lean/trades?trader=&market=&limit=      newest first
  *   GET /lean/markets?limit=&since=     since = unix ms: only rows written after it (compare with a row's `indexedAt`)
  *   rewrite-v1 only (marketData.ts; live loop in live.ts, LEAN_WS_URL = websocket url, `off` = none, default the RPC url):
@@ -22,6 +23,7 @@ import { Indexer, websocketUrl, type SocketLike } from "./live.js";
 import { CANDLE_SECS, MarketData } from "./marketData.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
+import { healthOf, Progress, readyOf, type HealthIn } from "./health.js";
 import { bindStoreCluster, bindStoreDex, bindStoreRules, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
@@ -64,12 +66,22 @@ async function main() {
       else { await indexer.pass(); await sleep(indexer.behind ? 1000 : pollMs); }
     }
   };
+  const startedAt = Date.now(), progress = new Progress(startedAt);
+  const snap = () => { const c = store.counts(); return [indexer.passes, indexer.lastSlot, c.transactions, c.events, c.trades, c.markets]; };
+  setInterval(() => { try { progress.observe(snap(), Date.now()); } catch { /* a busy database: next tick */ } }, 10_000).unref();
+  const staleMs = Number(process.env.LEAN_HEALTH_STALE_MS ?? 300_000) || 300_000;
+  const hin = (): HealthIn => ({ staleMs, now: Date.now(), startedAt, lastPass: indexer.lastPass, progressAt: progress.at, passes: indexer.passes, behind: indexer.behind, backfilled: store.getMeta("backfilled"), skipped: store.skipped(), websocket: data ? (indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off") : undefined });
   let stats: { at: number; body: unknown } | null = null;
   const json = (res: http.ServerResponse, code: number, body: unknown, cache = "no-store") => { const acao = corsHeader(cfg.corsOrigins, res.req?.headers.origin); res.writeHead(code, { "content-type": "application/json", ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}), "cache-control": cache }); res.end(JSON.stringify(body)); };
   http.createServer((req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
-      if (u.pathname === "/health") { const { lastPass, lastSlot, passes, lastErr, behind } = indexer; const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, coreRules: cfg.coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket: indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off", rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) }); }
+      if (u.pathname === "/health" || u.pathname === "/ready") {
+        const i = hin(); progress.observe(snap(), i.now); const h = healthOf(i), r = readyOf(i), { lastSlot, passes, lastErr, behind } = indexer;
+        const body = { ok: h.ok, coreRules: cfg.coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket: i.websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) };
+        if (u.pathname === "/ready") return json(res, r.ready ? 200 : 503, { ready: r.ready, reasons: r.reasons, ...body });
+        return json(res, h.ok ? 200 : 503, body);
+      }
       if (data && u.pathname === "/lean/market-stats") {
         if (!stats || Date.now() - stats.at >= 5000) stats = { at: Date.now(), body: data.stats(indexer.complete()) };
         return json(res, 200, stats.body, "public, max-age=5");
