@@ -14,10 +14,11 @@ import { PublicKey } from "@solana/web3.js";
 
 const PROGRAM = "ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB";
 const getAccountInfo = vi.fn();
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
-  return { ...actual, config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] }, getConnection: vi.fn(() => ({ getAccountInfo })), withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()) };
-});
+vi.mock("@percolatorct/shared", async () =>
+  (await import("../helpers/sharedStub.js")).sharedStub({
+    config: { allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
+    getConnection: vi.fn(() => ({ getAccountInfo })),
+  }));
 const recordSkipped = vi.fn(async () => undefined);
 vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: (...a: unknown[]) => recordSkipped(...(a as [])), assertSkippedSignatureSinkReady: vi.fn() }));
 vi.mock("../../src/db/insertTradeRow.js", () => {

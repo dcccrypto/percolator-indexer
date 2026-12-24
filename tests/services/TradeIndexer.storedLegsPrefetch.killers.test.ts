@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { signedAs } from "../helpers/signedTx.js";
 import { readFileSync } from "node:fs";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { IX_TAG } from "@percolatorct/sdk";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
@@ -20,18 +20,11 @@ const connection = {
   getParsedTransaction: vi.fn(async (s: string) => signedAs(s, txBySig.get(s) ?? null)),
   getAccountInfo: vi.fn(async () => null),
 };
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
-  const noop = () => undefined;
-  return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
+vi.mock("@percolatorct/shared", async () =>
+  (await import("../helpers/sharedStub.js")).sharedStub({
+    config: { allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"] },
     getConnection: () => connection,
-    withRetry: async (fn: () => Promise<unknown>) => fn(),
-    createLogger: () => ({ info: noop, warn: noop, error: noop, debug: noop }),
-    captureException: noop,
-  };
-});
+  }));
 vi.mock("../../src/lib/skippedSignatures.js", () => ({ recordSkippedSignatures: vi.fn(async () => undefined), assertSkippedSignatureSinkReady: vi.fn() }));
 vi.mock("../../src/db/insertTradeRow.js", () => {
   const insertTradeRow = vi.fn(async (_row?: unknown) => true);
@@ -62,7 +55,7 @@ function asWeb3(f: any) {
 const tradeIx = full.tx.transaction.message.instructions.find((i: any) => i.programId === PROGRAM && i.data.length > 100);
 const MARKET: string = tradeIx.accounts[1];
 const TRADER: string = tradeIx.accounts[0];
-const OTHER = Keypair.generate().publicKey.toBase58();
+const OTHER = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"; // fixed key (was Keypair.generate())
 const wrapperTx = (tag: number) => ({
   slot: 1, blockTime: 1, meta: { err: null, logMessages: [], innerInstructions: [] },
   transaction: { message: { instructions: [{ programId: pk(PROGRAM), accounts: [pk(MARKET), pk(MARKET)], data: encodeBase58(Uint8Array.from([tag, 0, 0, 0])) }] } },
