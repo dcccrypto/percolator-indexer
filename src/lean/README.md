@@ -125,3 +125,9 @@ Markets of other stacks under the same Core are filtered by the server (memcmp o
 
 **Database.** SQLite (WAL, `synchronous=NORMAL`), one writer, one database transaction per decoded transaction, market samples written behind (quarter second) in one transaction,
 statements prepared once, an index for every read (newest first, so a request reads `limit` index entries). Indexes are created at start, in place, on an existing file.
+
+### Entry price and per-fill profit (data-path-1224, steer sta54118)
+`GET /lean/positions?trader=<wallet>`: one row per open position: `entryPriceE6` (volume-weighted average of the fills since the position was last flat), `size`, `fills`, `proof`, `reason`, `chain`.
+- `proof: "chain-matched"`: the indexer holds a portfolio read taken after the last fill and its size for this market equals the fold's. `"fold-only"`: no such read yet; the reader checks the size against the chain itself (the app does). `"unknown"` + `entryPriceE6: null`: the fills do not explain the position (takeover, ADL, a clear at resolution, a missed fill, two opposite fills of different transactions in one slot, or the indexer still catching up).
+`GET /lean/fills?trader=<wallet>[&market=][&limit=]`: the fills newest first, each with `realizedPnlAtoms` (gross, quote atoms; null with `realizedReason`), `feeAtoms` (the market's measured fee credit for that fill, null when it could not be attributed to one instruction), `feeTakerAtoms` (only when the measured fee is zero or exactly two fees of the Core's rule), `fundingAtoms` (always null: funding is settled inside the portfolio and is not in the history).
+Both are display data. Signing and order limits read the chain.
