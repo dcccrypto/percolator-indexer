@@ -15,7 +15,7 @@
  * and the RPC connection (returns the stamped accounts).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { Keypair } from "@solana/web3.js";
+import { PublicKey } from "@solana/web3.js";
 import { LAYOUT_V21, LAYOUT_V22, type LayoutTable } from "@percolatorct/sdk";
 import { buildMarket } from "./helpers/v22Fixtures.js";
 
@@ -58,11 +58,13 @@ vi.mock("@percolatorct/shared", () => {
 
 const { StatsCollector } = await import("../src/services/StatsCollector.js");
 
+let slabSeq = 0;
 type Engine = { vault: bigint; numUsedAccounts: number } | undefined;
 
 /** A market on chain with this vault / materialized_portfolio_count, and what discovery claims about it. */
 function market(layout: LayoutTable, vault: bigint, materialized: bigint, discoveredEngine: Engine) {
-  const slab = Keypair.generate().publicKey.toBase58();
+  // Deterministic unique key: Keypair.generate() pays a ~0.4 s first-call ed25519 init that dominated the file.
+  const slab = new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? ++slabSeq : 7))).toBase58();
   h.accounts.set(slab, buildMarket(layout, { vault, materialized }));
   return { slab, discovered: { market: { engine: discoveredEngine } as never } };
 }
