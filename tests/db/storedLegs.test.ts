@@ -66,6 +66,17 @@ const leg = (o: Partial<StoredLeg> = {}): StoredLeg => ({
   slab_address: "S", asset_index: 0, leg_index: 0, trader: "T", side: "long", size: "100", is_liquidation: false, ...o,
 });
 
+// Large generated inputs are built once at import time (collection is not timed), not inside the timed tests.
+const SPLIT_SIGS = Array.from({ length: IN_CHUNK }, (_, i) => `s${i}`);
+const SPLIT_ROWS = SPLIT_SIGS.flatMap((sig) => Array.from({ length: 12 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: sig, id: `${sig}-${l}` })));
+const FULL_PAGE_ROWS = Array.from({ length: 1000 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: "a", id: `a-${l}` }));
+
+// Warm the code paths (first-call JIT, promise/array machinery) at import time so the first timed tests are not the cold ones.
+state.result = { data: SPLIT_ROWS, error: null };
+state.maxRows = 1000;
+await fetchStoredLegs("warm");
+await fetchStoredLegsMany(SPLIT_SIGS);
+
 beforeEach(() => {
   state.result = { data: [], error: null };
   state.throws = null;
@@ -139,9 +150,8 @@ describe("fetchStoredLegsMany", () => {
 
   it("pages past PostgREST max_rows: a chunk with more rows than max_rows is not truncated", async () => {
     // 100 split-order txs x 12 identical legs = 1200 rows > max_rows (1000)
-    const sigs = Array.from({ length: IN_CHUNK }, (_, i) => `s${i}`);
-    const rows = sigs.flatMap((sig) => Array.from({ length: 12 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: sig, id: `${sig}-${l}` })));
-    state.result = { data: rows, error: null };
+    const sigs = SPLIT_SIGS;
+    state.result = { data: SPLIT_ROWS, error: null };
     state.maxRows = 1000;
     const m = await fetchStoredLegsMany(sigs);
     expect(m).not.toBeNull();
@@ -149,8 +159,7 @@ describe("fetchStoredLegsMany", () => {
   });
 
   it("pages when a chunk returns exactly max_rows rows (a full page means more may follow)", async () => {
-    const rows = Array.from({ length: 1000 }, (_, l) => ({ ...leg({ leg_index: l }), tx_signature: "a", id: `a-${l}` }));
-    state.result = { data: rows, error: null };
+    state.result = { data: FULL_PAGE_ROWS, error: null };
     state.maxRows = 1000;
     const m = await fetchStoredLegsMany(["a"]);
     expect(m!.get("a")).toHaveLength(1000);

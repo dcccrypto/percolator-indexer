@@ -3,6 +3,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+// programIds.ts imports @percolatorct/shared only for getProgramIds(), which this file never calls. Stub it so the
+// heavy shared package (and its transitive imports) is not loaded just to test the pure filter functions.
+vi.mock("@percolatorct/shared", () => ({ config: { allProgramIds: [] } }));
 import { normalizeProgramIds, parseMarketsFilter } from "../src/lib/programIds.js";
 
 const W = "6kpg2wi7vwkn7E9rvodXSktYRhna8TWjiZrC1dBek6NM"; // v2.2 devnet wrapper

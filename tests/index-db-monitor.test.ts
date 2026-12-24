@@ -11,7 +11,7 @@
  * own listener, so a stray rejection is logged and the process stays up whether
  * or not SENTRY_DSN is set.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 
 const h = vi.hoisted(() => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -34,6 +34,18 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("dotenv/config", () => ({}));
+// Light local stand-in for @sentry/node: src/lib/sentryScrub.ts only needs getClient/getGlobalScope, and
+// the real package is the single heaviest import in this file's graph. No assertion here reads Sentry.
+vi.mock("@sentry/node", () => ({
+  getClient: () => undefined,
+  getGlobalScope: () => ({ addEventProcessor: () => {} }),
+}));
+// Same for @solana/web3.js: with allProgramIds = [] nothing here constructs a PublicKey or Connection
+// (getConnection() is mocked above), so a throwing stand-in keeps an accidental use loud.
+vi.mock("@solana/web3.js", () => ({
+  PublicKey: class { constructor() { throw new Error("web3 PublicKey is stubbed in index-db-monitor.test.ts"); } },
+  Connection: class { constructor() { throw new Error("web3 Connection is stubbed in index-db-monitor.test.ts"); } },
+}));
 vi.mock("@percolatorct/shared", () => ({
   get config() { return h.config; },
   createLogger: () => h.logger,
@@ -103,9 +115,28 @@ const restoredAlerts = () =>
 const checkFailedLogs = () =>
   h.logger.error.mock.calls.filter((c) => c[0] === "DB connection check failed");
 
+// The first import of the real src/index.ts graph (@sentry/node, hono, ...) costs 5-40 s on a loaded
+// host. Pay it here, under the hook timeout, so no test spends its own timeout on a cold import (a
+// timed-out first test left its import and the 30 s interval live and broke the next test).
+beforeAll(async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("LP_VAULT_INDEXER_ENABLED", "false");
+  vi.stubEnv("HELIUS_ATLAS_WS_URL", "");
+  vi.stubEnv("NODE_ENV", "test");
+  h.probe.mockReturnValue({ count: 3, data: null, error: null });
+  try {
+    await loadIndex();
+  } finally {
+    afterEachCleanup();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.resetAllMocks();
+  }
+}, 120_000);
+
 beforeEach(async () => {
   vi.resetModules();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useFakeTimers();
   vi.stubEnv("LP_VAULT_INDEXER_ENABLED", "false");
   vi.stubEnv("HELIUS_ATLAS_WS_URL", "");
