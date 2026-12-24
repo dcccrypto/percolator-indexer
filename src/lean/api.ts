@@ -17,6 +17,7 @@ import { corsHeader, type CoreRules } from "./config.js";
 import { red } from "./rpc-util.js";
 import { StreamHub } from "./stream.js";
 import { healthOf, readyOf, type HealthIn, type Progress } from "./health.js";
+import { fillsOf, positionsOf } from "./positions.js";
 
 /** what the API needs to know about the indexing loop */
 export interface IndexerView {
@@ -123,6 +124,14 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
         return send(res, cached(`c|${market}|${secs}|${before ?? ""}`, () => entry(200, { market, secs, candles: data.candles(market, secs, before, indexer.complete()) }, LIST)));
       }
       if (u.pathname === "/lean/trades") { const trader = q.get("trader") ?? undefined, market = q.get("market") ?? undefined; return send(res, cached(`t|${trader ?? ""}|${market ?? ""}|${limit}`, () => entry(200, store.tradesJson({ trader, market, limit }), LIST))); }
+      if (u.pathname === "/lean/positions" || u.pathname === "/lean/fills") {
+        const trader = q.get("trader") ?? "";
+        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(trader)) return send(res, entry(400, { error: "trader (base58 address) is required" }));
+        const status = () => ({ slot: indexer.lastSlot, complete: indexer.complete() });
+        if (u.pathname === "/lean/positions") return send(res, cached(`p|${trader}`, () => entry(200, positionsOf(store, data, trader, status()), LIST)));
+        const market = q.get("market") ?? undefined;
+        return send(res, cached(`f|${trader}|${market ?? ""}|${limit}`, () => entry(200, fillsOf(store, trader, market, limit, status()), LIST)));
+      }
       if (u.pathname === "/lean/markets") { const since = q.get("since") === null ? -1 : Number(q.get("since")) || 0; return send(res, cached(`m|${since}|${limit}`, () => entry(200, store.marketsJson(limit, since), LIST))); }
       if (u.pathname === "/lean/events") { const actor = q.get("actor") ?? undefined, market = q.get("market") ?? undefined, kind = q.get("kind") ?? undefined; return send(res, cached(`e|${actor ?? ""}|${market ?? ""}|${kind ?? ""}|${limit}`, () => entry(200, store.eventsJson({ actor, market, kind, limit }), LIST))); }
       send(res, entry(404, { error: "not found" }));
