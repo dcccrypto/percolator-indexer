@@ -1,0 +1,81 @@
+{
+ "source": "dcccrypto/percolator-prog feat/v22-rc23-2026-10-22 7e9c1b65 docs/v22-fill-events.md (Worked examples, lines 305-348; byte-identical to c6ee0b6e) + src/fill_events_v22.rs code tables",
+ "examples": {
+  "fill_clipped_tradecpi": {
+   "b64": "AQEKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAQAABwAAAAAAAAAJwOHkAAAAAAAAAAAAAAAAAICWmAAAAAAAAAAAAAAAAAAA4fUFAAAAAADh9QUAAAAA6AMAAAAAAAAAAAAAAAAAAA==",
+   "bytes": 175
+  },
+  "fill_zero": {
+   "b64": "AQEKAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAQAABwAAAAAAAAANwMYtAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4fUFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+   "bytes": 175
+  },
+  "fill_batch_two_legs": {
+   "b64": "AQFDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAgAABwAAAAAAAAAIQEIPAAAAAAAAAAAAAAAAAEBCDwAAAAAAAAAAAAAAAAAA4fUFAAAAAADh9QUAAAAAAAAAAAAAAAAAAAAAAAAAAAEACAAAAAAAAAAKgIQeAAAAAAAAAAAAAAAAACChBwAAAAAAAAAAAAAAAACAsuYOAAAAAEBw1w4AAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+   "bytes": 250
+  },
+  "reduce_rebalance": {
+   "b64": "AgEsAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAEA98L/////////////////AOH1BQAAAAA=",
+   "bytes": 134
+  },
+  "move_earn_exit": {
+   "b64": "AwFNAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB//9AVIkAAAAAANASEwAAAAAAgJaYAAAAAAA=",
+   "bytes": 62
+  }
+ },
+ "head_codes_source": "src/fill_events_v22.rs @7e9c1b65: TAG_* :28-48, FLAG_* :52-58, REASON_* :61-76, MOVE_* :79-87. Docs REDUCE reasons table lines 129-137, MOVE subs 157-161, per-instruction classification 173-195 (rows 187-190 for 64/19+39/30/124; no row for 130)",
+ "head_codes": {
+  "kinds": { "1": "FILL", "2": "REDUCE", "3": "MOVE" },
+  "version": 1,
+  "fill_flags": { "1": "CLIPPED", "2": "PARTIAL", "4": "ZERO", "8": "MATCHER" },
+  "reduce_reasons": {
+   "1": { "name": "REBALANCE_REDUCE", "units": "basis", "tags": [44] },
+   "2": { "name": "ADL_WIND_DOWN", "units": "adl_effective", "tags": [104] },
+   "3": { "name": "LIQUIDATION", "units": "adl_effective", "tags": [5] },
+   "4": { "name": "DUST_SWEEP", "units": "vault_lp_trade", "tags": [118] },
+   "5": { "name": "EVICTION", "units": "vault_lp_trade", "tags": [119] },
+   "6": { "name": "FORCE_CLOSE_ABANDONED", "units": "adl_effective", "tags": [64] },
+   "7": { "name": "RESOLVED_CLOSE", "units": "adl_effective", "tags": [30] },
+   "8": { "name": "LP_STOP", "units": "vault_lp_trade", "tags": [124] },
+   "9": { "name": "CLOSE_RECOVERY_LEG", "units": "adl_effective", "tags": [130] }
+  },
+  "move_subs": {
+   "1": { "name": "EARN_EXIT", "tags": [77] },
+   "2": { "name": "G9", "tags": [111] },
+   "3": { "name": "RENT_ROUTED", "tags": [106] },
+   "4": { "name": "G9_RESTORE_PNL", "tags": [111] },
+   "5": { "name": "MARKET_RESOLVED", "tags": [19, 39] }
+  },
+  "emitting_tags": [5, 6, 10, 19, 30, 39, 44, 64, 66, 67, 77, 104, 106, 111, 118, 119, 124, 130]
+ },
+ "head_events_source": "encoded by prog 7e9c1b65 src/fill_events_v22.rs encode_reduce/encode_move (file copied verbatim, sol_log_data stubbed, rustc), arguments as at the emit sites src/v16_program.rs:21277 (tag 64), :32748 (tag 30), :50258 (tag 124 op 5), :21413 (tag 130), :29574 (tag 19), :31622 (tag 39). market 0x01 x32, portfolio 0x02 x32, counterparty 0x03 x32 or zero",
+ "head_events": {
+  "reduce_force_close_abandoned_a": {
+   "b64": "AgFAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAHAAAAAAAAAAYA98L/////////////////AOH1BQAAAAA=",
+   "bytes": 134, "ix_tag": 64, "reason": 6, "portfolio": 2, "counterparty": 3, "asset_index": 0, "asset_gen": "7", "signed_reduced_q": "-4000000", "price_e6": "100000000"
+  },
+  "reduce_force_close_abandoned_b": {
+   "b64": "AgFAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAAAHAAAAAAAAAAYACT0AAAAAAAAAAAAAAAAAAOH1BQAAAAA=",
+   "bytes": 134, "ix_tag": 64, "reason": 6, "portfolio": 3, "counterparty": 2, "asset_index": 0, "asset_gen": "7", "signed_reduced_q": "4000000", "price_e6": "100000000"
+  },
+  "reduce_resolved_close": {
+   "b64": "AgEeAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAcA98L/////////////////wJWpBQAAAAA=",
+   "bytes": 134, "ix_tag": 30, "reason": 7, "portfolio": 2, "counterparty": null, "asset_index": 0, "asset_gen": "7", "signed_reduced_q": "-4000000", "price_e6": "95000000"
+  },
+  "reduce_lp_stop": {
+   "b64": "AgF8AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAHAAAAAAAAAAigJSYAAAAAAAAAAAAAAAAAAOH1BQAAAAA=",
+   "bytes": 134, "ix_tag": 124, "reason": 8, "portfolio": 2, "counterparty": 3, "asset_index": 0, "asset_gen": "7", "signed_reduced_q": "2500000", "price_e6": "100000000"
+  },
+  "reduce_close_recovery_leg": {
+   "b64": "AgGCAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHAAAAAAAAAAkA98L/////////////////AOH1BQAAAAA=",
+   "bytes": 134, "ix_tag": 130, "reason": 9, "portfolio": 2, "counterparty": null, "asset_index": 0, "asset_gen": "7", "signed_reduced_q": "-4000000", "price_e6": "100000000"
+  },
+  "move_market_resolved_19": {
+   "b64": "AwETAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEF//+J9VUfAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+   "bytes": 62, "ix_tag": 19, "sub": 5, "asset_index": null, "a": "525727113", "b": "0", "c": "0"
+  },
+  "move_market_resolved_39": {
+   "b64": "AwEnAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEF//+J9VUfAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+   "bytes": 62, "ix_tag": 39, "sub": 5, "asset_index": null, "a": "525727113", "b": "0", "c": "0"
+  }
+ }
+}
