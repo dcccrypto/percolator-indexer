@@ -1,0 +1,13 @@
+{
+ "programs": {
+  "core": "BtWwPpGRNRAkYD4ug5P1asKH8YoLt68hEHmNtPnvEdSV",
+  "vault": "Ei7ZWUqzQWCzwzDnufcNzVJcNE87SfJoSWUoUFkmVNNr",
+  "insurance": "A2VY6d4aUYgXVmPNX8W749WLWLVcbqFyw1kNW1rtLcXg",
+  "reward": "EWNE8fzPtwji2r3rsaYk96h9VjhmCqKMjKy2STg8KSCk",
+  "riskController": "6FpBdHrnJYUXHp5kjfhVrQJmDZ9ryJKeCyjbR3zFgHZb",
+  "launcher": "8yCAHkXsg2wsQHuEWLsZxtwYShqGBmkaRvwKRvx9TXKh",
+  "feedRelay": "HUYdE4xYEgxnqTj6PHL8i2hnwsdvBobR2Ze3dtXcMmyY"
+ },
+ "coreRev": "a653dcf",
+ "dex": "4mAB8UB2Qh4xg4CcR5UfCWr6nJfyBs3mcZP4dsHWFRec"
+}
