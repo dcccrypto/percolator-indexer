@@ -21,7 +21,9 @@ function conn(answer: (req: Req[]) => unknown[]) {
   const fetch = (async (_u: unknown, init: { body: string }) => {
     const body = JSON.parse(init.body) as Req | Req[];
     const out = Array.isArray(body) ? answer(body) : answer([body])[0];
-    return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
+    // A minimal Response stand-in: the first real `new Response` pays ~0.5 s of lazy undici init, which is not what this file tests.
+    const text = JSON.stringify(out);
+    return { ok: true, status: 200, statusText: "OK", headers: new Map([["content-type", "application/json"]]), text: async () => text, json: async () => JSON.parse(text) };
   }) as unknown as typeof globalThis.fetch;
   return new Connection("http://replay.invalid", { commitment: "confirmed", fetch });
 }
