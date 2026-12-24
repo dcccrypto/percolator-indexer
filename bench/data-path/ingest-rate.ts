@@ -26,3 +26,4 @@ for (const batched of [false, true]) {
   console.log(JSON.stringify({ batched: batched && !!deps.transaction, available: !!deps.transaction, tx: N, seconds: +s.toFixed(2), txPerSec: Math.round(N / s), counts: store.counts() }));
   for (const x of ["", "-wal", "-shm"]) fs.rmSync(file + (batched ? "b" : "a") + x, { force: true });
 }
+process.exit(0);
