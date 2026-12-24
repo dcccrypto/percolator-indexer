@@ -26,8 +26,8 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources, dex } = programsOf(stack);
-  const programs = programsFromJson({ ...programIds, dex }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
+  const { programs: programIds, sources, dex, relayKUnitsFromSlot } = programsOf(stack);
+  const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
   urls.forEach(addScrubs);

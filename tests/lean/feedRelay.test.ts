@@ -32,14 +32,15 @@ describe("FeedRelay crank: the funding the relay pays", () => {
     expect(d.events.some((x) => x.kind === "relay_crank")).toBe(false);
     expect(d.unresolved[0].reason).toContain("EVT_CRANK");
   });
-  it("the relay after the funding fix sends Core K units (10,000 per price unit): the row keeps price units", () => {
-    const go = (k: bigint, event = 4200) => decodeLeanTransaction(synthTx([crank([log64(123, 31_000_000, 1, event, 17)]), updateOracle(31_000_000n, 1, k)]), programs, noState);
-    const d = go(42_000_000n), e = d.events.filter((x) => x.kind === "relay_crank");
-    expect(d.unresolved).toEqual([]);
-    expect(e).toHaveLength(1);
-    expect(e[0]).toMatchObject({ amount: "4200", detail: { fund_units_e6: "4200", funded: true, evidence: "core_ix+evt_crank" } });
-    for (const k of [41_999_999n, 42_000_001n, 420_000n]) expect(go(k).unresolved[0].reason).toContain("EVT_CRANK");
-    expect(go(0n, 0).events[0].detail).toMatchObject({ fund_units_e6: "0", funded: false });
+  it("from the upgrade slot on the relay counts in K units (10,000 per price unit): the row keeps price units, fund_k is exact", () => {
+    const go = (k: bigint, event: number | bigint, from?: number) => decodeLeanTransaction(synthTx([crank([log64(123, 31_000_000, 1, event, 17)]), updateOracle(31_000_000n, 1, k)]), { ...programs, relayKUnitsFromSlot: from }, noState);
+    const slot = synthTx([]).slot, row = (d: ReturnType<typeof go>) => d.events.filter((x) => x.kind === "relay_crank")[0];
+    expect(row(go(42_000_000n, 42_000_000, slot))).toMatchObject({ amount: "4200", detail: { fund_units_e6: "4200", fund_k: "42000000", funded: true } });
+    expect(row(go(12_340n, 12_340, slot))).toMatchObject({ amount: "1", detail: { fund_units_e6: "1.234", fund_k: "12340", funded: true } });
+    expect(row(go(5n, 5, slot))).toMatchObject({ amount: "0", detail: { fund_units_e6: "0.0005", funded: true } }); // less than one price unit is still funding
+    for (const from of [slot + 1, undefined]) expect(row(go(4200n, 4200, from))).toMatchObject({ amount: "4200", detail: { fund_units_e6: "4200", fund_k: "42000000" } }); // before the upgrade
+    expect(go(42_000_000n, 4200, slot).unresolved[0].reason).toContain("EVT_CRANK");
+    expect(row(go(0n, 0, slot)).detail).toMatchObject({ fund_units_e6: "0", fund_k: "0", funded: false });
   });
   it("a Core UpdateOracle NOT sent by the relay (a keeper) stays ignored", () => {
     const d = decodeLeanTransaction(synthTx([updateOracle(30_000_000n, 0, 0n).depth === 2 ? { ...updateOracle(30_000_000n, 0, 0n), depth: 1 } : crank()]), programs, noState);

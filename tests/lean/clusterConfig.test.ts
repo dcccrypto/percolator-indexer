@@ -98,6 +98,11 @@ describe("review notes (PR 579 review)", () => {
     m.programs.risk_controller = { id: "NOT_DEPLOYED" };
     expect(programsOf(m).programs.riskController).toBeUndefined();
   });
+  it("relayKUnitsFromSlot: absent stays absent, a slot is passed on, anything else is refused", () => {
+    expect(programsOf(DEV)).not.toHaveProperty("relayKUnitsFromSlot");
+    expect(programsOf({ ...DEV, relayKUnitsFromSlot: 430_000_000 }).relayKUnitsFromSlot).toBe(430_000_000);
+    for (const bad of ["430000000", -1, 1.5, null]) expect(() => programsOf({ ...DEV, relayKUnitsFromSlot: bad })).toThrow(/relayKUnitsFromSlot/);
+  });
 });
 
 describe("a database belongs to one cluster", () => {
