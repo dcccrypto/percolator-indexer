@@ -1,6 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { makeMatcherContextReader } from "../src/lib/matcherCtx.js";
 
+// Narrow mock: src/parsers/matcherFill.ts:31 imports the @percolatorct/shared barrel (sentry, supabase, Solana send utils, alerts),
+// which is ~all of this file's cold collect time. The reader under test only needs matcherFill's pure decoders; createLogger is
+// only called lazily from the tradecpi summary logger, which this file never reaches. Any other export access throws loudly.
+vi.mock("@percolatorct/shared", () => ({
+  createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
+}));
+
 const ADDR = "11111111111111111111111111111111";
 const conn = (fn: any) => () => ({ getAccountInfo: fn }) as any;
 const ctxBytes = () => { const b = Buffer.alloc(320); b.writeUInt32LE(3, 0); b.writeUInt32LE(1, 4); b.writeBigUInt64LE(7n, 32); return b; };
