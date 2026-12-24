@@ -12,7 +12,7 @@ import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, type Account } from "./marketData.js";
-import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwPortfolio, u64 } from "./layout.js";
+import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
 import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
@@ -78,14 +78,13 @@ export class LiveSocket {
   watch(keys: readonly string[]): void {
     for (const k of keys) if (!this.accounts.has(k)) { this.accounts.add(k); if (this.open) this.subscribe("account", k); }
   }
-  private send(method: string, params: unknown[]): number {
-    const id = ++this.id;
-    try { this.ws?.send(JSON.stringify({ jsonrpc: "2.0", id, method, params })); } catch { this.drop(); }
-    return id;
+  private send(method: string, params: unknown[]): void {
+    try { this.ws?.send(JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params })); } catch { this.drop(); }
   }
   private subscribe(kind: "logs" | "account", key: string): void {
-    const id = kind === "logs" ? this.send("logsSubscribe", [{ mentions: [key] }, { commitment: COMMITMENT }]) : this.send("accountSubscribe", [key, { encoding: "base64", commitment: COMMITMENT }]);
-    this.asked.set(id, { kind, key });
+    this.asked.set(this.id + 1, { kind, key }); // before the send: the answer names this id
+    if (kind === "logs") this.send("logsSubscribe", [{ mentions: [key] }, { commitment: COMMITMENT }]);
+    else this.send("accountSubscribe", [key, { encoding: "base64", commitment: COMMITMENT }]);
   }
   private message(text: string): void {
     this.lastMessage = this.now();
@@ -142,7 +141,7 @@ export class Indexer {
   private sampleNow = true;
   private readonly failures = new Map<string, { n: number; since: number }>();
   /** pushed signatures not yet recorded */
-  private readonly pending = new Map<string, { source: string; at: number }>();
+  private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
   private readonly peeked = new Set<string>();
   /** portfolios whose positions changed: their snapshot is read after the pass */
@@ -165,7 +164,7 @@ export class Indexer {
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
         open: () => { this.lastFull = 0; this.sampleNow = true; }, // whatever was missed while the socket was down
-        signature: (source, signature) => { if (!o.store.seen(signature)) this.pending.set(signature, { source, at: this.now() }); },
+        signature: (source, signature) => { if (!o.store.seen(signature)) this.pending.set(signature, { source, at: this.now(), next: 0, tries: 0 }); },
         account: (key, account, slot) => m.data.apply(key, account, slot),
       }, this.now);
     }
@@ -300,15 +299,17 @@ export class Indexer {
     const keys = [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId)).flatMap((i) => i.accounts))].slice(0, 100);
     const now = await this.accounts(keys);
     const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
+    let unpriced = false; // no sample from the time of the liquidation, and too late to take the mark of now
     keys.forEach((k, i) => {
       const a = now.value[i];
       if (!a) return;
       const post = Uint8Array.from(a.data);
       const mark = data.markAt(k, tx.slot);
+      if (mark === null && readRwMarket(post) && now.slot - tx.slot > 150) unpriced = true;
       if (mark !== null && post.length > RwMktOff.markPrice + 8) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, mark, true);
       states.set(k, { post });
     });
-    for (const p of victims) {
+    for (const p of unpriced ? [] : victims) {
       const post = states.get(p)?.post;
       const snap = data.snapshot(p);
       let pre = snap && snap.slot < tx.slot ? snap.data : undefined;
@@ -322,6 +323,7 @@ export class Indexer {
       states.set(p, { pre, post });
       store.setMeta(`liquidation:${tx.signature}`, snap && pre === snap.data ? "snapshot" : "fills");
     }
+    if (unpriced) for (const p of victims) states.delete(p);
     return (k) => states.get(k);
   }
 
@@ -347,6 +349,8 @@ export class Indexer {
   }
 
   // ------------------------------------------------------------------------------------------------ scheduling
+  private duePushes(now: number) { return [...this.pending.values()].filter((p) => p.next <= now); }
+
   /** what is due now (rewrite-v1; called a few times a second, never twice at once) */
   async tick(): Promise<void> {
     const m = this.o.market!;
@@ -358,8 +362,10 @@ export class Indexer {
       if (now - this.lastAny >= 1000) { this.lastFull = now; await this.pass(); }
     } else if (now - this.lastFull >= (up ? 60_000 : this.o.pollMs)) {
       this.lastFull = now; await this.pass();
-    } else if (this.pending.size && now - this.lastAny >= 1000) {
-      const named = new Set([...this.pending.values()].map((p) => p.source));
+    } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? 1000 : 2000))) {
+      const due = this.duePushes(now), named = new Set(due.map((p) => p.source));
+      // a listing may lag behind the push: ask again, but ever more rarely
+      for (const p of due) p.next = now + 2000 * 2 ** p.tries++;
       // the Dex listing is always read with it: a signature is never marked seen over older unread ones of the Dex
       await this.pass(this.o.sources.filter((s) => s === m.dex || named.has(s)));
     } else if (!up && m.launcher && now - this.lastPeek >= 2000) {
