@@ -11,7 +11,7 @@ import { PublicKey } from "@solana/web3.js";
 import { PROP_AMM_CTX_SIZE } from "./propAmm.js";
 import { RW_MARKET_SIZE, RwMktOff, keyAt, u64 } from "./layout.js";
 
-const MINUTE = 60_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
+const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
 const K_SCALE = 10_000n, SLOTS_PER_8H = 72_000;
 /** how far back the "current" funding rate looks */
 const RATE_WINDOW = 5 * MINUTE;
@@ -21,6 +21,10 @@ export const CANDLE_SECS = [60, 300, 900, 3600, 14400, 86400] as const;
 const ZERO_KEY = "11111111111111111111111111111111";
 
 export interface Account { data: Uint8Array; owner: string }
+interface SlowStats { high24hE6: string | null; low24hE6: string | null; open24hE6: string | null; since: number | null; volume24hE6: string | null; trades24h: number | null; funding8hE6: string | null; fundingPaidLast8hE6: string | null; createdAt: number | null }
+const SLOW_NONE: SlowStats = { high24hE6: null, low24hE6: null, open24hE6: null, since: null, volume24hE6: null, trades24h: null, funding8hE6: null, fundingPaidLast8hE6: null, createdAt: null };
+/** summed minute candles of one market over a window (see MarketData.window) */
+interface Agg { since: number | null; h: number | null; l: number | null; f: number; n: number; g: number | null }
 export interface OraclePrograms { launcher?: string; feedRelay?: string; oracleAdapter?: string }
 
 interface State {
@@ -187,6 +191,7 @@ export class MarketData {
       const up = this.st(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
         first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`);
       this.ops.push(() => up.run(key, t, at, m, oracleSlot));
+      this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
       const ring = this.recent.get(key) ?? [];
       ring.push([oracleSlot, mark]);
       if (ring.length > 600) ring.shift();
@@ -236,15 +241,87 @@ export class MarketData {
     return this.markets().map((m) => { const s = this.states.get(m); return [m, s && s.mark !== "0" ? s.mark : null, s && s.sampleMs > 0 ? Math.max(0, at - s.sampleMs) : null]; });
   }
 
+  /**
+   * Aggregates of the minute candles of every market over [from, now): high, low, first sample, funding paid and slots, earliest funding gap.
+   * Whole hours inside the window come from a memo (an hour that is over does not change; a late write drops its entry), only the two edges are read as minute rows.
+   * Summing 24 h of minute rows for 200 markets (288,000 rows) took 200 ms of every rebuild on the thread that serves the API; now it reads about 24,000.
+   */
+  private readonly hourMemo = new Map<number, Map<string, Agg>>();
+  private aggRows(from: number, to: number): Map<string, Agg> {
+    const out = new Map<string, Agg>();
+    if (from >= to) return out;
+    for (const r of this.st("SELECT market, MIN(first_ms) since, MAX(h) h, MIN(l) l, SUM(fund) f, SUM(fund_slots) n, MIN(fund_from) g FROM candles_1m WHERE t>=? AND t<? GROUP BY market").all(from, to) as { market: string; since: number | null; h: number | null; l: number | null; f: number | null; n: number | null; g: number | null }[])
+      out.set(r.market, { since: r.since, h: r.h, l: r.l, f: r.f ?? 0, n: r.n ?? 0, g: r.g });
+    return out;
+  }
+  private hourAgg(hour: number): Map<string, Agg> {
+    let m = this.hourMemo.get(hour);
+    if (!m) { m = this.aggRows(hour, hour + HOUR); this.hourMemo.set(hour, m); for (const k of this.hourMemo.keys()) if (k < hour - 26 * HOUR) this.hourMemo.delete(k); }
+    return m;
+  }
+  private window(from: number, now: number): Map<string, Agg> {
+    const firstFull = Math.ceil(from / HOUR) * HOUR, lastFull = Math.floor(now / HOUR) * HOUR, parts: Map<string, Agg>[] = [];
+    if (firstFull >= lastFull) parts.push(this.aggRows(from, Number.MAX_SAFE_INTEGER));
+    else {
+      parts.push(this.aggRows(from, firstFull));
+      for (let h = firstFull; h < lastFull; h += HOUR) parts.push(this.hourAgg(h));
+      parts.push(this.aggRows(lastFull, Number.MAX_SAFE_INTEGER));
+    }
+    const out = new Map<string, Agg>();
+    for (const part of parts) for (const [k, a] of part) {
+      const b = out.get(k);
+      if (!b) { out.set(k, { ...a }); continue; }
+      b.since = b.since === null ? a.since : a.since === null ? b.since : Math.min(b.since, a.since);
+      b.h = b.h === null ? a.h : a.h === null ? b.h : Math.max(b.h, a.h);
+      b.l = b.l === null ? a.l : a.l === null ? b.l : Math.min(b.l, a.l);
+      b.f += a.f; b.n += a.n;
+      b.g = b.g === null ? a.g : a.g === null ? b.g : Math.min(b.g, a.g);
+    }
+    return out;
+  }
+
   /** GET /lean/market-stats. `complete` = the transaction history is read up to now (else volume and trade count are unknown).
    *  One pass per table for ALL markets (the old code ran about eight queries per market: at 200 markets, 100k trades and 200k events it took 6.2 s on the thread that serves the API). */
-  stats(complete: boolean): { asOf: number; slot: number | null; markets: Record<string, unknown> } {
+  stats(complete: boolean, slowMaxAgeMs = 0): { asOf: number; slot: number | null; markets: Record<string, unknown> } {
     this.flush();
-    const now = this.now(), cut = now - DAY, cutMin = Math.floor(cut / MINUTE) * MINUTE, iso = new Date(cut).toISOString(), markets: Record<string, unknown> = {};
-    const win = new Map((this.st(`SELECT market, MIN(first_ms) since, MAX(h) h, MIN(l) l,
-        SUM(CASE WHEN t>=?2 THEN fund END) rf, SUM(CASE WHEN t>=?2 THEN fund_slots END) rn,
-        SUM(CASE WHEN t>=?3 THEN fund END) pf, MIN(CASE WHEN t>=?3 THEN fund_from END) pg, SUM(CASE WHEN t>=?3 THEN fund_slots END) pn
-      FROM candles_1m WHERE t>=?1 GROUP BY market`).all(cutMin, now - RATE_WINDOW, now - EIGHT_H) as { market: string; since: number | null; h: number | null; l: number | null; rf: number | null; rn: number | null; pf: number | null; pg: number | null; pn: number | null }[]).map((r) => [r.market, r]));
+    const now = this.now(), markets: Record<string, unknown> = {};
+    // The 24 h and 8 h figures (high, low, volume, funding) move slowly and cost 100 ms to rebuild at 200 markets: they are reused for `slowMaxAgeMs`.
+    // Everything that is a price or a position (mark, open interest, status, age of the price) is read from memory on every call.
+    if (!this.slowMemo || this.slowMemo.complete !== complete || now - this.slowMemo.at >= slowMaxAgeMs || now < this.slowMemo.at) this.slowMemo = { at: now, complete, by: this.slow(now, complete) };
+    const slow = this.slowMemo.by;
+    let slot = 0;
+    for (const m of this.markets()) {
+      const s = this.states.get(m), sl = slow.get(m) ?? SLOW_NONE;
+      if (s) slot = Math.max(slot, s.slot);
+      const mark = s && s.mark !== "0" ? BigInt(s.mark) : null;
+      const oi = (v: string | undefined) => (v === undefined ? null : v === "0" ? "0" : mark === null ? null : ((BigInt(v) * mark) / 1_000_000n).toString());
+      markets[m] = {
+        markE6: mark?.toString() ?? null,
+        indexE6: s?.indexE6 ?? null,
+        high24hE6: sl.high24hE6,
+        low24hE6: sl.low24hE6,
+        open24hE6: sl.open24hE6,
+        since: sl.since,
+        volume24hE6: sl.volume24hE6,
+        trades24h: sl.trades24h,
+        oiLongE6: oi(s?.oiLong),
+        oiShortE6: oi(s?.oiShort),
+        funding8hE6: sl.funding8hE6,
+        fundingPaidLast8hE6: sl.fundingPaidLast8hE6,
+        createdAt: sl.createdAt,
+        // how old the price is (ms): the time of the newest price sample of this market. null = never sampled. A page that shows a mark as current must look at this.
+        markAgeMs: s && s.sampleMs > 0 ? Math.max(0, now - s.sampleMs) : null,
+        status: !s ? "setup" : s.closed || s.status >= 2 ? "ended" : s.status === 1 ? "closing" : mark === null ? "setup" : "live",
+      };
+    }
+    return { asOf: now, slot: slot || null, markets };
+  }
+  private slowMemo: { at: number; complete: boolean; by: Map<string, SlowStats> } | null = null;
+
+  /** the slow part of stats(): one pass per table for ALL markets (the old code ran about eight queries per market) */
+  private slow(now: number, complete: boolean): Map<string, SlowStats> {
+    const cutMin = Math.floor((now - DAY) / MINUTE) * MINUTE, iso = new Date(now - DAY).toISOString(), out = new Map<string, SlowStats>();
+    const win = this.window(cutMin, now), rate = this.window(now - RATE_WINDOW, now), paid = this.window(now - EIGHT_H, now);
     const created = new Map<string, number | null>();
     for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='market_created' AND slab_address IS NOT NULL ORDER BY slot DESC").all() as { s: string; b: string | null }[]) created.set(r.s, r.b ? Date.parse(r.b) : null); // newest first, so the earliest wins
     const tradesBy = new Map<string, { size: string | null; price: number; created_at: string }[]>();
@@ -252,40 +329,29 @@ export class MarketData {
     const unresolvedBy = new Map<string | null, number[]>();
     for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=?").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
     const open = this.st("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1");
-    let slot = 0;
     for (const m of this.markets()) {
-      const s = this.states.get(m);
-      const createdAt = created.get(m) ?? null;
-      if (s) slot = Math.max(slot, s.slot);
-      const mark = s && s.mark !== "0" ? BigInt(s.mark) : null;
-      const w = win.get(m) ?? { since: null, h: null, l: null, rf: null, rn: null, pf: null, pg: null, pn: null };
+      const s = this.states.get(m), createdAt = created.get(m) ?? null;
+      const w0 = win.get(m), r0 = rate.get(m), p0 = paid.get(m);
+      const w = { since: w0?.since ?? null, h: w0?.h ?? null, l: w0?.l ?? null, rf: r0?.f ?? null, rn: r0?.n ?? null, pf: p0?.f ?? null, pg: p0?.g ?? null, pn: p0?.n ?? null };
       const o = w.since === null ? null : (open.get(m, cutMin) as { o: number }).o;
       const fills = this.fillsFrom(tradesBy.get(m) ?? [], [...(unresolvedBy.get(m) ?? []), ...(unresolvedBy.get(null) ?? [])]);
       const known = complete && fills.unknown.length === 0;
-      const oi = (v: string | undefined) => (v === undefined ? null : v === "0" ? "0" : mark === null ? null : ((BigInt(v) * mark) / 1_000_000n).toString());
       // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
       const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
       const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE);
-      markets[m] = {
-        markE6: mark?.toString() ?? null,
-        indexE6: s?.indexE6 ?? null,
+      out.set(m, {
         high24hE6: w.h === null ? null : String(w.h),
         low24hE6: w.l === null ? null : String(w.l),
         open24hE6: o === null ? null : String(o),
         since: w.since,
         volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
         trades24h: known ? fills.rows.length : null,
-        oiLongE6: oi(s?.oiLong),
-        oiShortE6: oi(s?.oiShort),
         funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * SLOTS_PER_8H)) : null,
         fundingPaidLast8hE6: whole ? String(Math.round(w.pf!)) : null,
         createdAt,
-        // how old the price is (ms): the time of the newest price sample of this market. null = never sampled. A page that shows a mark as current must look at this.
-        markAgeMs: s && s.sampleMs > 0 ? Math.max(0, now - s.sampleMs) : null,
-        status: !s ? "setup" : s.closed || s.status >= 2 ? "ended" : s.status === 1 ? "closing" : mark === null ? "setup" : "live",
-      };
+      });
     }
-    return { asOf: now, slot: slot || null, markets };
+    return out;
   }
 
   /** GET /lean/candles: at most 500 buckets before `before` (ms, exclusive), oldest first. A bucket without a sample is left out. */

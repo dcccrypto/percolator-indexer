@@ -12,7 +12,9 @@ const [db, port] = [process.argv[2], Number(process.argv[3])];
 const store = new LocalLeanStore(db), data = new MarketData(store.db, {}, [], Date.now);
 const indexer = { lastPass: Date.now(), lastSlot: 1, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, requestsLastMinute: () => 0 };
 const h = monitorEventLoopDelay({ resolution: 5 }); h.enable();
-const srv = http.createServer(createApi({ store, data, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"] })).listen(port, "127.0.0.1", () => console.log("listening"));
+const api = createApi({ store, data, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"] }) as ReturnType<typeof createApi> & { warm?: () => void };
+api.warm?.();
+const srv = http.createServer(api).listen(port, "127.0.0.1", () => console.log("listening"));
 const wr = arg("--writer", 0), tr = arg("--trades", 0);
 let slot = 600_000_000, seq = 0;
 if (wr > 0) {

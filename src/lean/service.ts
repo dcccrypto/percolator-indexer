@@ -69,6 +69,7 @@ async function main() {
     }
   };
   const api = createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins });
+  api.warm();
   api.hub.start();
   http.createServer(api).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { try { data?.flush(); } catch { /* the loss is the last quarter second of samples */ } process.exit(0); });

@@ -28,11 +28,11 @@ export interface IndexerView {
 export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; indexer: IndexerView; coreRules: CoreRules; corsOrigins: string[] | null; now?: () => number }
 
 /** a rebuilt answer is reused at least this long after a write, and at most this long without one */
-export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 2000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000;
+export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 500, SLOW_STATS_MS = 5000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000;
 
 interface Entry { at: number; version: number; code: number; body: string; cache: string }
 
-export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; hub: StreamHub } {
+export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; hub: StreamHub; warm(): void } {
   const { store, data, indexer, coreRules, corsOrigins } = o, now = o.now ?? Date.now;
   const cache = new Map<string, Entry>();
   const hub = new StreamHub(store, data, now, (origin) => corsHeader(corsOrigins, origin));
@@ -60,7 +60,9 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
   };
 
   let statsBuilding = false;
-  const buildStats = () => entry(200, data!.stats(indexer.complete()), `public, max-age=1`);
+  const buildStats = () => entry(200, data!.stats(indexer.complete(), SLOW_STATS_MS), `public, max-age=1`);
+  /** a first answer built before the first reader comes (the service calls it once at start): the first rebuild reads a day of candles */
+  const warm = () => { if (data) remember("stats", buildStats()); };
   const stats = (): Entry => {
     const t = now(), hit = cache.get("stats");
     if (hit && t - hit.at < STATS_MS) return hit;
@@ -98,5 +100,5 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
       send(res, entry(404, { error: "not found" }));
     } catch (e) { send(res, entry(500, { error: red(String((e as Error).message ?? e)).slice(0, 200) })); }
   };
-  return Object.assign(listener, { cacheSize: () => cache.size, hub });
+  return Object.assign(listener, { cacheSize: () => cache.size, hub, warm });
 }
