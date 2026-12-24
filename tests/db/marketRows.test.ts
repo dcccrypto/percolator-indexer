@@ -161,9 +161,12 @@ describe("marketRows", () => {
       if (i === 0) table.splice(table.indexOf(deleted), 1);
     };
     const rows = new Set((await getMarketRows()).map((r) => r.slab_address));
+    // One assertion over the missing set (not 2,005 expect() calls): every surviving row must have been read.
+    const missing: string[] = [];
     for (let i = 0; i < 2 * MARKET_ROWS_PAGE + 5; i++) {
-      if (slab(i) !== deleted) expect(rows.has(slab(i))).toBe(true);
+      if (slab(i) !== deleted && !rows.has(slab(i))) missing.push(slab(i));
     }
+    expect(missing).toEqual([]);
   });
 
   it("a rejected read clears inFlight and leaves the cache unwritten", async () => {
