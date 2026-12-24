@@ -16,26 +16,48 @@ vi.mock("../src/db/insertTradeRow.js", () => ({
   tradeKey: (r: any) => `${r.tx_signature}|${r.asset_index}|${r.leg_index}`,
   insertTradeRows: vi.fn(async (rows: any[]) => { rowsOut.push(...rows); return rows; }),
 }));
+// Cold-importing @percolatorct/shared pulls in Sentry (5-30 s under load, 99 % of this file's wall time). Only the leaf modules
+// this path uses are real (decodeBase58, parseTradeSize, withRetry, eventBus); everything else is a stub that records a hit, and afterEach fails the case if any stub or the logger error/warn was reached.
+const stubHits = vi.hoisted(() => [] as string[]);
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { withRetry } = await import("@percolatorct/shared/dist/retry.js");
+  const { eventBus } = await import("@percolatorct/shared/dist/services/events.js");
+  const quiet = () => undefined;
+  const unreached = (name: string) => () => { stubHits.push(name); throw new Error(`@percolatorct/shared.${name} is not available in this test`); };
+  return {
+    decodeBase58, parseTradeSize, withRetry, eventBus,
+    createLogger: () => ({ debug: quiet, info: quiet, warn: () => { stubHits.push("log.warn"); }, error: () => { stubHits.push("log.error"); } }),
+    captureException: quiet, sendCriticalAlert: quiet, sendInfoAlert: quiet, initSentry: quiet,
+    config: {}, getSupabase: unreached("getSupabase"), getConnection: unreached("getConnection"),
+    getPrimaryConnection: unreached("getPrimaryConnection"), getFallbackConnection: unreached("getFallbackConnection"),
+    createAtlasWs: unreached("createAtlasWs"),
+  };
+});
 import { EventStreamService } from "../src/services/EventStreamService.js";
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/tradecpi/${n}.json`, import.meta.url), "utf8"));
 
-// `wait` is a real-time ms delay, or (fake-timer tests) a function that drives the clock.
-async function run(f: any, getAccountInfo: any, wait: number | (() => Promise<void>) = 50) {
+// Settles on the service's own handle() promise (the ws callback swallows it), not on a sleep. `drive` (fake-timer tests)
+// advances the clock while handle() is waiting on its retry backoff.
+async function run(f: any, getAccountInfo: any, drive?: () => Promise<unknown>) {
   let cb: (m: any) => void = () => {};
   const ws: any = { sub: () => {}, onNotification: (c: any) => { cb = c; }, close: () => {}, isOpen: true };
   const wrapperIx = f.tx.transaction.message.instructions.find((i: any) => i.programId === PROGRAM && i.data.length > 100);
   const svc = new EventStreamService({ ws, programId: PROGRAM, connection: { getAccountInfo } as any, autoIndex: true, knownSlabs: [wrapperIx.accounts[1]] });
+  const handled: Promise<unknown>[] = [];
+  const handle = (svc as any).handle.bind(svc);
+  (svc as any).handle = (m: any) => { const p = handle(m); handled.push(p); return p; };
   await svc.start();
   cb({ method: "transactionNotification", params: { result: f.tx } });
-  if (typeof wait === "function") await wait();
-  else await new Promise((r) => setTimeout(r, wait));
+  expect(handled).toHaveLength(1);
+  await Promise.all([drive?.(), ...handled]);
   return rowsOut.splice(0);
 }
 
 describe("event stream: TradeCpi rows", () => {
-  beforeEach(() => { rowsOut.length = 0; recordSkipped.mockClear(); });
-  afterEach(() => { vi.useRealTimers(); });
+  beforeEach(() => { stubHits.length = 0; rowsOut.length = 0; recordSkipped.mockClear(); });
+  afterEach(() => { vi.useRealTimers(); expect(stubHits).toEqual([]); });
 
   it("partial fill: executed size and booked price; the slab is never read", async () => {
     const f = fx("partial");
