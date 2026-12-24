@@ -49,6 +49,10 @@ async function main() {
   bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
   bindStoreRules(store, cfg.coreRules);
   const rewrite = cfg.coreRules === "rewrite-v1";
+  if (rewrite) { // the shared config behind the row writers insists on these; the manifest already says both
+    process.env.NETWORK ??= cfg.cluster === "devnet" ? "devnet" : "mainnet";
+    process.env.PROGRAM_ID ??= programIds.core;
+  }
   const data = rewrite ? new MarketData(store.db, oracle, manifestMarkets, Date.now, matcherCtxs) : null;
   const wsUrl = rewrite ? websocketUrl(live[0], process.env.LEAN_WS_URL) : null;
   if (wsUrl) addScrubs(wsUrl);

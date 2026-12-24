@@ -76,7 +76,7 @@ fs.writeFileSync(manifest, JSON.stringify({ schema: "percolator-lean-stack/1", n
   programs: { percolator: { id: CORE.toBase58() }, oracle_adapter: { id: ADP.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: LP.toBase58() }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, prop_amm: { id: "NOT_DEPLOYED" } } }));
 const logFile = path.join(os.tmpdir(), "rewrite-launch-service.log");
 const api = port + 7;
-children.push(spawn(path.join(root, "node_modules/.bin/tsx"), [path.join(root, "src/lean/service.ts"), "--stack", manifest, "--db", path.join(tmp, "live.sqlite"), "--port", String(api)], { env: { ...process.env, NETWORK: "devnet", PROGRAM_ID: CORE.toBase58(), LEAN_RPC_URL: url, LEAN_RPC_FALLBACKS: "off" }, stdio: ["ignore", fs.openSync(logFile, "w"), "inherit"] }));
+children.push(spawn(path.join(root, "node_modules/.bin/tsx"), [path.join(root, "src/lean/service.ts"), "--stack", manifest, "--db", path.join(tmp, "live.sqlite"), "--port", String(api)], { env: { ...process.env, LEAN_RPC_URL: url, LEAN_RPC_FALLBACKS: "off" }, stdio: ["ignore", fs.openSync(logFile, "w"), "inherit"] }));
 const get = async (p: string): Promise<any> => (await fetch(`http://127.0.0.1:${api}${p}`)).json();
 for (let i = 0; ; i++) { try { const h = await get("/health"); if (h.backfilled && h.websocket === "up" && !h.behind) break; } catch { /* not yet */ } if (i > 150) throw new Error("service did not start"); await sleep(200); }
 await sleep(3000);

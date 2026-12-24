@@ -59,3 +59,35 @@ inner instruction is reconstructed from `stackHeight` (`Loc.parent`), and each c
 
 Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL transfer CPI, not a transaction-wide vault delta.
 `ingest.ts` lists what each Core op needs when there is no state.
+
+## The rewritten Core (`coreRules: "rewrite-v1"`)
+Older stacks are served as before. A rewrite stack gets its own instance: own database file, own port, own manifest. A database holds one
+Core, one Dex and one cluster; the service refuses to start on another's.
+
+### Start a second instance
+1. Manifest (public JSON): `schema: "percolator-lean-stack/1"`, `network: "devnet"`, `genesisHash`, `coreRules: "rewrite-v1"`, `dex`,
+   `programs.{percolator, insurance_module, reward_module, launcher, feed_relay, risk_controller, prop_amm}.id` (each named; `"NOT_DEPLOYED"`
+   when left out), `programs.oracle_adapter.id` (for index prices), and optionally `markets.<SYM>.{market, adapterCfg | relayCfg}` for markets
+   not made by the Launcher, `maker.ctx` (the matcher account).
+2. `tsx src/lean/service.ts --stack <manifest> --db <new file>.sqlite --port <free port, not the old one>` (container: `deploy/lean`, with
+   `LEAN_STACK_MANIFEST`, `LEAN_DB`, `INDEXER_PORT`, a fresh `/data` volume).
+3. Environment: `LEAN_CLUSTER=devnet`, `LEAN_RPC_URL` (or `LEAN_RPC_URL_FILE` in the container), `LEAN_WS_URL` when the websocket is not at the
+   RPC url (`off` = none), `LEAN_RPC_FALLBACKS`, `LEAN_INDEXER_CORS_ORIGINS`, `LEAN_INDEXER_HOST`.
+4. Start slot: there is no setting. The first pass reads the whole history of the Dex, Launcher, RiskController and insurance program; start
+   the instance when the stack is deployed. Price history starts when the instance does.
+5. Check `/health`: `status: "ok"`, `coreRules: "rewrite-v1"`, `websocket: "up"`.
+
+### Market data
+`GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).
+Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fundingPaidLast8hE6`) is millionths of notional per 8 h
+(100 = 0.01%), positive = longs pay; the first is what was charged over the last 5 minutes, scaled to 8 h. `null` = unknown:
+- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`);
+- funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
+- index: no oracle cfg found for the market, or the feed was never read.
+
+### Catching up
+A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
+every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
+Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
+A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
+catching up may stay unresolved.
