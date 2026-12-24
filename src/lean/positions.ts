@@ -49,6 +49,8 @@ export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
     let m = out.get(r.market);
     if (!m) out.set(r.market, (m = { pos: 0n, cost: 0n, fills: 0, openedAt: null, lastSlot: null, unsure: null, broken: null, realized: new Map() }));
     if (m.broken) { m.realized.set(r, null); continue; }
+    // a leg cleared or claimed after the market resolved: the position is gone whole, at a settlement the fills do not carry
+    if (r.kind === "settlement") { if (m.pos !== 0n) { m.fills++; m.lastSlot = r.slot ?? m.lastSlot; } m.pos = 0n; m.cost = 0n; m.openedAt = null; m.unsure = null; m.realized.set(r, null); continue; }
     const d = signed(r), p = px(r);
     if (d === null) { m.broken = "a fill without a usable side or size"; m.realized.set(r, null); continue; }
     const q = abs(d);
@@ -95,6 +97,11 @@ export function loadFills(store: LocalLeanStore, trader: string, limit = 2000): 
     FROM trades t LEFT JOIN seen s ON s.signature=t.tx_signature WHERE t.trader=? ORDER BY COALESCE(s.slot, 0) DESC, t.created_at DESC, t.leg_index DESC LIMIT ?`).all(trader, limit + 1) as { market: string; side: string | null; size: string | null; price: number | null; liq: number; kind: string; sig: string; ord: number; slot: number | null; at: string | null }[];
   const cut = rows.length > limit;
   const list = rows.slice(0, limit).reverse().map((r) => ({ market: r.market, side: r.side === "long" || r.side === "short" ? r.side : null, size: r.size, price: r.price, liquidation: !!r.liq, kind: r.kind, sig: r.sig, ordinal: r.ord, slot: r.slot, at: r.at }) as FoldRow);
+  // legs cleared or claimed at resolution leave no trade row (a wind-down clear does, and is then already in the list)
+  const have = new Set(list.map((r) => `${r.sig}|${r.market}`));
+  const settled = store.db.prepare(`SELECT e.signature sig, e.slab_address market, e.slot slot, e.block_time at FROM lean_events e WHERE e.actor=? AND e.kind IN ('dead_leg_cleared','resolved_claim') AND e.slab_address IS NOT NULL`).all(trader) as { sig: string; market: string; slot: number; at: string | null }[];
+  for (const e of settled) if (!have.has(`${e.sig}|${e.market}`)) list.push({ market: e.market, side: null, size: null, price: null, liquidation: false, kind: "settlement", sig: e.sig, ordinal: 0, slot: e.slot, at: e.at });
+  list.sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0) || (a.at ?? "").localeCompare(b.at ?? "") || a.ordinal - b.ordinal);
   (list as FoldRow[] & { cut?: boolean }).cut = cut;
   return list;
 }
@@ -126,6 +133,8 @@ export function positionsOf(store: LocalLeanStore, data: MarketData | null, trad
     if (m.pos === 0n) continue; // flat in the fold and on chain (or the chain read is older: the fold says flat)
     positions.push({ ...base, entryPriceE6: (m.cost / abs(m.pos)).toString(), proof: covers ? "chain-matched" : "fold-only", reason: covers ? null : "the size was not checked against a chain read taken after the last fill", chain: chainSize });
   }
+  // a position the chain holds that no fill explains (a takeover, a transfer): listed, without an entry price
+  if (chain) for (const [market, held] of chain.legs) if (held !== 0n && !positions.some((x) => x.market === market) && (folds.get(market)?.pos ?? 0n) === 0n) positions.push({ market, side: held > 0n ? "long" : "short", size: abs(held).toString(), entryPriceE6: null, fills: 0, openedAt: null, lastFillSlot: null, proof: "unknown", reason: "no fill of this wallet explains this position (a takeover or a transfer)", chain: { size: held.toString(), slot: chain.slot } });
   return { trader, positions, throughSlot: status.slot, complete: status.complete, funding: { known: false, reason: FUNDING_REASON } };
 }
 
@@ -143,6 +152,7 @@ export function fillsOf(store: LocalLeanStore, trader: string, market: string | 
   for (let i = rows.length - 1; i >= 0 && out.length < limit; i--) {
     const r = rows[i];
     if (market && r.market !== market) continue;
+    if (r.kind === "settlement") continue;
     const f = folds.get(r.market)!, real = f.realized.get(r) ?? null;
     const proven = !cut && !f.broken && !f.unsure && status.complete;
     const realizedReason = r.liquidation || r.kind !== "trade" ? "a liquidation closes at the mark, with a liquidation fee the history does not carry" : cut ? "more fills than the indexer folds at once" : f.broken ?? f.unsure ?? (!status.complete ? "the indexer is still catching up" : null);
