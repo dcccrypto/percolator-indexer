@@ -1,4 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+// Only a few pure helpers are needed from the shared barrel; its full import costs ~20 s on a loaded host.
+vi.mock("@percolatorct/shared", () => import("../helpers/lightShared.js"));
 import { PublicKey } from "@solana/web3.js";
 import { IX_TAG, encodeTradeNoCpi, encodeTradeCpi, encodeBatchTradeNoCpi, encodeBatchTradeCpi } from "@percolatorct/sdk";
 import {
