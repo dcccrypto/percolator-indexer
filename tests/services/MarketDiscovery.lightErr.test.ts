@@ -46,6 +46,7 @@ beforeEach(() => {
   d = new MarketDiscovery();
 });
 afterEach(() => {
+  vi.useRealTimers();
   d.stop();
   if (orig === undefined) delete process.env.MARKETS_FILTER; else process.env.MARKETS_FILTER = orig;
 });
@@ -67,7 +68,20 @@ describe("discoverLight surfaces a failed light scan (DISCL-1)", () => {
       rpc.mode = mode;
       const fn = vi.fn();
       d.onDiscovered(fn);
-      await expect(d.discoverLight()).resolves.toEqual([]);
+      // http429: the rebuilt Connection keeps web3's default 429 backoff (500+1000+2000+4000 ms, sleep() = setTimeout).
+      // Fake only setTimeout and step it so the retries run at once; the sockets stay real.
+      if (mode === "http429") vi.useFakeTimers({ toFake: ["setTimeout"] });
+      const pass = d.discoverLight();
+      if (mode === "http429") {
+        let done = false;
+        void pass.finally(() => { done = true; });
+        for (let i = 0; i < 200 && !done; i++) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await new Promise((r) => setImmediate(r));
+        }
+        vi.useRealTimers();
+      }
+      await expect(pass).resolves.toEqual([]);
       await new Promise((r) => setImmediate(r));
       const w = lightWarns();
       expect(w).toHaveLength(1);
@@ -75,7 +89,7 @@ describe("discoverLight surfaces a failed light scan (DISCL-1)", () => {
       expect((w[0][1] as { error: string }).error.length).toBeGreaterThan(0);
       expect(fn).not.toHaveBeenCalled();
       expect(d.getMarkets().size).toBe(0);
-    }, 30_000); // http429: deadlineConnection rebuilds the Connection with web3's default 429 retries (~7.5 s real time)
+    });
   }
 
   it("a faulted pass then a clean pass on the same instance: warn once, then the market is found", async () => {
