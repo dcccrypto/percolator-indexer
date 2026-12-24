@@ -3,7 +3,7 @@
  * priced at lot 0 because the sweep has not seen the market yet, and the EWMA fallback must be per-token with a
  * fee that does not inflate. lot_exp 0 must come out exactly as before.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 
 const PROGRAM = "ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB";
@@ -11,15 +11,21 @@ const getAccountInfo = vi.fn();
 
 // Payloads here are hand-built and not modelled as RPC transactions: the chain "confirms" each one as sent (D1 lookup is tested in tests/lib/webhookChainTx.test.ts).
 vi.mock("../src/lib/webhookChainTx.js", async (orig) => (await import("./helpers/chainTxEcho.js")).chainTxEchoModule(orig as never));
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+// Explicit light stand-in: `orig()` would load the whole shared package (Sentry, supabase-js, ws, ...) for nine names.
+// createLogger is the real one (the cases assert on its console.log WARN/ERROR lines).
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js");
+  const { createLogger } = await import("@percolatorct/shared/dist/logger.js");
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"], webhookSecret: "s3cret" },
+    config: { allProgramIds: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB"], webhookSecret: "s3cret" },
     eventBus: { publish: vi.fn(), emit: vi.fn(), on: vi.fn() },
     getConnection: vi.fn(() => ({ getAccountInfo })),
+    getSupabase: () => { throw new Error("shared stub: getSupabase() called; mock the db module instead"); },
     withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     captureException: vi.fn(),
+    createLogger,
+    decodeBase58,
+    parseTradeSize,
   };
 });
 const recordSkipped = vi.fn(async () => undefined);
@@ -35,9 +41,12 @@ vi.mock("../src/db/storedLegs.js", async (orig) => ({
   fetchStoredLegsMany: vi.fn(async () => null),
 }));
 import { insertTradeRows } from "../src/db/insertTradeRow.js";
-import { webhookRoutes } from "../src/routes/webhook.js";
 import { resetLotExpCache } from "../src/parsers/lotScale.js";
 import { buildMarket, LAYOUT_V22 } from "./helpers/v22Fixtures.js";
+
+// Load the route (the cold import) once, outside the per-test timeout.
+let webhookRoutes: typeof import("../src/routes/webhook.js").webhookRoutes;
+beforeAll(async () => { ({ webhookRoutes } = await import("../src/routes/webhook.js")); }, 120_000);
 
 const enhanced = JSON.parse(readFileSync(new URL("./fixtures/tradecpi/helius-enhanced.json", import.meta.url), "utf8")).txs as Record<string, any>;
 const classic = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/tradecpi/${n}.json`, import.meta.url), "utf8"));
