@@ -80,6 +80,12 @@ vi.mock("../src/routes/webhook.js", async () => {
   return { webhookRoutes: () => new Hono() };
 });
 vi.mock("../src/lib/skippedSignatures.js", () => ({ assertSkippedSignatureSinkReady: () => {} }));
+// Cold-load stubs: none of these three is under test here (each has its own test file) but their real imports pull in
+// @sentry/node and @solana/web3.js, which dominate the cold import of src/index.ts under load. index.ts only calls
+// installSentryScrubber when SENTRY_DSN is set, getProgramIds when the LP vault is on, and deadlineConnection as a wrapper.
+vi.mock("../src/lib/sentryScrub.js", () => ({ installSentryScrubber: () => true }));
+vi.mock("../src/lib/programIds.js", () => ({ getProgramIds: () => [] }));
+vi.mock("../src/lib/rpcDeadline.js", () => ({ deadlineConnection: <T>(c: T) => c }));
 
 
 let listenersBefore: Function[];
