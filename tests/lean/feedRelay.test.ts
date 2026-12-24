@@ -32,6 +32,15 @@ describe("FeedRelay crank: the funding the relay pays", () => {
     expect(d.events.some((x) => x.kind === "relay_crank")).toBe(false);
     expect(d.unresolved[0].reason).toContain("EVT_CRANK");
   });
+  it("the relay after the funding fix sends Core K units (10,000 per price unit): the row keeps price units", () => {
+    const go = (k: bigint, event = 4200) => decodeLeanTransaction(synthTx([crank([log64(123, 31_000_000, 1, event, 17)]), updateOracle(31_000_000n, 1, k)]), programs, noState);
+    const d = go(42_000_000n), e = d.events.filter((x) => x.kind === "relay_crank");
+    expect(d.unresolved).toEqual([]);
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatchObject({ amount: "4200", detail: { fund_units_e6: "4200", funded: true, evidence: "core_ix+evt_crank" } });
+    for (const k of [41_999_999n, 42_000_001n, 420_000n]) expect(go(k).unresolved[0].reason).toContain("EVT_CRANK");
+    expect(go(0n, 0).events[0].detail).toMatchObject({ fund_units_e6: "0", funded: false });
+  });
   it("a Core UpdateOracle NOT sent by the relay (a keeper) stays ignored", () => {
     const d = decodeLeanTransaction(synthTx([updateOracle(30_000_000n, 0, 0n).depth === 2 ? { ...updateOracle(30_000_000n, 0, 0n), depth: 1 } : crank()]), programs, noState);
     expect(d.events.filter((x) => x.kind === "relay_crank")).toEqual([]);
