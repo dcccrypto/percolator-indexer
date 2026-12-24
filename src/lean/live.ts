@@ -5,7 +5,7 @@
  * rewrite-v1 keeps the RPC budget small:
  *   - websocket up (logsSubscribe on the Launcher and the Dex, ONE programSubscribe for every market of the stack (or accountSubscribe per market, oracle config and price source
  *     when LEAN_WS_STREAM=accounts), slotSubscribe as heartbeat): pushes cost no request; a full pass every LEAN_SAFETY_PASS_MS (60 s) and one read of the accounts every
- *     LEAN_SAMPLE_MS (30 s) catch up whatever a push did not bring. With a keyed endpoint 300 s and 60 s are enough and cost a fifth of the idle requests.
+ *     LEAN_SAMPLE_MS (30 s) catch up whatever a push did not bring. With a keyed endpoint 120 s and 60 s are enough and cost half of the idle requests.
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
@@ -145,6 +145,10 @@ export class Indexer {
   behind: boolean;
   private rereadPending: boolean;
   private lastFull = 0;
+  /** a full pass this often while the socket is up, and an account sample this often (LEAN_SAFETY_PASS_MS, LEAN_SAMPLE_MS) */
+  private safetyMs = 60_000; private sampleMs = 30_000;
+  /** the history counts as read up to now while the last pass is younger than this: longer than the safety pass, never under 5 minutes */
+  get staleMs(): number { return Math.max(300_000, Math.round(this.safetyMs * 2.5)); }
   private lastAny = 0;
   private lastPeek = 0;
   private lastSample = 0;
@@ -180,6 +184,7 @@ export class Indexer {
     const m = o.market;
     this.streamed = !!m?.stream;
     const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };
+    this.safetyMs = num("LEAN_SAFETY_PASS_MS", 60_000); this.sampleMs = num("LEAN_SAMPLE_MS", 30_000);
     this.gate = { launcher: num("LEAN_PUSH_GATE_LAUNCHER_MS", fast ? 250 : 1000), dex: num("LEAN_PUSH_GATE_MS", fast ? 250 : 2000), retry: num("LEAN_PUSH_RETRY_MS", fast ? 500 : 2000) };
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
@@ -194,7 +199,7 @@ export class Indexer {
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < 300_000 && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
@@ -271,7 +276,8 @@ export class Indexer {
         keys.forEach((k) => seen.add(k));
         if (!keys.length) break;
       }
-      if (!this.streamed) this.socket?.watch(data.wanted()); // streamed: the markets come by the program subscription; oracle configs and price sources are read here
+      // streamed: the markets come by the program subscription and oracle configs and price sources are read here; the matcher accounts are not Core accounts, so they are watched by key
+      this.socket?.watch(this.streamed ? data.matcherAccounts() : data.wanted());
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
@@ -380,8 +386,9 @@ export class Indexer {
     for (const [sig, p] of this.pending) if (this.o.store.seen(sig) || now - p.at > 60_000) this.pending.delete(sig);
     if (this.behind || this.o.store.getMeta("backfilled") === null) {
       if (now - this.lastAny >= 1000) { this.lastFull = now; await this.pass(); }
-    } else if (now - this.lastFull >= (up ? Number(this.env.LEAN_SAFETY_PASS_MS ?? 60_000) : this.o.pollMs)) {
-      this.lastFull = now; await this.pass();
+    } else if (now - this.lastFull >= (up ? this.safetyMs : this.o.pollMs)) {
+      this.lastFull = now;
+      if (!(await this.pass())) this.lastFull = Math.min(now, now - this.safetyMs + this.o.pollMs); // a failed listing is tried again at the poll interval, not after a whole safety interval
     } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? this.gate.launcher : this.gate.dex))) {
       const due = this.duePushes(now), named = new Set(due.map((p) => p.source));
       // a listing may lag behind the push: ask again, but ever more rarely
@@ -391,7 +398,7 @@ export class Indexer {
     } else if (!up && m.launcher && now - this.lastPeek >= 2000) {
       this.lastPeek = now; await this.pass([m.launcher], true);
     }
-    if (this.sampleNow || this.now() - this.lastSample >= (up ? Number(this.env.LEAN_SAMPLE_MS ?? 30_000) : 10_000)) {
+    if (this.sampleNow || this.now() - this.lastSample >= (up ? this.sampleMs : 10_000)) {
       if (m.data.wanted().length) await this.sample(); else this.sampleNow = false;
     }
   }

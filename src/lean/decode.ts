@@ -42,6 +42,7 @@ import {
   u32,
   u64,
   readersOf,
+  POSITION_CHANGING_OPS,
   RW_CORE_OP,
   RW_INS_OP,
 } from "./layout.js";
@@ -727,7 +728,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const reqQty = d.length >= 10 ? u64(d, 2) : 0n;
     const [dex, market, victimPfl, liqTok] = a;
     // the victim's PRE / POST are those of the whole transaction: when another Core instruction names the same portfolio (a second Liquidate, a Trade), the close is not this call's alone (audit #576)
-    if (locs.some((x) => x !== l && programs.core.has(x.ix.programId) && !outOfScope.has(x.ix) && x.ix.accounts.includes(victimPfl))) return void unresolved(l, name, "another Core instruction of this transaction names the same portfolio: the closed size is not attributable to this call");
+    if (locs.some((x) => x !== l && programs.core.has(x.ix.programId) && !outOfScope.has(x.ix) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(victimPfl))) return void unresolved(l, name, "another Core instruction of this transaction names the same portfolio: the closed size is not attributable to this call");
     const vPre = readPortfolio(snap(victimPfl).pre);
     const vPost = readPortfolio(snap(victimPfl).post);
     const mk = readMarket(snap(market).post) ?? readMarket(snap(market).pre);
@@ -1338,7 +1339,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     // a plain Unverify names the Launcher record only: the market is the one that record was made for (audit #577)
     const slab = op === LAUNCHER_OP.Activate ? a[2] : op === LAUNCHER_OP.UnverifyMark ? a[2] : ctx?.marketOfLauncherRecord?.(a[1]) ?? null;
     if (!slab) {
+      // the event itself happened (as before): it stays, without a market; only the status change, which needs the market, is not recorded
       unresolved(l, name, "the market of this Launcher record is not known to the recorder: listing change not recorded");
+      event(l, op === LAUNCHER_OP.Activate ? "market_activated" : "market_unverified", { actor: tx.feePayer, subject: a[1], detail: { launcher_record: a[1], op: name, evidence: logged ? "log" : "ix" } });
       continue;
     }
     const status = op === LAUNCHER_OP.Activate ? "active" : "unverified";

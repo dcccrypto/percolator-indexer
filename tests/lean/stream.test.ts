@@ -6,7 +6,7 @@ import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { RW_MARKET_SIZE, RwMktOff } from "../../src/lean/layout.js";
 
-const indexer = { lastPass: Date.now(), lastSlot: 1, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, requestsLastMinute: () => 0 };
+const indexer = { lastPass: Date.now(), lastSlot: 1, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, requestsLastMinute: () => 0, staleMs: 300_000 };
 const servers: http.Server[] = [];
 afterEach(() => { for (const s of servers.splice(0)) s.close(); });
 
@@ -116,11 +116,65 @@ describe("SSE stream", () => {
     const b = new Uint8Array(RW_MARKET_SIZE); b.set([77, 75, 84, 80], 0); new DataView(b.buffer).setBigUint64(RwMktOff.markPrice, 5_000_000n, true); new DataView(b.buffer).setBigUint64(RwMktOff.lastOracleSlot, 100n, true);
     data.apply("MK", { data: b, owner: "x" }, 101);
     api.hub.marks(); api.hub.marks(); // the second call has nothing new
-    await a.until(() => a.msgs.some((m) => m.event === "marks"));
+    await a.until(() => a.msgs.filter((m) => m.event === "marks").length >= 2);
     const marks = a.msgs.filter((m) => m.event === "marks");
-    expect(marks.length).toBe(1);
-    expect(marks[0].data.m[0].slice(0, 2)).toEqual(["MK", "5000000"]);
-    expect(typeof marks[0].data.m[0][2]).toBe("number");
+    expect(marks.length).toBe(2); // the one on joining (no mark yet), then the change, once
+    expect(marks[0].data.m[0][1]).toBeNull();
+    expect(marks[1].data.m[0].slice(0, 2)).toEqual(["MK", "5000000"]);
+    expect(typeof marks[1].data.m[0][2]).toBe("number");
     a.close();
+  });
+
+  it("a client that joins late gets every current mark at once, not only the next change", async () => {
+    const store = new LocalLeanStore(":memory:");
+    const data = new MarketData(store.db, {}, [{ market: "MK" }], () => 1_700_000_000_000);
+    const { api, port } = await boot(store, data);
+    const b = new Uint8Array(RW_MARKET_SIZE); b.set([77, 75, 84, 80], 0); new DataView(b.buffer).setBigUint64(RwMktOff.markPrice, 6_000_000n, true); new DataView(b.buffer).setBigUint64(RwMktOff.lastOracleSlot, 100n, true);
+    data.apply("MK", { data: b, owner: "x" }, 101);
+    api.hub.marks(); // nobody connected: nothing sent
+    const late = sse(port, "/lean/stream"); await late.ready;
+    await late.until(() => late.msgs.some((m) => m.event === "marks"));
+    expect(late.msgs.find((m) => m.event === "marks")!.data.m[0].slice(0, 2)).toEqual(["MK", "6000000"]);
+    late.close();
+  });
+
+  it("a list carries the stream id it was built at: resuming from it misses no row, even when the list was cached", async () => {
+    const store = new LocalLeanStore(":memory:"); const deps = store.deps();
+    const { api, port } = await boot(store);
+    await deps.insertTradeRows([trade(1)]); api.hub.pump();
+    const get = (path: string) => new Promise<{ id: string; body: any }>((resolve) => http.get({ port, host: "127.0.0.1", path }, (res) => { let s = ""; res.on("data", (c) => (s += c)); res.on("end", () => resolve({ id: String(res.headers["x-stream-id"]), body: JSON.parse(s) })); }));
+    const list = await get("/lean/trades"); // cached now, with row 1 only
+    await deps.insertTradeRows([trade(2)]); api.hub.pump();
+    const again = await get("/lean/trades"); // inside the cache floor: still the old list
+    expect(again.body.trades.map((t: any) => t.tx_signature)).toEqual(["sig1"]);
+    expect(again.id).toBe(list.id);
+    const c = sse(port, "/lean/stream?lastEventId=" + again.id); await c.ready;
+    await c.until(() => c.msgs.some((m) => m.event === "hello"));
+    expect(c.msgs.filter((m) => m.event === "trade").map((m) => m.data.tx_signature)).toEqual(["sig2"]);
+    c.close();
+  });
+
+  it("the response cache is bounded in bytes however many different limits are asked", async () => {
+    const store = new LocalLeanStore(":memory:"); const deps = store.deps();
+    await deps.insertTradeRows(Array.from({ length: 300 }, (_, i) => trade(i, "T" + (i % 3))));
+    const api = createApi({ store, data: null, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"], maxBytes: 200_000 });
+    const srv = http.createServer(api); servers.push(srv); await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const port = (srv.address() as { port: number }).port;
+    for (let n = 1; n <= 300; n++) await new Promise<void>((resolve) => http.get({ port, host: "127.0.0.1", path: `/lean/trades?limit=${n}` }, (res) => { res.resume(); res.on("end", () => resolve()); }));
+    expect(api.cacheBytes()).toBeLessThanOrEqual(200_000);
+    expect(api.cacheSize()).toBeGreaterThanOrEqual(1); expect(api.cacheSize()).toBeLessThan(300); // it did evict
+  });
+
+  it("a reader that stops reading is dropped once about 1 MB is queued for it", () => {
+    const store = new LocalLeanStore(":memory:"); const deps = store.deps();
+    const api = createApi({ store, data: null, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"] });
+    let destroyed = false;
+    const res = { writableLength: 0, writeHead() { /* */ }, write() { return true; }, end() { /* */ }, destroy() { destroyed = true; } } as unknown as http.ServerResponse;
+    const req = { headers: {}, socket: { setTimeout() { /* */ }, setNoDelay() { /* */ } }, on() { /* */ } } as unknown as http.IncomingMessage;
+    api.hub.attach(req, res, new URLSearchParams());
+    expect(api.hub.size).toBe(1);
+    (res as any).writableLength = 1_500_000;
+    void deps.insertTradeRows([trade(1)]); api.hub.pump();
+    expect(api.hub.size).toBe(0); expect(destroyed).toBe(true);
   });
 });

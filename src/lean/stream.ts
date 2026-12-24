@@ -17,6 +17,8 @@ import type { MarketData } from "./marketData.js";
 
 const REPLAY_MAX = 1000, HEARTBEAT_MS = 15_000, PUMP_MS = 100, MARKS_MS = 1000, MAX_CLIENTS = 5000;
 
+/** bytes queued for one slow reader before it is dropped */
+export const MAX_QUEUED = 1_000_000;
 interface Client { res: http.ServerResponse; trader?: string; market?: string; lastWrite: number }
 
 export class StreamHub {
@@ -34,7 +36,8 @@ export class StreamHub {
   private max(table: "trades" | "markets"): number { return Number((this.store.db.prepare(`SELECT COALESCE(MAX(rowid),0) m FROM ${table}`).get() as { m: number }).m); }
 
   get size(): number { return this.clients.size; }
-  private id(): string { return `${this.tradeMark}.${this.marketMark}`; }
+  /** where the stream stands now: a list built at this id plus a stream resumed from it misses nothing */
+  id(): string { return `${this.tradeMark}.${this.marketMark}`; }
 
   start(): void {
     this.timers.push(setInterval(() => this.pump(), PUMP_MS), setInterval(() => this.marks(), MARKS_MS), setInterval(() => this.heartbeat(), HEARTBEAT_MS));
@@ -56,6 +59,7 @@ export class StreamHub {
     if (m) ok = this.replay(c, Number(m[1]), Number(m[2]));
     if (!m || !ok) this.write(c, "hello", { asOf: this.now(), id: this.id(), ...(m && !ok ? { reset: true } : {}) }, this.id());
     this.clients.add(c);
+    this.sendMarks(c); // a client that joins (or comes back) gets every current mark: only changed ones are pushed afterwards
     req.on("close", () => this.clients.delete(c));
   }
 
@@ -82,7 +86,7 @@ export class StreamHub {
 
   private write(c: Client, event: string, data: unknown, id?: string, raw = false): void {
     const body = raw ? String(data) : JSON.stringify(data);
-    try { c.res.write(`event: ${event}\n${id ? `id: ${id}\n` : ""}data: ${body}\n\n`); c.lastWrite = this.now(); this.sent++; } catch { this.clients.delete(c); }
+    try { c.res.write(`event: ${event}\n${id ? `id: ${id}\n` : ""}data: ${body}\n\n`); c.lastWrite = this.now(); this.sent++; this.limit(c); } catch { this.clients.delete(c); }
   }
 
   /** send what the database got since the last call (called every 100 ms while rows changed) */
@@ -104,8 +108,15 @@ export class StreamHub {
     for (const [m, mark, age] of this.data.marks(at)) { const sig = `${mark}`; if (this.lastMarks.get(m) !== sig) { this.lastMarks.set(m, sig); changed.push([m, mark, age]); } }
     if (!changed.length) return;
     const text = `event: marks\ndata: ${JSON.stringify({ asOf: at, m: changed })}\n\n`;
-    for (const c of this.clients) { try { c.res.write(text); c.lastWrite = at; this.sent++; } catch { this.clients.delete(c); } }
+    for (const c of this.clients) { try { c.res.write(text); c.lastWrite = at; this.sent++; this.limit(c); } catch { this.clients.delete(c); } }
   }
 
+  /** a reader that does not read is dropped once about 1 MB is queued for it; it resumes by id when it comes back */
+  private limit(c: Client): void { if (c.res.writableLength > MAX_QUEUED) { this.clients.delete(c); try { c.res.destroy(); } catch { /* gone */ } } }
+  private sendMarks(c: Client): void {
+    if (!this.data) return;
+    const at = this.now(), all = this.data.marks(at).map(([m, mark, age]) => [m, mark, age]);
+    if (all.length) { try { c.res.write(`event: marks\ndata: ${JSON.stringify({ asOf: at, m: all })}\n\n`); c.lastWrite = at; this.sent++; } catch { this.clients.delete(c); } }
+  }
   private heartbeat(): void { const t = this.now(); for (const c of this.clients) if (t - c.lastWrite >= HEARTBEAT_MS - 100) { try { c.res.write(": hb\n\n"); c.lastWrite = t; } catch { this.clients.delete(c); } } }
 }

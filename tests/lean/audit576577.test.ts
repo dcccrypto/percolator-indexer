@@ -48,6 +48,11 @@ describe("#576 one liquidation's size is the transaction-wide close", () => {
     expect(d.unresolved.filter((u) => u.op === "Liquidate").length).toBe(2);
     expect(d.unresolved[0].reason).toMatch(/not attributable/);
   });
+  it("a RefreshLeg of the victim in the same transaction does not hide the liquidation (the keeper bundles one)", () => {
+    const refresh: LeanTopIx = { programId: core.b58, accounts: [dex.b58, key(30).b58, victim.b58], data: new Uint8Array([CORE_OP.RefreshLeg]), stackHeight: 1, inner: [] };
+    const d = decodeLeanTransaction(mkTx([refresh, liqIx()]), programs, states);
+    expect(d.trades.filter((t) => t.is_liquidation).map((t) => t.size)).toEqual([TOTAL.toString()]);
+  });
   it("an unrelated transfer into the liquidator's token account does not become the liquidator fee", () => {
     const tokenDeltas = new Map([[liqTok.b58, { mint: mint.b58, owner: owner.b58, pre: 0n, post: 7_000_000n }]]);
     const noise: LeanTopIx = { programId: tokProg.b58, accounts: [key(20).b58, liqTok.b58, owner.b58], data: new Uint8Array([3, 1, 0, 0, 0, 0, 0, 0, 0]), stackHeight: 1, inner: [] };
@@ -73,6 +78,12 @@ describe("#576 rewrite-v1: the same close in one transaction", () => {
   it("control: one Liquidate reports the close once", () => {
     const d = decodeLeanTransaction(mkTx([liq()]), programs, states);
     expect(d.trades.filter((t) => t.is_liquidation).map((t) => t.size)).toEqual([TOTAL.toString()]);
+  });
+  it("a RefreshLeg of the victim before the Liquidate: the row is still written", () => {
+    const refresh: LeanTopIx = { programId: core.b58, accounts: [dex.b58, victim.b58, mkt.b58], data: new Uint8Array([RW_CORE_OP.RefreshLeg]), stackHeight: 1, inner: [] };
+    const d = decodeLeanTransaction(mkTx([refresh, liq()]), programs, states);
+    expect(d.trades.filter((t) => t.is_liquidation).map((t) => t.size)).toEqual([TOTAL.toString()]);
+    expect(d.unresolved).toEqual([]);
   });
   it("two Liquidates of the same portfolio: no row, a marker each", () => {
     const d = decodeLeanTransaction(mkTx([liq(), liq()]), programs, states);
@@ -112,6 +123,7 @@ describe("#577 Launcher Unverify", () => {
     const d = decodeLeanTransaction(mkTx([ix(7, [other.b58, record.b58])]), programs, () => undefined, ctx(false));
     expect(d.marketStatus).toEqual([]);
     expect(d.unresolved.length).toBe(1);
+    expect(d.events.filter((e) => e.kind === "market_unverified").map((e) => e.slab_address ?? null)).toEqual([null]); // the event is kept, as before
   });
   it("a precompile before the Launcher call (no invoke line) does not hide its EVT_UNVERIFY", () => {
     const ed = { programId: "Ed25519SigVerify111111111111111111111111111", accounts: [], data: new Uint8Array([1]), stackHeight: 1, inner: [] } as LeanTopIx;

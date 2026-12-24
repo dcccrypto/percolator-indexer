@@ -15,7 +15,7 @@ export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
       CREATE INDEX IF NOT EXISTS trades_trader ON trades (trader, created_at);
       CREATE INDEX IF NOT EXISTS trades_slab ON trades (slab_address, created_at);
@@ -155,8 +155,8 @@ export class LocalLeanStore {
   private depth = 0;
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.depth > 0) return fn();
-    this.depth = 1; this.db.exec("BEGIN");
-    try { const r = await fn(); this.db.exec("COMMIT"); return r; }
+    this.depth = 1;
+    try { this.db.exec("BEGIN"); const r = await fn(); this.db.exec("COMMIT"); return r; }
     catch (e) { try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw e; }
     finally { this.depth = 0; }
   }

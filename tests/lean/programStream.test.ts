@@ -60,12 +60,12 @@ class FakeSocket implements SocketLike {
   count(method: string) { return this.sent.filter((m) => m.method === method).length; }
 }
 
-function live(stream: boolean, env: Record<string, string> = {}) {
+function live(stream: boolean, env: Record<string, string> = {}, matcherCtxs: string[] = []) {
   const { c, rpc } = chain();
   const clock = { t: 1_000_000_000_000 };
   const sockets: FakeSocket[] = [];
   const store = new LocalLeanStore(":memory:");
-  const data = new MarketData(store.db, {}, [], () => clock.t);
+  const data = new MarketData(store.db, {}, [], () => clock.t, matcherCtxs);
   const indexer = new Indexer({ store, rpc, programs, sources: [W.dex, W.mint], pollMs: 30_000, now: () => clock.t, env, market: { data, dex: W.dex, launcher: W.mint, ...(stream ? { stream: STREAM } : {}), socket: () => { const s = new FakeSocket(); sockets.push(s); return s; } } });
   const run = async (ms: number) => { for (let t = 0; t < ms; t += 250) { clock.t += 250; sockets.at(-1)?.beat(); await indexer.tick(); } };
   const open = async () => { await indexer.tick(); sockets.at(-1)!.onopen(); await run(2500); };
@@ -86,6 +86,15 @@ describe("one program subscription for every market", () => {
     expect(s.count("accountSubscribe")).toBe(0);
     expect(s.count("logsSubscribe")).toBe(2);
     expect(s.sent.length).toBe(4); // slot, 2 x logs, 1 x program
+  });
+  it("the matcher account (not a Core account) is still watched by key, and only it", async () => {
+    const ctx = W.dex; // any key: the test looks at what is subscribed to
+    const x = live(true, {}, [ctx]);
+    x.c.n = W.txs.length;
+    await x.open();
+    await x.run(31_000);
+    const subs = x.sockets[0].sent.filter((m) => m.method === "accountSubscribe").map((m) => m.params[0]);
+    expect(subs).toEqual([ctx]);
   });
   it("the old way needs a subscription per market account, oracle config and price source (the number the 250 cap counted)", async () => {
     const x = live(false);

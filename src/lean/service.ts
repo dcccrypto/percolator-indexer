@@ -64,10 +64,12 @@ async function main() {
       ...(wsUrl && process.env.LEAN_WS_STREAM !== "accounts" ? { stream: { program: programIds.core, filters: [{ dataSize: RW_MARKET_SIZE }, { memcmp: { offset: RwMktOff.dex, bytes: dex } }] } } : {}) } } : {}) });
   const loop = async () => {
     for (;;) {
-      if (data) { await indexer.tick(); data.flush(); await sleep(250); }
+      if (data) { await indexer.tick(); await sleep(250); }
       else { await indexer.pass(); await sleep(indexer.behind ? 1000 : pollMs); }
     }
   };
+  // the write-behind buffer is written every quarter second on its own timer: a long pass (catch-up, slow RPC) must not hold the samples in memory; a failed write keeps its queue and is retried
+  if (data) setInterval(() => { try { data.flush(); } catch (e) { log(`flush failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); } }, 250).unref();
   const api = createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins });
   api.warm();
   api.hub.start();

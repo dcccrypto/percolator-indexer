@@ -117,7 +117,7 @@ Markets of other stacks under the same Core are filtered by the server (memcmp o
 |---|---|---|---|
 | `LEAN_FAST` | off | `1` | a pushed signature is read at the next 250 ms tick (gate 250 ms, retry 500 ms) instead of after the 1 s / 2 s gate; about 3 requests per transaction |
 | `LEAN_PUSH_GATE_MS`, `LEAN_PUSH_GATE_LAUNCHER_MS`, `LEAN_PUSH_RETRY_MS` | 2000, 1000, 2000 | | the single values behind `LEAN_FAST` |
-| `LEAN_SAFETY_PASS_MS` | 60000 | 300000 | full listing pass while the websocket is up (it only catches a push that never came) |
+| `LEAN_SAFETY_PASS_MS` | 60000 | 120000 | full listing pass while the websocket is up (it only catches a push that never came) |
 | `LEAN_SAMPLE_MS` | 30000 | 60000 | read of markets, oracle configs and price sources while the websocket is up |
 | `LEAN_FETCH_AHEAD` | 8 | 32 | `getTransaction` calls in flight while catching up |
 | `LEAN_WS_URL` | the RPC url | the keyed `wss://` url | one websocket, subscriptions only |

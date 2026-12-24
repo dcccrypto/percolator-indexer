@@ -10,7 +10,7 @@
  *   15 Takeover         [dex, loserPfl, takerPfl, taker(S), markets..]  data [15] + u64 contracts per market, one of them not 0
  *   14 16 17 19 22 26   no dex account
  */
-import { RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
+import { POSITION_CHANGING_OPS, RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { classifyRcFill, type SolLog64Event } from "./events.js";
 import type { Loc } from "./decode.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx } from "./types.js";
@@ -208,7 +208,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   /** one position (or part of it) gone from `portfolio` by Op 12 / 15, read from the state before and after */
   const closedPosition = (l: Loc, portfolio: string, market: string, detail: Record<string, unknown>): "row" | "unchanged" | "unknown" | "shared" => {
     // PRE / POST are those of the whole transaction: another Core instruction naming the same portfolio makes the close not this call's alone (audit #576)
-    if (c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && x.ix.accounts.includes(portfolio))) return "shared";
+    if (c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(portfolio))) return "shared";
     const pre = readRwPortfolio(c.snap(portfolio).pre);
     const post = readRwPortfolio(c.snap(portfolio).post);
     const mk = readRwMarket(c.snap(market).post) ?? readRwMarket(c.snap(market).pre);

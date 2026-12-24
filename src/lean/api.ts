@@ -22,21 +22,35 @@ export interface IndexerView {
   lastPass: number; lastSlot: number; passes: number; lastErr: string; behind: boolean;
   socket: { healthy(): boolean } | null;
   complete(): boolean;
+  /** a pass younger than this is not stale (the health check) */
+  staleMs: number;
   requestsLastMinute(): number;
 }
 
-export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; indexer: IndexerView; coreRules: CoreRules; corsOrigins: string[] | null; now?: () => number }
+export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; indexer: IndexerView; coreRules: CoreRules; corsOrigins: string[] | null; now?: () => number; maxBytes?: number }
 
 /** a rebuilt answer is reused at least this long after a write, and at most this long without one */
-export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 500, SLOW_STATS_MS = 5000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000;
+export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 500, SLOW_STATS_MS = 5000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000, MAX_BYTES = 48_000_000, MAX_BODY = 4_000_000;
 
-interface Entry { at: number; version: number; code: number; body: string; cache: string }
+interface Entry { at: number; version: number; code: number; body: string; cache: string; sid?: string }
 
-export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; hub: StreamHub; warm(): void } {
-  const { store, data, indexer, coreRules, corsOrigins } = o, now = o.now ?? Date.now;
+export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; cacheBytes(): number; hub: StreamHub; warm(): void } {
+  const { store, data, indexer, coreRules, corsOrigins } = o, now = o.now ?? Date.now, maxBytes = o.maxBytes ?? MAX_BYTES;
   const cache = new Map<string, Entry>();
   const hub = new StreamHub(store, data, now, (origin) => corsHeader(corsOrigins, origin));
-  const remember = (k: string, e: Entry) => { if (cache.size >= MAX_ENTRIES) { for (const old of [...cache.keys()].slice(0, MAX_ENTRIES / 4)) cache.delete(old); } cache.set(k, e); return e; };
+  let bytes = 0;
+  const drop = (k: string) => { const e = cache.get(k); if (e) { bytes -= e.body.length; cache.delete(k); } };
+  /** bounded by entries and by bytes (the oldest go first; a body over MAX_BODY is answered but not kept): one reader asking for many different limits cannot fill the memory */
+  const remember = (k: string, e: Entry) => {
+    drop(k);
+    if (e.body.length > MAX_BODY) return e;
+    const t = now();
+    if (cache.size >= MAX_ENTRIES || bytes + e.body.length > maxBytes) {
+      for (const [old, x] of cache) if (t - x.at >= MAX_AGE_MS) drop(old); // expired first
+      for (const old of cache.keys()) { if (cache.size < MAX_ENTRIES * 3 / 4 && bytes + e.body.length <= maxBytes * 3 / 4) break; drop(old); }
+    }
+    cache.set(k, e); bytes += e.body.length; return e;
+  };
   const fresh = (e: Entry | undefined, t: number): e is Entry => !!e && t - e.at < MAX_AGE_MS && (e.version === store.version || t - e.at < FLOOR_MS);
 
   const send = (res: http.ServerResponse, e: Entry) => {
@@ -45,6 +59,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
       "content-type": "application/json",
       ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}),
       "cache-control": e.cache,
+      ...(e.sid ? { "x-stream-id": e.sid } : {}), // a list built at this stream id, resumed from it by /lean/stream?lastEventId=, misses no row
       "x-data-age-ms": String(Math.max(0, t - e.at)),
       "x-indexer-pass-age-ms": indexer.lastPass ? String(Math.max(0, t - indexer.lastPass)) : "-1",
     });
@@ -56,7 +71,9 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
   const cached = (key: string, build: () => Entry): Entry => {
     const t = now(), hit = cache.get(key);
     if (fresh(hit, t)) return hit;
-    return remember(key, build());
+    const sid = hub.id(); // taken before the rows are read: a row that lands in between is in the list and in the replay, never in neither
+    const e = build(); e.sid = sid;
+    return remember(key, e);
   };
 
   let statsBuilding = false;
@@ -77,7 +94,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
   const healthBody = () => {
     const t = now();
     if (health && t - health.at < HEALTH_MS) return health;
-    const { lastPass, lastSlot, passes, lastErr, behind } = indexer, age = lastPass ? Math.round((t - lastPass) / 1000) : null, ok = age !== null && age < 300;
+    const { lastPass, lastSlot, passes, lastErr, behind } = indexer, age = lastPass ? Math.round((t - lastPass) / 1000) : null, ok = age !== null && age < indexer.staleMs / 1000;
     health = { at: t, code: ok ? 200 : 503, body: JSON.stringify({ ok, coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket: indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off", rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) }) };
     return health;
   };
@@ -100,5 +117,5 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
       send(res, entry(404, { error: "not found" }));
     } catch (e) { send(res, entry(500, { error: red(String((e as Error).message ?? e)).slice(0, 200) })); }
   };
-  return Object.assign(listener, { cacheSize: () => cache.size, hub, warm });
+  return Object.assign(listener, { cacheSize: () => cache.size, cacheBytes: () => bytes, hub, warm });
 }

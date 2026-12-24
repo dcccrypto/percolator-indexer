@@ -109,6 +109,9 @@ export class MarketData {
     return r?.r ?? undefined;
   }
 
+  /** the configured propAMM matcher accounts: their writes are the only record of a fill's answer, so they are watched even when the markets come by one program subscription */
+  matcherAccounts(): readonly string[] { return this.matcherCtxs; }
+
   /** every account a sample has to read, the markets first */
   wanted(): string[] {
     const markets = this.markets().filter((m) => !this.states.get(m)?.closed);
