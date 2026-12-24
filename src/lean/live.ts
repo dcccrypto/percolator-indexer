@@ -28,6 +28,9 @@ export interface SocketLike {
 
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 
+/** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
+export interface ProgramWatch { program: string; filters: ({ dataSize: number } | { memcmp: { offset: number; bytes: string } })[] }
+
 /** One websocket with its subscriptions; reconnects by itself and says whether it is worth trusting. */
 export class LiveSocket {
   private ws: SocketLike | null = null;
@@ -36,14 +39,14 @@ export class LiveSocket {
   private nextTry = 0;
   private backoff = 1000;
   private id = 0;
-  private readonly asked = new Map<number, { kind: "logs" | "account"; key: string }>();
-  private readonly subs = new Map<number, { kind: "logs" | "account"; key: string }>();
+  private readonly asked = new Map<number, { kind: "logs" | "account" | "program"; key: string }>();
+  private readonly subs = new Map<number, { kind: "logs" | "account" | "program"; key: string }>();
   private readonly accounts = new Set<string>();
   reconnects = 0;
 
   constructor(private readonly make: () => SocketLike, private readonly logs: readonly string[], private readonly on: {
-    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number) => void;
-  }, private readonly now: () => number = Date.now) {}
+    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number, viaProgram: boolean) => void;
+  }, private readonly now: () => number = Date.now, private readonly programs: readonly ProgramWatch[] = []) {}
 
   healthy(): boolean { return this.open && this.now() - this.lastMessage < SILENT_MS; }
 
@@ -59,6 +62,7 @@ export class LiveSocket {
         this.open = true; this.backoff = 1000; this.lastMessage = this.now(); this.reconnects++;
         this.send("slotSubscribe", []);
         for (const k of this.logs) this.subscribe("logs", k);
+        for (const [i, p] of this.programs.entries()) this.subscribe("program", String(i), p);
         for (const k of this.accounts) this.subscribe("account", k);
         this.on.open();
       };
@@ -81,9 +85,10 @@ export class LiveSocket {
   private send(method: string, params: unknown[]): void {
     try { this.ws?.send(JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params })); } catch { this.drop(); }
   }
-  private subscribe(kind: "logs" | "account", key: string): void {
+  private subscribe(kind: "logs" | "account" | "program", key: string, program?: ProgramWatch): void {
     this.asked.set(this.id + 1, { kind, key }); // before the send: the answer names this id
     if (kind === "logs") this.send("logsSubscribe", [{ mentions: [key] }, { commitment: COMMITMENT }]);
+    else if (kind === "program" && program) this.send("programSubscribe", [program.program, { encoding: "base64", commitment: COMMITMENT, filters: program.filters }]);
     else this.send("accountSubscribe", [key, { encoding: "base64", commitment: COMMITMENT }]);
   }
   private message(text: string): void {
@@ -98,7 +103,9 @@ export class LiveSocket {
     const sub = this.subs.get(m.params?.subscription), result = m.params?.result;
     if (!sub || !result) return;
     if (m.method === "logsNotification" && sub.kind === "logs" && typeof result.value?.signature === "string" && !result.value.err) this.on.signature(sub.key, result.value.signature);
-    if (m.method === "accountNotification" && sub.kind === "account") this.on.account(sub.key, accountOf(result.value), Number(result.context?.slot ?? 0));
+    if (m.method === "accountNotification" && sub.kind === "account") this.on.account(sub.key, accountOf(result.value), Number(result.context?.slot ?? 0), false);
+    // ONE subscription for every account of a program that matches the filters (all the markets of the stack), whatever their number: the public endpoint allows 250 per connection
+    if (m.method === "programNotification" && sub.kind === "program" && typeof result.value?.pubkey === "string") this.on.account(result.value.pubkey, accountOf(result.value.account), Number(result.context?.slot ?? 0), true);
   }
 }
 
@@ -121,7 +128,9 @@ export interface IndexerOptions {
   sources: string[];
   pollMs: number;
   /** rewrite-v1: present = keep market data */
-  market?: { data: MarketData; launcher?: string; dex: string; socket?: () => SocketLike };
+  market?: { data: MarketData; launcher?: string; dex: string; socket?: () => SocketLike;
+    /** push the markets with ONE programSubscribe on Core (filtered to this dex) instead of one accountSubscribe per market, oracle config and price source: the subscriptions then stay at 4 for any number of markets */
+    stream?: ProgramWatch };
   env?: Readonly<Record<string, string | undefined>>;
   log?: (line: string) => void;
   now?: () => number;
@@ -149,6 +158,7 @@ export class Indexer {
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
+  private readonly streamed: boolean;
   private readonly now: () => number;
   private readonly log: (l: string) => void;
   private readonly env: Readonly<Record<string, string | undefined>>;
@@ -161,12 +171,13 @@ export class Indexer {
     this.behind = o.store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     const m = o.market;
+    this.streamed = !!m?.stream;
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
         open: () => { this.lastFull = 0; this.sampleNow = true; }, // whatever was missed while the socket was down
         signature: (source, signature) => { if (!o.store.seen(signature)) this.pending.set(signature, { source, at: this.now(), next: 0, tries: 0 }); },
-        account: (key, account, slot) => m.data.apply(key, account, slot),
-      }, this.now);
+        account: (key, account, slot, viaProgram) => { if (!viaProgram || m.data.owns(key)) m.data.apply(key, account, slot); }, // a program stream also carries markets of other stacks that share the Core: only the listed ones count
+      }, this.now, m.stream ? [m.stream] : []);
     }
   }
 
@@ -251,7 +262,7 @@ export class Indexer {
         keys.forEach((k) => seen.add(k));
         if (!keys.length) break;
       }
-      this.socket?.watch(data.wanted());
+      if (!this.streamed) this.socket?.watch(data.wanted()); // streamed: the markets come by the program subscription; oracle configs and price sources are read here
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
@@ -371,7 +382,7 @@ export class Indexer {
     } else if (!up && m.launcher && now - this.lastPeek >= 2000) {
       this.lastPeek = now; await this.pass([m.launcher], true);
     }
-    if (this.sampleNow || this.now() - this.lastSample >= (up ? 30_000 : 10_000)) {
+    if (this.sampleNow || this.now() - this.lastSample >= (up ? Number(this.env.LEAN_SAMPLE_MS ?? 30_000) : 10_000)) {
       if (m.data.wanted().length) await this.sample(); else this.sampleNow = false;
     }
   }

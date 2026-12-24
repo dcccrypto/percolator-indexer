@@ -91,9 +91,14 @@ export class MarketData {
 
   /** the markets this indexer lists: what it recorded, plus the operator's manifest markets */
   markets(): string[] {
-    const rows = (this.db.prepare("SELECT slab_address FROM markets").all() as { slab_address: string }[]).map((r) => r.slab_address);
-    return [...new Set([...rows, ...this.manifestMarkets.map((m) => m.market)])];
+    const rows = (this.st("SELECT slab_address FROM markets").all() as { slab_address: string }[]).map((r) => r.slab_address);
+    const all = [...new Set([...rows, ...this.manifestMarkets.map((m) => m.market)])];
+    this.own = new Set(all);
+    return all;
   }
+  private own: Set<string> | null = null;
+  /** is `key` one of this stack's markets (as of the last listing: a market recorded since is picked up by the next sample, which lists them)? */
+  owns(key: string): boolean { if (!this.own) this.markets(); return this.own!.has(key); }
 
   private launcherRecord(market: string): string | undefined {
     const r = this.st("SELECT json_extract(row,'$.detail.launcher_record') r FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { r: string | null } | undefined;

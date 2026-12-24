@@ -21,6 +21,7 @@ import { programsFromJson } from "./ingest.js";
 import { Indexer, websocketUrl, type SocketLike } from "./live.js";
 import { MarketData } from "./marketData.js";
 import { createApi } from "./api.js";
+import { RW_MARKET_SIZE, RwMktOff } from "./layout.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
 import { bindStoreCluster, bindStoreDex, bindStoreRules, programsOf, resolveLeanConfig } from "./config.js";
@@ -58,7 +59,9 @@ async function main() {
   const wsUrl = rewrite ? websocketUrl(live[0], process.env.LEAN_WS_URL) : null;
   if (wsUrl) addScrubs(wsUrl);
   const indexer = new Indexer({ store, rpc: resilientRpc(live), programs, sources, pollMs, env: process.env, log,
-    ...(data ? { market: { data, dex, launcher: programIds.launcher, ...(wsUrl ? { socket: () => new WebSocket(wsUrl) as unknown as SocketLike } : {}) } } : {}) });
+    ...(data ? { market: { data, dex, launcher: programIds.launcher, ...(wsUrl ? { socket: () => new WebSocket(wsUrl) as unknown as SocketLike } : {}),
+      // LEAN_WS_STREAM=accounts: the old way, one accountSubscribe per market, oracle config and price source
+      ...(wsUrl && process.env.LEAN_WS_STREAM !== "accounts" ? { stream: { program: programIds.core, filters: [{ dataSize: RW_MARKET_SIZE }, { memcmp: { offset: RwMktOff.dex, bytes: dex } }] } } : {}) } } : {}) });
   const loop = async () => {
     for (;;) {
       if (data) { await indexer.tick(); data.flush(); await sleep(250); }
