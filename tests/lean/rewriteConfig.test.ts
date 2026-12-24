@@ -11,7 +11,7 @@ const RW = {
   coreRules: "rewrite-v1",
   programs: {
     percolator: { id }, insurance_module: { id: DEV.programs.insurance_module.id }, reward_module: { id: DEV.programs.reward_module.id },
-    launcher: { id: "NOT_DEPLOYED" }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, prop_amm: { id: DEV.programs.oracle_amm_matcher.id },
+    launcher: { id: "NOT_DEPLOYED" }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, propamm: { id: DEV.programs.oracle_amm_matcher.id },
   },
 };
 
@@ -26,12 +26,20 @@ describe("rewrite-v1 configuration", () => {
   it("has no vault; only Core must be deployed, every add-on must be named", () => {
     const p = programsOf(RW);
     expect(p.coreRules).toBe("rewrite-v1");
-    expect(p.programs).toEqual({ core: id, insurance: RW.programs.insurance_module.id, reward: RW.programs.reward_module.id, propAmm: RW.programs.prop_amm.id });
+    expect(p.programs).toEqual({ core: id, insurance: RW.programs.insurance_module.id, reward: RW.programs.reward_module.id, propAmm: RW.programs.propamm.id });
     expect(p.sources).toEqual([DEV.dex, RW.programs.insurance_module.id]);
     expect(programsOf(RW, { LEAN_SOURCE_CORE: "1" }).sources).toContain(id);
-    const { prop_amm: _gone, ...rest } = RW.programs;
-    expect(() => programsOf({ ...RW, programs: rest })).toThrow(/programs\.prop_amm/);
+    const { propamm: _gone, ...rest } = RW.programs;
+    expect(() => programsOf({ ...RW, programs: rest })).toThrow(/programs\.propamm/);
     expect(() => programsOf({ ...RW, programs: { ...RW.programs, percolator: { id: "NOT_DEPLOYED" } } })).toThrow(/percolator/);
+  });
+  it("reads a manifest as the deploy script (stack2) writes it", () => {
+    const real = JSON.parse(readFileSync(new URL("./fixtures/stack-manifest.rewrite-local.json", import.meta.url), "utf8"));
+    const p = programsOf(real);
+    expect(p.programs).toEqual({ core: real.programs.percolator.id, insurance: real.programs.insurance_module.id, reward: real.programs.reward_module.id, launcher: real.programs.launcher.id,
+      feedRelay: real.programs.feed_relay.id, riskController: real.programs.risk_controller.id, propAmm: real.programs.propamm.id });
+    expect((p as any).manifestMarkets.map((m: any) => m.cfg)).toEqual(["BTC", "SOL", "ETH"].map((s) => real.markets[s].relayCfg));
+    expect((p as any).matcherCtxs).toEqual([real.maker.ctx]);
   });
   it("a database holds one Core: old history (with or without the marker) is refused by a rewrite run and the other way", () => {
     const fresh = new LocalLeanStore(":memory:");

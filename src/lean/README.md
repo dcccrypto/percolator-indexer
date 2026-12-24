@@ -66,7 +66,7 @@ Core, one Dex and one cluster; the service refuses to start on another's.
 
 ### Start a second instance
 1. Manifest (public JSON): `schema: "percolator-lean-stack/1"`, `network: "devnet"`, `genesisHash`, `coreRules: "rewrite-v1"`, `dex`,
-   `programs.{percolator, insurance_module, reward_module, launcher, feed_relay, risk_controller, prop_amm}.id` (each named; `"NOT_DEPLOYED"`
+   `programs.{percolator, insurance_module, reward_module, launcher, feed_relay, risk_controller, propamm}.id` (each named; `"NOT_DEPLOYED"`
    when left out), `programs.oracle_adapter.id` (for index prices), and optionally `markets.<SYM>.{market, adapterCfg | relayCfg}` for markets
    not made by the Launcher, `maker.ctx` (the matcher account).
 2. `tsx src/lean/service.ts --stack <manifest> --db <new file>.sqlite --port <free port, not the old one>` (container: `deploy/lean`, with

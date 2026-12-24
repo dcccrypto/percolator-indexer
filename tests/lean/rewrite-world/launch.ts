@@ -73,7 +73,7 @@ await send([await create(cfg, lc.LAUNCHER_CFG_SIZE, LP), await create(registry, 
 // ---- the service, started before the launch ----
 const manifest = path.join(tmp, "manifest.json");
 fs.writeFileSync(manifest, JSON.stringify({ schema: "percolator-lean-stack/1", network: "devnet", genesisHash: GENESIS, coreRules: "rewrite-v1", dex: dex.publicKey.toBase58(),
-  programs: { percolator: { id: CORE.toBase58() }, oracle_adapter: { id: ADP.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: LP.toBase58() }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, prop_amm: { id: "NOT_DEPLOYED" } } }));
+  programs: { percolator: { id: CORE.toBase58() }, oracle_adapter: { id: ADP.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: LP.toBase58() }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, propamm: { id: "NOT_DEPLOYED" } } }));
 const logFile = path.join(os.tmpdir(), "rewrite-launch-service.log");
 const api = port + 7;
 children.push(spawn(path.join(root, "node_modules/.bin/tsx"), [path.join(root, "src/lean/service.ts"), "--stack", manifest, "--db", path.join(tmp, "live.sqlite"), "--port", String(api)], { env: { ...process.env, LEAN_RPC_URL: url, LEAN_RPC_FALLBACKS: "off" }, stdio: ["ignore", fs.openSync(logFile, "w"), "inherit"] }));

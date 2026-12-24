@@ -151,7 +151,7 @@ const live = process.env.LIVE ? { port: port + 7, db: path.join(ledger, "live.sq
 if (live) {
   const manifest = path.join(ledger, "manifest.json");
   fs.writeFileSync(manifest, JSON.stringify({ maker: { ctx: kp("ctx/maker").publicKey.toBase58() }, schema: "percolator-lean-stack/1", network: "devnet", genesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", coreRules: "rewrite-v1", dex: dex.publicKey.toBase58(),
-    programs: { percolator: { id: CORE.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: "NOT_DEPLOYED" }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, prop_amm: { id: AMM.toBase58() } } }));
+    programs: { percolator: { id: CORE.toBase58() }, insurance_module: { id: INS.toBase58() }, reward_module: { id: "NOT_DEPLOYED" }, launcher: { id: "NOT_DEPLOYED" }, feed_relay: { id: "NOT_DEPLOYED" }, risk_controller: { id: "NOT_DEPLOYED" }, propamm: { id: AMM.toBase58() } } }));
   const root = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..");
   const service = spawn(path.join(root, "node_modules", ".bin", "tsx"), [path.join(root, "src/lean/service.ts"), "--stack", manifest, "--db", live.db, "--port", String(live.port)], { env: { ...process.env, LEAN_RPC_URL: url, LEAN_RPC_FALLBACKS: "off" }, stdio: ["ignore", fs.openSync(path.join(os.tmpdir(), "rewrite-live-service.log"), "w"), "inherit"] });
   process.on("exit", () => { try { process.kill(service.pid, "SIGTERM"); } catch { /* gone */ } });

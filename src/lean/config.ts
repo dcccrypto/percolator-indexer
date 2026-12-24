@@ -148,7 +148,7 @@ export function programsOf(stack: any, env: Readonly<Record<string, string | und
  * `LEAN_SOURCE_CORE=1` the Core program itself is listed too (complete, but every relay crank is then fetched).
  */
 function rewriteProgramsOf(stack: any, env: Readonly<Record<string, string | undefined>>) {
-  const names = { core: "percolator", insurance: "insurance_module", reward: "reward_module", launcher: "launcher", feedRelay: "feed_relay", riskController: "risk_controller", propAmm: "prop_amm" } as const;
+  const names = { core: "percolator", insurance: "insurance_module", reward: "reward_module", launcher: "launcher", feedRelay: "feed_relay", riskController: "risk_controller", propAmm: "propamm" } as const;
   const programs: Record<string, string> = {};
   for (const [key, k] of Object.entries(names)) {
     const p = stack.programs?.[k];
