@@ -62,6 +62,8 @@ export interface LeanPrograms {
   launcher?: ReadonlySet<string>;
   /** FeedRelay v3: its crank CPIs Core UpdateOracle (price + funding carry) */
   feedRelay?: ReadonlySet<string>;
+  /** from this slot on the FeedRelay and Core count funding in K units (10,000 per price unit; percolator-lean #406). Unset = price units */
+  relayKUnitsFromSlot?: number;
   /**
    * The stack's Dex account. When set, a Core instruction is decoded only if its own dex account (the position its ABI uses) is this
    * key, so a transaction on another Dex of the same Core program that merely lists this one as an extra account records nothing.
@@ -93,6 +95,8 @@ export type LeanEventKind =
   | "vault_init"
   | "ins_module_event"
   | "reward_module_event"
+  | "vault_module_event"
+  | "unknown_instruction"
   | "risk_controller_event"
   | "long_tail_vault_event"
   | "unresolved_fill"

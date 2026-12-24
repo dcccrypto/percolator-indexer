@@ -1,5 +1,5 @@
 /**
- * Self-hosted Lean indexer for a Lean stack (devnet or mainnet-beta, chosen by the stack manifest + LEAN_CLUSTER, see config.ts): polls the stack's Dex account + Launcher + RiskController programs, decodes with decode.ts, stores in SQLite
+ * Self-hosted Lean indexer for a Lean stack (devnet or mainnet-beta, chosen by the stack manifest + LEAN_CLUSTER, see config.ts): polls the stack's Dex account + Launcher + RiskController + vault + insurance programs, decodes with decode.ts, stores in SQLite
  * (local-store.ts) and serves the history over HTTP. Read-only on chain.
  *
  *   tsx src/lean/service.ts --stack <public stack manifest json> --db <file.sqlite> [--port 8791] [--poll-ms 30000]
@@ -26,8 +26,8 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources, dex } = programsOf(stack);
-  const programs = programsFromJson({ ...programIds, dex }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
+  const { programs: programIds, sources, dex, relayKUnitsFromSlot } = programsOf(stack);
+  const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
   urls.forEach(addScrubs);
@@ -86,7 +86,7 @@ async function main() {
       if (u.pathname === "/lean/events") return json(res, 200, { events: store.events({ actor: q.get("actor") ?? undefined, market: q.get("market") ?? undefined, kind: q.get("kind") ?? undefined, limit }) });
       json(res, 404, { error: "not found" });
     } catch (e) { json(res, 500, { error: red(String((e as Error).message ?? e)).slice(0, 200) }); }
-  }).listen(port, host, () => log(`lean indexer on http://${host}:${port}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
+  }).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
   void loop();
 }
 main().catch((e) => { console.error(`FATAL ${red(String(e?.message ?? e)).slice(0, 300)}`); process.exit(1); });

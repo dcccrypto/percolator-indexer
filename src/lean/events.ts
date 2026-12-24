@@ -1,6 +1,7 @@
 /**
  * Decoder for the Lean COMPANION programs' structured `sol_log_64_` events (reward module tags 41-44, insurance module tags
- * 51-54, RiskController v8 and LongTailVault v6, whose tag numbers overlap: every table is scoped to the emitting program). The Core, the adapter and the matchers emit none (percolator-lean ARCHITECTURE.md §2).
+ * 51-57, PercolatorVault tags 65-66, RiskController v8 and LongTailVault v6, whose tag numbers overlap: every table is scoped to the emitting program). A tag the
+ * emitting program's table does not know is returned as `UNKNOWN` (never dropped). The Core, the adapter and the matchers emit none (percolator-lean ARCHITECTURE.md §2).
  *
  * SOURCE: aeyakovenko/percolator-cli @ e522b980 `src/lean/events.ts` (Apache-2.0, (c) Anatoly Yakovenko), reduced to string
  * program ids (no web3.js) and given the program filter as a required argument. Line format and tag table are his: runtime
@@ -17,7 +18,7 @@ type TagTable = Readonly<Record<number, TagSpec>>;
 const generic: TagSpec["fields"] = ["arg1", "arg2", "arg3", "arg4"];
 
 /** Which companion module a configured program id is. A tag table is only valid for the module that emitted the line. */
-export type CompanionModule = "reward" | "insurance" | "riskController" | "longTailVault" | "launcher" | "feedRelay";
+export type CompanionModule = "vault" | "reward" | "insurance" | "riskController" | "longTailVault" | "launcher" | "feedRelay";
 
 const REWARD: TagTable = {
   41: { name: "EVT_EPOCH_START", fields: ["epochId", "quotePot", "virtBids", "endSlot"] },
@@ -30,6 +31,14 @@ const INSURANCE: TagTable = {
   52: { name: "EVT_INS_DEPOSIT", fields: ["amount", "minted", "totalShares", "nav"] },
   53: { name: "EVT_INS_WITHDRAW", fields: ["burnShares", "payout", "totalShares", "insurance"] },
   54: { name: "EVT_INS_CLOSE", fields: ["lamports", z, z, z] },
+  55: { name: "EVT_INS_REQ_WITHDRAW", fields: ["shares", "unlockSlot", "capPayout", "slot"] },
+  56: { name: "EVT_INS_CANCEL_WITHDRAW", fields: ["slot", z, z, z] },
+  57: { name: "EVT_INS_FORFEIT", fields: ["shares", "totalShares", "slot", z] },
+};
+// PercolatorVault (Vault/Impl/VaultDsl.lean / VaultQueue.lean event tuples; the vault logged nothing before the repin)
+const VAULT: TagTable = {
+  65: { name: "EVT_PV_REQ_WITHDRAW", fields: ["shares", "unlockSlot", "capPayout", "slot"] },
+  66: { name: "EVT_PV_CANCEL_WITHDRAW", fields: ["shares", "totalPendingShares", "slot", z] },
 };
 // RiskController v8 (percolator-lean Companions/RiskController.lean :125-135; field meanings from the comments there).
 // 152 EVT_FILL is logged with two different argument layouts in the Lean source (:1721 / :2162), so its fields are generic.
@@ -84,6 +93,7 @@ const FEED_RELAY: TagTable = {
   127: { name: "EVT_HOLD", fields: generic },
 };
 export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
+  vault: VAULT,
   reward: REWARD,
   insurance: INSURANCE,
   riskController: RISK_CONTROLLER,
@@ -91,6 +101,8 @@ export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
   launcher: LAUNCHER,
   feedRelay: FEED_RELAY,
 };
+
+export const UNKNOWN_EVENT = "UNKNOWN";
 
 export interface SolLog64Event {
   tag: number;
@@ -111,7 +123,7 @@ const LINE = /^Program log: (0x[0-9a-f]{1,16}), (0x[0-9a-f]{1,16}), (0x[0-9a-f]{
 const INVOKE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[(\d+)\]$/;
 const EXIT = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) (?:success$|failed)/;
 
-/** Decode the known companion events of `programs` from a transaction's logs. Never throws; unknown tags are skipped. */
+/** Decode the companion events of `programs` from a transaction's logs. Never throws; a tag not in the table is `UNKNOWN` with its four raw words. */
 export function decodeCompanionLog64(logs: readonly string[] | null | undefined, programs: ReadonlyMap<string, CompanionModule>): SolLog64Event[] {
   const out: SolLog64Event[] = [];
   if (!Array.isArray(logs) || programs.size === 0) return out;
@@ -150,8 +162,8 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
     const module = program ? programs.get(program) : undefined;
     if (!program || !module) continue;
     const w = [BigInt(m[1]), BigInt(m[2]), BigInt(m[3]), BigInt(m[4]), BigInt(m[5])];
-    const spec = w[0] <= 0xffffn ? SOL_LOG64_TABLES[module][Number(w[0])] : undefined;
-    if (!spec) continue;
+    if (w[0] > 0xffffn) continue; // not a tag: every program's tags are small constants
+    const spec = SOL_LOG64_TABLES[module][Number(w[0])] ?? { name: UNKNOWN_EVENT, fields: generic };
     const fields: Record<string, bigint> = {};
     spec.fields.forEach((f, j) => {
       if (f !== z) fields[f] = w[j + 1];

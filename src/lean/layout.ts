@@ -47,7 +47,11 @@ export const VAULT_OP = {
   CancelWithdrawVault: 6,
   RequestVaultAmmExit: 7,
   CancelVaultAmmExit: 8,
+  SettleMaturedWithdrawVault: 9,
 } as const;
+
+/** InsuranceModule opcodes (InsuranceModule.lean `dispatch`); 6 Forfeit exists from the repin to upstream 7c96c4eb. */
+export const INS_OP = { InitPool: 0, Deposit: 1, Withdraw: 2, CloseReceipt: 3, RequestWithdraw: 4, CancelWithdraw: 5, Forfeit: 6 } as const;
 
 export const POS_SCALE = 1_000_000n;
 export const MAX_LEGS = 8;
@@ -59,13 +63,16 @@ export const MAGIC = {
   MRET: 0x5445524d, // "MRET": OracleAmm ctx / MatcherReturn header
   PVAULT: 0x544c5650, // "PVLT"
   PVREC: 0x524c5650, // "PVLR"
+  REWARD: 0x4d574552, // "REWM"
 } as const;
 
 export const DEX_SIZE = 136;
 export const MARKET_SIZE = 464;
 export const PORTFOLIO_SIZE = 976;
 export const ORACLE_AMM_CTX_SIZE = 1856;
-export const PV_VAULT_SIZE = 304;
+/** Vault and RewardCfg accounts grow with the repin (Vault/Impl/Layout.lean `PvOff`, Reward/Impl/Layout.lean `RewOff`): both sizes are read. */
+export const PV_VAULT_SIZES: readonly number[] = [304, 320];
+export const REWARD_CFG_SIZES: readonly number[] = [400, 408];
 export const PV_RECEIPT_SIZE = 152;
 
 export const DexOff = { magic: 0, quoteMint: 8, vaultPda: 40, nextMarketId: 72, vaultBalance: 88, totalCapital: 96, totalRewards: 120 } as const;
@@ -98,8 +105,13 @@ export const TRADE_MODE = { OPEN: 0, CLOSE: 1, HANDOFF_LONG: 2, HANDOFF_SHORT: 3
 export const pflLBuys = (mode: number): boolean => mode === TRADE_MODE.OPEN || mode === TRADE_MODE.HANDOFF_SHORT || mode === TRADE_MODE.NETTED;
 export const SIDE = { FLAT: 0, LONG: 1, SHORT: 2 } as const;
 
-/** PercolatorVault receipt (152 B): owner @40, shares @72 (percolator-vault.ts PvRecOff :102). */
-export const PvRecOff = { magic: 0, vault: 8, owner: 40, shares: 72 } as const;
+/** PercolatorVault receipt (152 B): owner @40, shares @72 (percolator-vault.ts PvRecOff :102). Bytes 4..7 hold the AMM-exit arm
+ *  epoch of a queued request on the newer vault, so the magic is the u32 at 0, never word 0 as u64. */
+export const PvRecOff = { magic: 0, vault: 8, owner: 40, shares: 72, pendingWithdrawShares: 88 } as const;
+/** Vault account; `ammExitEpoch` and `armedPendingShares` exist only in the 320 B layout. */
+export const PvOff = { magic: 0, dex: 40, totalShares: 152, totalPendingShares: 296, ammExitEpoch: 304, armedPendingShares: 312 } as const;
+/** RewardCfg; `marketId` exists only in the 408 B layout. */
+export const RewOff = { magic: 0, dex: 40, marketId: 400 } as const;
 
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 /** base58 of a 32-byte key (no web3.js: keeps this module dependency-free and usable on raw account bytes). */
@@ -227,8 +239,20 @@ export function readCtxQuotes(b: Uint8Array | null | undefined, legs: number): C
 export const dexTotalRewards = (b: Uint8Array | null | undefined): bigint | null => (hasMagic(b, MAGIC.DEX, DEX_SIZE) ? u64(b, DexOff.totalRewards) : null);
 export const dexNextMarketId = (b: Uint8Array | null | undefined): bigint | null => (hasMagic(b, MAGIC.DEX, DEX_SIZE) ? u64(b, DexOff.nextMarketId) : null);
 
+/** Vault account of either size; fields the 304 B layout lacks read as 0. */
+export function readPvVault(b: Uint8Array | null | undefined): { dex: string; totalShares: bigint; totalPendingShares: bigint; ammExitEpoch: bigint; armedPendingShares: bigint } | null {
+  if (!b || !PV_VAULT_SIZES.includes(b.length) || u32(b, PvOff.magic) !== MAGIC.PVAULT) return null;
+  const grown = (o: number) => (b.length >= o + 8 ? u64(b, o) : 0n);
+  return { dex: keyAt(b, PvOff.dex), totalShares: u64(b, PvOff.totalShares), totalPendingShares: u64(b, PvOff.totalPendingShares), ammExitEpoch: grown(PvOff.ammExitEpoch), armedPendingShares: grown(PvOff.armedPendingShares) };
+}
+/** RewardCfg of either size; `marketId` reads as 0 from the 400 B layout. */
+export function readRewardCfg(b: Uint8Array | null | undefined): { dex: string; marketId: bigint } | null {
+  if (!b || !REWARD_CFG_SIZES.includes(b.length) || u32(b, RewOff.magic) !== MAGIC.REWARD) return null;
+  return { dex: keyAt(b, RewOff.dex), marketId: b.length >= RewOff.marketId + 8 ? u64(b, RewOff.marketId) : 0n };
+}
+
 /** PercolatorVault receipt shares (u64 @72) and owner; null when the bytes are not a receipt. */
-export function readPvReceipt(b: Uint8Array | null | undefined): { vault: string; owner: string; shares: bigint } | null {
+export function readPvReceipt(b: Uint8Array | null | undefined): { vault: string; owner: string; shares: bigint; pendingWithdrawShares: bigint } | null {
   if (!hasMagic(b, MAGIC.PVREC, PV_RECEIPT_SIZE)) return null;
-  return { vault: keyAt(b, PvRecOff.vault), owner: keyAt(b, PvRecOff.owner), shares: u64(b, PvRecOff.shares) };
+  return { vault: keyAt(b, PvRecOff.vault), owner: keyAt(b, PvRecOff.owner), shares: u64(b, PvRecOff.shares), pendingWithdrawShares: u64(b, PvRecOff.pendingWithdrawShares) };
 }

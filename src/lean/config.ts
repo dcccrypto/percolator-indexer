@@ -40,7 +40,11 @@ export function mockPaths(o: unknown, path = ""): string[] {
   return typeof o === "string" && /mock/i.test(o) ? [path] : [];
 }
 
-export interface LeanServiceConfig { cluster: LeanCluster; genesis: string; urls: string[]; corsOrigins: string[] | null }
+/** Which Core rules the stack runs (manifest `coreRules`; missing = leg-v1). The indexer records what happened, so it decodes both alike. */
+export const CORE_RULES = ["leg-v1", "portfolio-v1"] as const;
+export type CoreRules = (typeof CORE_RULES)[number];
+
+export interface LeanServiceConfig { cluster: LeanCluster; genesis: string; coreRules: CoreRules; urls: string[]; corsOrigins: string[] | null }
 
 /** Throws on any mismatch: the service must not start. */
 export function resolveLeanConfig(stack: any, env: Readonly<Record<string, string | undefined>>, readFile: (p: string) => string | null = () => null): LeanServiceConfig {
@@ -61,6 +65,9 @@ export function resolveLeanConfig(stack: any, env: Readonly<Record<string, strin
     if (mock.length) throw new Error(`the mainnet-beta stack manifest carries a mock mode (${mock[0]}): refusing`);
   }
 
+  const coreRules = (stack.coreRules === undefined ? "leg-v1" : stack.coreRules) as CoreRules;
+  if (!CORE_RULES.includes(coreRules)) throw new Error(`the stack manifest coreRules must be ${CORE_RULES.join(" | ")}, got ${JSON.stringify(stack.coreRules)}`);
+
   const urls: string[] = [];
   const primary = env.LEAN_RPC_URL?.trim();
   if (primary) urls.push(primary);
@@ -79,7 +86,7 @@ export function resolveLeanConfig(stack: any, env: Readonly<Record<string, strin
 
   const cors = env.LEAN_INDEXER_CORS_ORIGINS?.trim();
   const corsOrigins = cors ? cors.split(",").map((s) => s.trim()).filter(Boolean) : cluster === "devnet" ? ["*"] : null;
-  return { cluster, genesis, urls: uniq, corsOrigins };
+  return { cluster, genesis, coreRules, urls: uniq, corsOrigins };
 }
 
 /** the Access-Control-Allow-Origin value for a request origin, or null (no header) */
@@ -110,7 +117,7 @@ const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string } {
+export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number } {
   const need = (k: string): string => {
     const p = stack.programs?.[k];
     if (!isDeployed(p) || !B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
@@ -121,5 +128,9 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
   if (isDeployed(stack.programs.risk_controller)) programs.riskController = need("risk_controller");
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
-  return { programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : [])] };
+  // vault and insurance are listed too: their withdraw-queue ops (request / cancel / forfeit) name no Dex, so the Dex listing never shows them
+  // the slot of the program upgrade that moved the relay's funding to K units; the logs look the same before and after, so the manifest has to say it
+  const k = stack.relayKUnitsFromSlot;
+  if (k !== undefined && !(Number.isSafeInteger(k) && k >= 0)) throw new Error("the stack manifest relayKUnitsFromSlot must be a slot number");
+  return { ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}), programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : []), programs.vault, programs.insurance] };
 }

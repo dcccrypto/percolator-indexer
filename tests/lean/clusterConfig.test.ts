@@ -74,13 +74,13 @@ describe("program ids come from the manifest", () => {
     const { programs, sources } = programsOf(DEV);
     expect(programs.core).toBe(DEV.programs.percolator.id);
     expect(programs.riskController).toBe(DEV.programs.risk_controller.id);
-    expect(sources).toEqual([DEV.dex, DEV.programs.launcher.id, DEV.programs.risk_controller.id]);
+    expect(sources).toEqual([DEV.dex, DEV.programs.launcher.id, DEV.programs.risk_controller.id, DEV.programs.percolator_vault.id, DEV.programs.insurance_module.id]);
   });
   it("RiskController NOT_DEPLOYED (open release-set decision): neither decoded nor polled; a core program missing is fatal", () => {
     const m = structuredClone(DEV); for (const f of Object.keys(m.programs.risk_controller)) if (["id", "programData", "sha256", "len", "upgradeAuthority"].includes(f)) m.programs.risk_controller[f] = "NOT_DEPLOYED";
     const { programs, sources } = programsOf(m);
     expect(programs.riskController).toBeUndefined();
-    expect(sources).toEqual([DEV.dex, DEV.programs.launcher.id]);
+    expect(sources).toEqual([DEV.dex, DEV.programs.launcher.id, DEV.programs.percolator_vault.id, DEV.programs.insurance_module.id]);
     const n = structuredClone(DEV); n.programs.launcher.id = "NOT_DEPLOYED";
     expect(() => programsOf(n)).toThrow(/programs\.launcher\.id/);
     const u = structuredClone(DEV); u.programs.percolator.id = "UNSET";
@@ -97,6 +97,11 @@ describe("review notes (PR 579 review)", () => {
     expect(() => programsOf(m)).toThrow(/risk_controller/);
     m.programs.risk_controller = { id: "NOT_DEPLOYED" };
     expect(programsOf(m).programs.riskController).toBeUndefined();
+  });
+  it("relayKUnitsFromSlot: absent stays absent, a slot is passed on, anything else is refused", () => {
+    expect(programsOf(DEV)).not.toHaveProperty("relayKUnitsFromSlot");
+    expect(programsOf({ ...DEV, relayKUnitsFromSlot: 430_000_000 }).relayKUnitsFromSlot).toBe(430_000_000);
+    for (const bad of ["430000000", -1, 1.5, null]) expect(() => programsOf({ ...DEV, relayKUnitsFromSlot: bad })).toThrow(/relayKUnitsFromSlot/);
   });
 });
 
