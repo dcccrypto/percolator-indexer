@@ -57,7 +57,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     const t = now(), acao = corsHeader(corsOrigins, res.req?.headers.origin);
     res.writeHead(e.code, {
       "content-type": "application/json",
-      ...(acao ? { "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}),
+      ...(acao ? { "access-control-expose-headers": "x-data-age-ms, x-indexer-pass-age-ms, x-stream-id", "access-control-allow-origin": acao, ...(acao === "*" ? {} : { vary: "Origin" }) } : {}),
       "cache-control": e.cache,
       ...(e.sid ? { "x-stream-id": e.sid } : {}), // a list built at this stream id, resumed from it by /lean/stream?lastEventId=, misses no row
       "x-data-age-ms": String(Math.max(0, t - e.at)),

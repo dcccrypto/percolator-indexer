@@ -19,7 +19,9 @@ const REPLAY_MAX = 1000, HEARTBEAT_MS = 15_000, PUMP_MS = 100, MARKS_MS = 1000, 
 
 /** bytes queued for one slow reader before it is dropped */
 export const MAX_QUEUED = 1_000_000;
-interface Client { res: http.ServerResponse; trader?: string; market?: string; lastWrite: number }
+interface Client {
+  /** dropped (too slow): never added again */
+  dead?: boolean; res: http.ServerResponse; trader?: string; market?: string; lastWrite: number }
 
 export class StreamHub {
   private readonly clients = new Set<Client>();
@@ -58,6 +60,7 @@ export class StreamHub {
     let ok = true;
     if (m) ok = this.replay(c, Number(m[1]), Number(m[2]));
     if (!m || !ok) this.write(c, "hello", { asOf: this.now(), id: this.id(), ...(m && !ok ? { reset: true } : {}) }, this.id());
+    if (c.dead) return;
     this.clients.add(c);
     this.sendMarks(c); // a client that joins (or comes back) gets every current mark: only changed ones are pushed afterwards
     req.on("close", () => this.clients.delete(c));
@@ -112,7 +115,7 @@ export class StreamHub {
   }
 
   /** a reader that does not read is dropped once about 1 MB is queued for it; it resumes by id when it comes back */
-  private limit(c: Client): void { if (c.res.writableLength > MAX_QUEUED) { this.clients.delete(c); try { c.res.destroy(); } catch { /* gone */ } } }
+  private limit(c: Client): void { if (c.res.writableLength > MAX_QUEUED) { c.dead = true; this.clients.delete(c); try { c.res.destroy(); } catch { /* gone */ } } }
   private sendMarks(c: Client): void {
     if (!this.data) return;
     const at = this.now(), all = this.data.marks(at).map(([m, mark, age]) => [m, mark, age]);

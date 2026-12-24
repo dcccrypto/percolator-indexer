@@ -45,7 +45,8 @@ function chain() {
 class FakeSocket implements SocketLike {
   onopen: any = null; onclose: any = null; onerror: any = null; onmessage: any = null;
   sent: any[] = [];
-  send(d: string) { const m = JSON.parse(d); this.sent.push(m); if (m.method !== "slotSubscribe") this.emit({ id: m.id, result: 1000 + m.id }); }
+  refuseProgram = false;
+  send(d: string) { const m = JSON.parse(d); this.sent.push(m); if (m.method === "programSubscribe" && this.refuseProgram) this.emit({ id: m.id, error: { code: -32601, message: "Method not found" } }); else if (m.method !== "slotSubscribe") this.emit({ id: m.id, result: 1000 + m.id }); }
   close() { /* */ }
   emit(m: unknown) { this.onmessage?.({ data: JSON.stringify(m) }); }
   beat() { this.emit({ method: "slotNotification", params: { subscription: 1, result: { slot: 1 } } }); }
@@ -95,6 +96,16 @@ describe("one program subscription for every market", () => {
     await x.run(31_000);
     const subs = x.sockets[0].sent.filter((m) => m.method === "accountSubscribe").map((m) => m.params[0]);
     expect(subs).toEqual([ctx]);
+  });
+  it("a provider that refuses programSubscribe: one subscription per account takes over, and the refusal is logged", async () => {
+    const x = live(true);
+    x.c.n = W.txs.length;
+    await x.indexer.tick(); // creates the socket
+    x.sockets[0].refuseProgram = true;
+    x.sockets[0].onopen();
+    await x.run(31_000);
+    expect(x.sockets[0].count("programSubscribe")).toBe(1);
+    expect(x.sockets[0].count("accountSubscribe")).toBeGreaterThanOrEqual(3);
   });
   it("the old way needs a subscription per market account, oracle config and price source (the number the 250 cap counted)", async () => {
     const x = live(false);

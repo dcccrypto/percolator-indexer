@@ -46,7 +46,7 @@ export class LiveSocket {
   reconnects = 0;
 
   constructor(private readonly make: () => SocketLike, private readonly logs: readonly string[], private readonly on: {
-    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number, viaProgram: boolean) => void;
+    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number, viaProgram: boolean) => void; refused?: (what: string) => void;
   }, private readonly now: () => number = Date.now, private readonly programs: readonly ProgramWatch[] = []) {}
 
   healthy(): boolean { return this.open && this.now() - this.lastMessage < SILENT_MS; }
@@ -99,6 +99,7 @@ export class LiveSocket {
     if (typeof m.id === "number") {
       const what = this.asked.get(m.id);
       if (what && typeof m.result === "number") this.subs.set(m.result, what);
+      else if (what?.kind === "program" && m.error) this.on.refused?.(String(m.error?.message ?? "refused").slice(0, 120)); // the provider does not serve programSubscribe: the caller falls back to one subscription per account
       return;
     }
     const sub = this.subs.get(m.params?.subscription), result = m.params?.result;
@@ -163,7 +164,7 @@ export class Indexer {
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
-  private readonly streamed: boolean;
+  private streamed: boolean;
   /**
    * How soon a pushed signature is read: at most one listing pass per `launcher` / `dex` ms after the last one, the next look at a signature the listing did not show yet after `retry` ms (then doubling).
    * Defaults suit the free endpoint (1.9 requests/s shared: a pass is 1 listing + 1 transaction request). LEAN_FAST=1 (a keyed endpoint) reads a push at the next 250 ms tick: the row is in the database one
@@ -189,6 +190,7 @@ export class Indexer {
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
         open: () => { this.lastFull = 0; this.sampleNow = true; }, // whatever was missed while the socket was down
+        refused: (why) => { if (!this.streamed) return; this.streamed = false; this.log(`programSubscribe refused (${why}): one subscription per account from now on`); this.sampleNow = true; },
         signature: (source, signature) => { if (!o.store.seen(signature)) this.pending.set(signature, { source, at: this.now(), next: 0, tries: 0 }); },
         account: (key, account, slot, viaProgram) => { if (!viaProgram || m.data.owns(key)) m.data.apply(key, account, slot); }, // a program stream also carries markets of other stacks that share the Core: only the listed ones count
       }, this.now, m.stream ? [m.stream] : []);
