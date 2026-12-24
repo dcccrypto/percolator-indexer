@@ -17,7 +17,7 @@ import http from "node:http";
 import { ingestLean, programsFromJson } from "./ingest.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
-import { bindStoreCluster, bindStoreDex, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
+import { bindStoreCluster, bindStoreDex, bindStoreRules, corsHeader, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,8 +26,8 @@ const log = (l: string) => console.log(`${new Date().toISOString()} ${red(l)}`);
 async function main() {
   const stack = JSON.parse(fs.readFileSync(arg("--stack")!, "utf8"));
   const cfg = resolveLeanConfig(stack, process.env, (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null)); // before the database file is opened and before any RPC call
-  const { programs: programIds, sources, dex, relayKUnitsFromSlot } = programsOf(stack);
-  const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
+  const { programs: programIds, sources, dex, relayKUnitsFromSlot, coreRules } = programsOf(stack, process.env);
+  const programs = programsFromJson({ ...programIds, dex, relayKUnitsFromSlot, coreRules }); // dex: Core instructions of another Dex that merely name this one are not recorded (audit I-1)
   const port = Number(arg("--port", "8791")), host = process.env.LEAN_INDEXER_HOST ?? "127.0.0.1", pollMs = Number(arg("--poll-ms", "30000"));
   const urls = cfg.urls;
   urls.forEach(addScrubs);
@@ -42,6 +42,7 @@ async function main() {
   const store = new LocalLeanStore(arg("--db")!); // opened only after config AND every reachable endpoint passed the cluster check: a mis-pointed run leaves no database file behind
   bindStoreCluster(store, cfg);
   bindStoreDex(store, dex); // a store that holds another dex's rows is refused (plain message), before any pass
+  bindStoreRules(store, cfg.coreRules);
   const rpc = resilientRpc(live);
   const deps = store.deps();
   let rereadPending = store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
@@ -80,7 +81,7 @@ async function main() {
   http.createServer((req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
-      if (u.pathname === "/health") { const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled") }); }
+      if (u.pathname === "/health") { const age = lastPass ? Math.round((Date.now() - lastPass) / 1000) : null, ok = age !== null && age < 300; return json(res, ok ? 200 : 503, { ok, coreRules: cfg.coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled") }); }
       if (u.pathname === "/lean/trades") return json(res, 200, { trades: store.trades({ trader: q.get("trader") ?? undefined, market: q.get("market") ?? undefined, limit }) });
       if (u.pathname === "/lean/markets") return json(res, 200, { markets: store.markets(limit) });
       if (u.pathname === "/lean/events") return json(res, 200, { events: store.events({ actor: q.get("actor") ?? undefined, market: q.get("market") ?? undefined, kind: q.get("kind") ?? undefined, limit }) });

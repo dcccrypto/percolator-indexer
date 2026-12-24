@@ -40,8 +40,8 @@ export function mockPaths(o: unknown, path = ""): string[] {
   return typeof o === "string" && /mock/i.test(o) ? [path] : [];
 }
 
-/** Which Core rules the stack runs (manifest `coreRules`; missing = leg-v1). The indexer records what happened, so it decodes both alike. */
-export const CORE_RULES = ["leg-v1", "portfolio-v1"] as const;
+/** Which Core rules the stack runs (manifest `coreRules`; missing = leg-v1). leg-v1 and portfolio-v1 are decoded alike; rewrite-v1 is the rewritten Core (other layouts and account lists). */
+export const CORE_RULES = ["leg-v1", "portfolio-v1", "rewrite-v1"] as const;
 export type CoreRules = (typeof CORE_RULES)[number];
 
 export interface LeanServiceConfig { cluster: LeanCluster; genesis: string; coreRules: CoreRules; urls: string[]; corsOrigins: string[] | null }
@@ -117,7 +117,8 @@ const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number } {
+export function programsOf(stack: any, env: Readonly<Record<string, string | undefined>> = {}): { programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number; coreRules?: "rewrite-v1" } {
+  if (stack.coreRules === "rewrite-v1") return rewriteProgramsOf(stack, env);
   const need = (k: string): string => {
     const p = stack.programs?.[k];
     if (!isDeployed(p) || !B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
@@ -133,4 +134,36 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
   const k = stack.relayKUnitsFromSlot;
   if (k !== undefined && !(Number.isSafeInteger(k) && k >= 0)) throw new Error("the stack manifest relayKUnitsFromSlot must be a slot number");
   return { ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}), programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : []), programs.vault, programs.insurance] };
+}
+
+/**
+ * rewrite-v1: there is no PercolatorVault; only Core is required to be deployed, but every add-on must be NAMED (id, or NOT_DEPLOYED):
+ * an absent entry is a typo, not a decision. Core ops without a dex account (ClearDeadLeg 13, StartWindDown 14, ResolveMarket 16,
+ * ClaimResolved 17, ClosePortfolio 19, SetPortfolioMatcher 22, CloseMarket 26) never appear under the Dex's signature list; with
+ * `LEAN_SOURCE_CORE=1` the Core program itself is listed too (complete, but every relay crank is then fetched).
+ */
+function rewriteProgramsOf(stack: any, env: Readonly<Record<string, string | undefined>>) {
+  const names = { core: "percolator", insurance: "insurance_module", reward: "reward_module", launcher: "launcher", feedRelay: "feed_relay", riskController: "risk_controller", propAmm: "prop_amm" } as const;
+  const programs: Record<string, string> = {};
+  for (const [key, k] of Object.entries(names)) {
+    const p = stack.programs?.[k];
+    if (!stack.programs || !(k in stack.programs)) throw new Error(`the stack manifest has no programs.${k} entry (use id NOT_DEPLOYED to leave it out explicitly)`);
+    if (isDeployed(p)) {
+      if (!B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
+      programs[key] = p.id;
+    }
+  }
+  if (!programs.core) throw new Error("the stack manifest has no usable programs.percolator.id");
+  const dex = stack.dex;
+  if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
+  const sources = [dex, programs.launcher, programs.riskController, programs.insurance, env.LEAN_SOURCE_CORE === "1" ? programs.core : undefined].filter((x): x is string => !!x);
+  return { programs, dex, sources, coreRules: "rewrite-v1" as const };
+}
+
+/** The store belongs to ONE Core: rows of the rewritten Core never go into a database of the old one, or the other way. */
+export function bindStoreRules(store: { getMeta(k: string): string | null; setMeta(k: string, v: string): void; hasHistory(): boolean }, coreRules: CoreRules): void {
+  const want = coreRules === "rewrite-v1" ? "rewrite" : "classic";
+  const have = store.getMeta("core") ?? (store.hasHistory() ? "classic" : null); // a store from before this marker holds the old Core
+  if (have !== null && have !== want) throw new Error(`the database holds ${have} Core history and this run is ${want} (coreRules ${coreRules}): refusing (use a fresh --db)`);
+  store.setMeta("core", want);
 }

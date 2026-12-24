@@ -38,12 +38,14 @@ import {
   MAGIC,
   keyAt,
   readCtxQuotes,
-  readMarket,
-  readPortfolio,
   readPvReceipt,
   u32,
   u64,
+  readersOf,
+  RW_CORE_OP,
+  RW_INS_OP,
 } from "./layout.js";
+import { rewriteCoreHandlers } from "./decodeRewrite.js";
 import { classifyRcFill, decodeCompanionLog64, UNKNOWN_EVENT, type CompanionModule, type SolLog64Event } from "./events.js";
 
 const COMPANION_KIND = {
@@ -53,6 +55,7 @@ const COMPANION_KIND = {
   riskController: "risk_controller_event",
   longTailVault: "long_tail_vault_event",
   launcher: "launcher_event",
+  core: "launcher_event", // never used: Core lines are read apart (rewrite-v1), not through decodeCompanions
   feedRelay: "launcher_event", // replaced by the relay decoder (item: FeedRelay v3)
 } as const;
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
@@ -133,7 +136,8 @@ const RC_DEX_ACCOUNT = 2;
 /** PercolatorVault InitVault: [vault, authority, dex, vaultPortfolio] */
 const VAULT_DEX_ACCOUNT = 2;
 /** the accounts a dex-bound Core instruction makes Core validate against the dex (market / portfolios): same-transaction evidence for the ops without a dex account */
-function coreBoundAccounts(op: number, d: Uint8Array, a: readonly string[]): string[] {
+function coreBoundAccounts(op: number, d: Uint8Array, a: readonly string[], rw: boolean): string[] {
+  if (rw) return rwBoundAccounts(op, a);
   switch (op) {
     case CORE_OP.Trade: return [a[1], a[2], a[4]];
     // a[7] (liqPfl) is checked against the dex only in mode 1 (d[1] === 1); in mode 0 it is a trailing freshness witness Core does not bind
@@ -146,7 +150,30 @@ function coreBoundAccounts(op: number, d: Uint8Array, a: readonly string[]): str
   }
 }
 
-interface Loc {
+// ---- rewrite-v1: which Core ops carry the dex, and which act on an account that must be proven the stack's ----
+const RW_OP = RW_CORE_OP;
+const RW_CORE_DEX_OPS: ReadonlySet<number> = new Set([
+  RW_OP.InitDex, RW_OP.CreateMarket, RW_OP.InitPortfolio, RW_OP.DepositCollateral, RW_OP.WithdrawCollateral, RW_OP.DepositInsurance, RW_OP.WithdrawInsurance,
+  RW_OP.RefreshLeg, RW_OP.Trade, RW_OP.Liquidate, RW_OP.Takeover, RW_OP.ClaimReward, RW_OP.TradeWithMatcher, RW_OP.DepositBuffer, RW_OP.WithdrawBuffer,
+]);
+const RW_CORE_ACCOUNT_OPS: Readonly<Record<number, number>> = {
+  [RW_OP.UpdateOracle]: 0, [RW_OP.ClearDeadLeg]: 0, [RW_OP.StartWindDown]: 0, [RW_OP.ResolveMarket]: 0, [RW_OP.ClaimResolved]: 0, [RW_OP.CloseAccount]: 0,
+  [RW_OP.SetPortfolioMatcher]: 0, [RW_OP.CloseMarket]: 0,
+};
+function rwBoundAccounts(op: number, a: readonly string[]): string[] {
+  switch (op) {
+    case RW_OP.Trade: return [a[1], a[2], ...a.slice(5)];
+    case RW_OP.TradeWithMatcher: return [a[1], a[3], ...a.slice(7)];
+    case RW_OP.RefreshLeg: case RW_OP.Liquidate: return a.slice(1);
+    case RW_OP.Takeover: return [a[1], a[2], ...a.slice(4)];
+    case RW_OP.WithdrawCollateral: return [a[1], ...a.slice(7)];
+    case RW_OP.CreateMarket: case RW_OP.InitPortfolio: case RW_OP.DepositCollateral: case RW_OP.DepositInsurance: case RW_OP.WithdrawInsurance:
+    case RW_OP.DepositBuffer: case RW_OP.WithdrawBuffer: case RW_OP.ClaimReward: return [a[1]];
+    default: return [];
+  }
+}
+
+export interface Loc {
   ixIndex: number;
   /** -1 = top level */
   innerIndex: number;
@@ -176,6 +203,13 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [], foreignDex: 0, ownerUnknown: [] };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
+  const rw = programs.coreRules === "rewrite-v1";
+  const { readMarket, readPortfolio } = readersOf(programs.coreRules);
+  const coreDexOps = rw ? RW_CORE_DEX_OPS : CORE_DEX_OPS;
+  const coreAccountOps = rw ? RW_CORE_ACCOUNT_OPS : CORE_ACCOUNT_OPS;
+  const insOps: ReadonlySet<number> = rw ? new Set(Object.values(RW_INS_OP)) : INS_OPS;
+  const insDexOps: ReadonlySet<number> = new Set<number>(rw ? [RW_INS_OP.InitPool, RW_INS_OP.Deposit, RW_INS_OP.InitBufferPool] : [INS_OP.InitPool, INS_OP.Deposit]);
+  const insShapedRw = (ix: LeanIx): boolean => (rw && ix.data[0] === RW_INS_OP.InitBufferPool ? ix.accounts.length >= 7 : insShaped(ix));
 
   // ---- flatten (top-level, then its CPIs) ----
   const locs: Loc[] = [];
@@ -200,7 +234,13 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const companionModules = new Map<string, CompanionModule>();
   for (const [mod, ids] of [["vault", programs.vault], ["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault], ["launcher", programs.launcher], ["feedRelay", programs.feedRelay]] as const)
     for (const id of ids ?? []) companionModules.set(id, mod);
-  const logEvents = decodeCompanionLog64(tx.logs, companionModules);
+  const logEvents = decodeCompanionLog64(tx.logs, companionModules, programs.coreRules);
+  const coreLog = rw ? decodeCompanionLog64(tx.logs, new Map([...programs.core].map((id) => [id, "core" as const]))) : [];
+  /** the words of the Core's own log line of exactly this instruction (rewrite-v1), or null */
+  const coreWords = (l: Loc): bigint[] | null => {
+    const e = coreLog.find((x) => x.invokeSeq === l.seq && x.program === l.ix.programId && x.tag === l.ix.data[0]);
+    return e ? [e.fields.arg1, e.fields.arg2, e.fields.arg3, e.fields.arg4] : null;
+  };
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
   const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.seq && locs[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
@@ -214,9 +254,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const coreLocs = locs.filter((l) => programs.core.has(l.ix.programId) && l.ix.data.length >= 1);
     for (const l of coreLocs) {
       const op = l.ix.data[0];
-      if (!CORE_DEX_OPS.has(op)) continue;
+      if (!coreDexOps.has(op)) continue;
       if (l.ix.accounts[CORE_DEX_ACCOUNT] !== dexKey) { outOfScope.add(l.ix); continue; }
-      for (const k of coreBoundAccounts(op, l.ix.data, l.ix.accounts)) if (k) ownedHere.add(k);
+      for (const k of coreBoundAccounts(op, l.ix.data, l.ix.accounts, rw)) if (k) ownedHere.add(k);
       // a market a Launcher LaunchMarket made: its MarketRecord (account 1) is the stack's too (Activate / Unverify name only the record or the market)
       if (op === CORE_OP.CreateMarket && l.parent && programs.launcher?.has(l.parent.programId) && l.parent.data[0] === LAUNCHER_OP.LaunchMarket && l.parent.accounts[1]) ownedHere.add(l.parent.accounts[1]);
     }
@@ -241,7 +281,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (o === "unknown") out.ownerUnknown.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, program, op, account: account ?? null });
     };
     for (const l of coreLocs) {
-      const pos = CORE_ACCOUNT_OPS[l.ix.data[0]];
+      const pos = coreAccountOps[l.ix.data[0]];
       if (pos !== undefined) dropUnlessOurs(l, l.ix.accounts[pos], "core", l.ix.data[0]);
     }
     for (const l of locs) {
@@ -251,7 +291,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     // Insurance module InitPool (op 0) / Deposit (op 1) carry the dex at account 3 and check it against the pool and market (InsuranceModule.lean handleInitPool / handleDepositK)
     const dexChecked = new Set<LeanIx>(); // instructions put out of scope because they name ANOTHER dex (proven foreign, as against owner-unknown)
     for (const l of locs) {
-      if (!programs.insurance?.has(l.ix.programId) || l.ix.data.length < 1 || (l.ix.data[0] !== INS_OP.InitPool && l.ix.data[0] !== INS_OP.Deposit) || !insShaped(l.ix)) continue;
+      if (!programs.insurance?.has(l.ix.programId) || l.ix.data.length < 1 || !insDexOps.has(l.ix.data[0]) || !insShapedRw(l.ix)) continue;
       if (l.ix.accounts[INS_DEX_ACCOUNT] !== dexKey) { outOfScope.add(l.ix); dexChecked.add(l.ix); }
     }
     for (const l of locs) {
@@ -264,7 +304,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       // evidence: the vault op's own Core CPI on the stack's dex (Core checked the dex at its accounts[0]); the vault's state names no dex
       // exactly one level below the vault op (stack heights); without them the depth is unknown and an attacker proxy could sit between: not ours
       const vh = l.innerIndex < 0 ? 1 : l.ix.stackHeight;
-      const ownCpi = vh != null && locs.some((x) => x.parent === l.ix && x.ix.stackHeight != null && x.ix.stackHeight === vh + 1 && programs.core.has(x.ix.programId) && x.ix.data.length >= 1 && CORE_DEX_OPS.has(x.ix.data[0]) && x.ix.accounts[CORE_DEX_ACCOUNT] === dexKey);
+      const ownCpi = vh != null && locs.some((x) => x.parent === l.ix && x.ix.stackHeight != null && x.ix.stackHeight === vh + 1 && programs.core.has(x.ix.programId) && x.ix.data.length >= 1 && coreDexOps.has(x.ix.data[0]) && x.ix.accounts[CORE_DEX_ACCOUNT] === dexKey);
       dropUnlessOurs(l, l.ix.accounts[0], "vault", l.ix.data[0], ownCpi);
     }
     for (const l of locs) {
@@ -277,12 +317,12 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     out.foreignDex = outOfScope.size;
     // proof that an instruction is the stack's (not merely "not dropped"): an in-scope Core instruction, an insurance InitPool / Deposit, an RC Trade / Split / Drain,
     // or a vault / launcher op that was not put out of scope (their dex / ownership checks above), or any RC / launcher instruction with an in-scope Core CPI child
-    const isCoreScoped = (l: Loc): boolean => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && (CORE_DEX_OPS.has(l.ix.data[0]) || CORE_ACCOUNT_OPS[l.ix.data[0]] !== undefined);
+    const isCoreScoped = (l: Loc): boolean => programs.core.has(l.ix.programId) && l.ix.data.length >= 1 && (coreDexOps.has(l.ix.data[0]) || coreAccountOps[l.ix.data[0]] !== undefined);
     const oursIx = (l: Loc): boolean => {
       if (outOfScope.has(l.ix)) return false;
       if (isCoreScoped(l)) return true;
       const o = l.ix.data[0];
-      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1) return (o === INS_OP.InitPool || o === INS_OP.Deposit) && insShaped(l.ix); // dex@3 was checked above
+      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1) return insDexOps.has(o) && insShapedRw(l.ix); // dex@3 was checked above
       if (isRc(l.ix)) { if (o === RC_OP.Trade || o === RC_OP.Split || o === RC_OP.Drain) return true; } // dex@2 was checked above
       else if (programs.vault?.has(l.ix.programId) && l.ix.data.length >= 1) return true; // survived the ownership drop
       else if (programs.launcher?.has(l.ix.programId) && l.ix.data.length >= 1) { if (o === LAUNCHER_OP.Activate || o === LAUNCHER_OP.Unverify || o === LAUNCHER_OP.UnverifyMark) return true; }
@@ -298,13 +338,14 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // How many fee-affecting core instructions name each market (fee attribution is exact only for exactly one).
   const marketTouches = new Map<string, number>();
   for (const l of locs) {
-    if (!isCore(l) || FEE_NEUTRAL_OPS.has(l.ix.data[0])) continue;
-    for (const k of new Set(l.ix.accounts)) marketTouches.set(k, (marketTouches.get(k) ?? 0) + 1);
+    if (!isCore(l) || (!rw && FEE_NEUTRAL_OPS.has(l.ix.data[0]))) continue;
+    const named = rw ? rwFeeMarkets(l.ix) : l.ix.accounts;
+    for (const k of new Set(named)) marketTouches.set(k, (marketTouches.get(k) ?? 0) + 1);
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false) =>
-    out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten });
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher"> = {}) =>
+    out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
       signature: tx.signature,
@@ -336,7 +377,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const post = readMarket(m.post);
     if (!pre || !post) return { atoms: null, why: "market state before/after not available" };
     const internal = locs.filter(
-      (x) => isCore(x) && x.ix.data[0] === CORE_OP.Trade && x.ix.accounts[1] === market && x.parent !== null && isRc(x.parent) && (x.parent.data[0] === RC_OP.Split || x.parent.data[0] === RC_OP.Drain),
+      (x) => !rw && isCore(x) && x.ix.data[0] === CORE_OP.Trade && x.ix.accounts[1] === market && x.parent !== null && isRc(x.parent) && (x.parent.data[0] === RC_OP.Split || x.parent.data[0] === RC_OP.Drain),
     );
     const n = (marketTouches.get(market) ?? 0) - internal.length;
     if (n !== 1) return { atoms: null, why: `${n} fee-affecting instructions name this market` };
@@ -807,11 +848,18 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // op 6 DepositCollateral: [dex, portfolio, depositor(S), sourceToken, mint, vault, tokenProgram], data [6, amount]
   // op 7 WithdrawCollateral: [dex, portfolio, owner(S), destToken, mint, vault, tokenProgram], data [7, amount]
   // =====================================================================================================================
+  function eventDisagrees(l: Loc, name: string, amount: bigint): boolean {
+    const w = coreWords(l);
+    if (!w || w[0] === amount) return false;
+    unresolved(l, name, `instruction amount ${amount} != the Core's event amount ${w[0]}`);
+    return true;
+  }
   function decodeCollateralMove(l: Loc, deposit: boolean): void {
     const name = deposit ? "DepositCollateral" : "WithdrawCollateral";
     if (!shape(l, name, 9, 7)) return;
     const a = l.ix.accounts;
     const amount = u64(l.ix.data, 1);
+    if (eventDisagrees(l, name, amount)) return;
     // Cross-check the instruction amount against what THIS call moved through the DEX vault (its own SPL transfer CPI).
     const moved = movedAmount(l, deposit, a[3], a[5], a[6]);
     const vaultDelta = moved.amount;
@@ -854,6 +902,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (!shape(l, name, 9, 7)) return;
     const a = l.ix.accounts;
     const amount = u64(l.ix.data, 1);
+    if (eventDisagrees(l, name, amount)) return;
     const deposit = op === CORE_OP.DepositInsurance || op === CORE_OP.DepositBuffer;
     const moved = movedAmount(l, deposit, a[3], a[5], a[6]);
     const vaultDelta = moved.amount;
@@ -872,32 +921,36 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const a = l.ix.accounts;
     const requested = u64(l.ix.data, 1);
     // a[4] = reward vault, a[5] = destination token account: this call's own transfer, else the tx-wide change when unambiguous
-    const paid = childTransfer(l, a[4], a[5], a[6]) ?? (moveTouches(a[5]) === 1 ? tokenChange(a[5]) : null);
+    const paid = coreWords(l)?.[0] ?? childTransfer(l, a[4], a[5], a[6]) ?? (moveTouches(a[5]) === 1 ? tokenChange(a[5]) : null);
     if (paid === null || paid <= 0n) return void unresolved(l, name, "paid amount not in the transaction's token balance changes (requested 0 = all)");
     event(l, "reward_claim", { slab_address: a[1], actor: a[2], amount: paid.toString(), detail: { dex: a[0], requested: requested.toString(), dest_token: a[5] } });
   }
 
   // op 17 ClaimResolved: [dex, market, portfolio]
   function decodeClaimResolved(l: Loc): void {
-    if (!shape(l, "ClaimResolved", 1, 3)) return;
+    if (!shape(l, "ClaimResolved", rw ? 2 : 1, rw ? 2 : 3)) return;
     const a = l.ix.accounts;
-    const pre = readPortfolio(snap(a[2]).pre);
-    const post = readPortfolio(snap(a[2]).post);
+    const [dex, market, pfl] = rw ? [dexKey, a[0], a[1]] : [a[0], a[1], a[2]];
+    const pre = readPortfolio(snap(pfl).pre);
+    const post = readPortfolio(snap(pfl).post);
+    const gain = coreWords(l)?.[1];
     event(l, "resolved_claim", {
-      slab_address: a[1],
-      subject: a[2],
+      slab_address: market,
+      subject: pfl,
       actor: (post ?? pre)?.owner ?? null,
       amount: pre && post && post.capital >= pre.capital ? (post.capital - pre.capital).toString() : null,
-      detail: { dex: a[0] },
+      detail: { dex, ...(gain !== undefined ? { gain_claimed: gain.toString() } : {}) },
     });
   }
 
   // op 13 ClearDeadLeg: [dex, market, portfolio, ...other markets]
   function decodeClearDeadLeg(l: Loc): void {
-    if (!shape(l, "ClearDeadLeg", 1, 3)) return;
-    const a = l.ix.accounts;
+    if (!shape(l, "ClearDeadLeg", 1, rw ? 2 : 3)) return;
+    // [dex, market, portfolio, ...]; rewrite-v1: [market, portfolio]
+    const a = rw ? [dexKey ?? "", l.ix.accounts[0], l.ix.accounts[1]] : l.ix.accounts;
     const pre = readPortfolio(snap(a[2]).pre);
     const post = readPortfolio(snap(a[2]).post);
+    const units = coreWords(l)?.[1]; // rewrite-v1 logs the units it cleared
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
@@ -917,6 +970,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       const net = ctx.netPosition(a[2], a[1], { slot: tx.slot, signature: tx.signature });
       if (net === null) why = "the recorded fills of this portfolio are not known to be its whole position (history incomplete, a liquidation / unresolved / short-side / LP-side fill, or a same-slot event)";
       else if (net === 0n) why = "recorded fills net to zero: no position to attribute";
+      else if (units !== undefined && units !== (net < 0n ? -net : net)) why = `the Core cleared ${units} units, the recorded fills net ${net}`;
       else if (sync && sync.fields.recBefore !== (net < 0n ? -net : net)) why = `RiskController record ${sync.fields.recBefore} != recorded fills net ${net}`;
       else {
         size = net < 0n ? -net : net;
@@ -928,7 +982,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       slab_address: a[1],
       subject: a[2],
       actor: owner,
-      amount: size !== null ? size.toString() : null,
+      amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
       detail: { dex: a[0], side, wind_down: windDown, ...(evidence ? { size_evidence: evidence } : {}) },
     });
     if (windDown && size !== null && side !== null && owner) {
@@ -1149,10 +1203,12 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
-    const name = CORE_NAMES[op] ?? `op${op}`;
+    const name = CORE_NAMES[op] ?? (rw && op === RW_OP.Takeover ? "Takeover" : rw && op === RW_OP.CloseMarket ? "CloseMarket" : `op${op}`);
+    if (rewritten?.(l)) continue; // the ops whose data or accounts changed; the rest are read alike below
     switch (op) {
       case CORE_OP.TradeWithMatcher:
         decodeTradeWithMatcher(l);
@@ -1281,7 +1337,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
   if (!foreignOnlyTx) {
     for (const l of locs) {
-      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1 && !INS_OPS.has(l.ix.data[0]) && !outOfScope.has(l.ix)) unknownInstruction(l, "insurance", l.ix.data[0]);
+      if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1 && !insOps.has(l.ix.data[0]) && !outOfScope.has(l.ix)) unknownInstruction(l, "insurance", l.ix.data[0]);
     }
     decodeRelay();
     decodeCompanions();
@@ -1295,7 +1351,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     // TradeWithMatcher [dex, taker, takerOwner, lpPfl, matcher, ctx, markets..]); a position of one of them can no longer be read from fills
     const x = locs.find((y) => y.ixIndex === u.ixIndex && y.innerIndex === u.innerIndex);
     const ac = x?.ix.accounts ?? [];
-    const scope = u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
+    const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
     const pfl = scope.pfl.filter((p): p is string => !!p);
     out.events.push({
       signature: tx.signature,
@@ -1312,6 +1368,17 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     });
   }
   return out;
+}
+
+/** rewrite-v1: the markets whose `rewardAccrued` this Core instruction may move by a fee (trades: the traded markets only) */
+function rwFeeMarkets(ix: LeanIx): string[] {
+  const d = ix.data, a = ix.accounts, op = d[0];
+  if (op === RW_OP.Trade || op === RW_OP.TradeWithMatcher) {
+    const first = op === RW_OP.Trade ? 5 : 7;
+    return a.slice(first).filter((_, i) => d.length >= 1 + 18 * (i + 1) && u64(d, 1 + 18 * i + 2) > 0n);
+  }
+  if (op === RW_OP.ClaimReward) return a.slice(1, 2);
+  return (Object.values(RW_OP) as number[]).includes(op) ? [] : [...a]; // an unknown op may do anything
 }
 
 const FILL_LIKE_OPS: ReadonlySet<string> = new Set(["TradeWithMatcher", "Trade", "Liquidate"]);

@@ -256,3 +256,57 @@ export function readPvReceipt(b: Uint8Array | null | undefined): { vault: string
   if (!hasMagic(b, MAGIC.PVREC, PV_RECEIPT_SIZE)) return null;
   return { vault: keyAt(b, PvRecOff.vault), owner: keyAt(b, PvRecOff.owner), shares: u64(b, PvRecOff.shares), pendingWithdrawShares: u64(b, PvRecOff.pendingWithdrawShares) };
 }
+
+// ---------------------------------------------------------------------------------------------------------------- rewrite-v1
+/**
+ * The rewritten Core (percolator-lean `rw/devnet-core`: `Percolator/Records.lean`, `Layout.lean`), manifest `coreRules: "rewrite-v1"`.
+ * Every size and offset moved; the magics are the same. Op numbers are the old ones plus 15 Takeover and 26 CloseMarket.
+ */
+export const RW_CORE_OP = { ...CORE_OP, Takeover: 15, CloseMarket: 26 } as const;
+/** the insurance module of the rewrite adds the buffer pool (7 InitBufferPool, 8 WithdrawBuffer) */
+export const RW_INS_OP = { ...INS_OP, InitBufferPool: 7, WithdrawBuffer: 8 } as const;
+export const RW_DEX_SIZE = 80;
+export const RW_MARKET_SIZE = 424;
+export const RW_PORTFOLIO_SIZE = 904;
+export const RwDexOff = { magic: 0, vaultBump: 4, decimals: 5, allowFreeze: 6, quoteMint: 8, vaultPda: 40, nextMarketId: 72 } as const;
+export const RwMktOff = {
+  magic: 0, status: 4, marketId: 8, dex: 16, oracleAuth: 48, imBps: 208, mmBps: 216, liqFeeBps: 224, tradeFeeBps: 232, markPrice: 280, lastOracleSlot: 288, rewardAccrued: 400,
+} as const;
+/** header 136 B + 8 positions of 96 B */
+export const RwPflOff = { magic: 0, dex: 8, owner: 40, matcherCtx: 72, capital: 104, totalLockedMm: 112, headerSize: 136, legStride: 96 } as const;
+export const RwLegOff = { active: 0, side: 1, marketId: 8, market: 16, rawBasis: 48, entryK: 56, posPnl: 64, lockedMm: 88 } as const;
+/** What Core sends a matcher (`MatcherRequest.lean`): head `[2, count, 0x6, number u64]`, then `count` rows of 48 B for the TRADED markets, in market order. */
+export const RwReqOff = { tag: 0, count: 1, number: 8, rowsBase: 16, rowStride: 48 } as const;
+export const RwReqRow = { takerBuys: 0, marketId: 8, qty: 16, mark: 24 } as const;
+
+export function readRwPortfolio(b: Uint8Array | null | undefined): PortfolioView | null {
+  if (!hasMagic(b, MAGIC.PORTFOLIO, RW_PORTFOLIO_SIZE)) return null;
+  const legs: LegView[] = [];
+  for (let i = 0; i < MAX_LEGS; i++) {
+    const base = RwPflOff.headerSize + i * RwPflOff.legStride;
+    if (u8(b, base + RwLegOff.active) === 0) continue;
+    legs.push({ slot: i, side: u8(b, base + RwLegOff.side), marketId: u64(b, base + RwLegOff.marketId), market: keyAt(b, base + RwLegOff.market), rawBasis: u64(b, base + RwLegOff.rawBasis) });
+  }
+  return { owner: keyAt(b, RwPflOff.owner), dex: keyAt(b, RwPflOff.dex), capital: u64(b, RwPflOff.capital), totalLockedMm: u64(b, RwPflOff.totalLockedMm), matcherCtx: keyAt(b, RwPflOff.matcherCtx), legs };
+}
+
+export function readRwMarket(b: Uint8Array | null | undefined): MarketView | null {
+  if (!hasMagic(b, MAGIC.MARKET, RW_MARKET_SIZE)) return null;
+  return {
+    marketId: u64(b, RwMktOff.marketId),
+    dex: keyAt(b, RwMktOff.dex),
+    oracleAuth: keyAt(b, RwMktOff.oracleAuth),
+    status: u8(b, RwMktOff.status),
+    windDownSlot: 0n, // the rewrite has no such field
+    markPrice: u64(b, RwMktOff.markPrice),
+    imBps: u64(b, RwMktOff.imBps),
+    mmBps: u64(b, RwMktOff.mmBps),
+    liqFeeBps: u64(b, RwMktOff.liqFeeBps),
+    tradeFeeBps: u64(b, RwMktOff.tradeFeeBps),
+    rewardAccrued: u64(b, RwMktOff.rewardAccrued),
+  };
+}
+
+/** the account readers of a rules value */
+export const readersOf = (coreRules: string | undefined) =>
+  coreRules === "rewrite-v1" ? { readMarket: readRwMarket, readPortfolio: readRwPortfolio } : { readMarket, readPortfolio };
