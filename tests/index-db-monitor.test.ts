@@ -34,6 +34,18 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("dotenv/config", () => ({}));
+// Light local stand-in for @sentry/node: src/lib/sentryScrub.ts only needs getClient/getGlobalScope, and
+// the real package is the single heaviest import in this file's graph. No assertion here reads Sentry.
+vi.mock("@sentry/node", () => ({
+  getClient: () => undefined,
+  getGlobalScope: () => ({ addEventProcessor: () => {} }),
+}));
+// Same for @solana/web3.js: with allProgramIds = [] nothing here constructs a PublicKey or Connection
+// (getConnection() is mocked above), so a throwing stand-in keeps an accidental use loud.
+vi.mock("@solana/web3.js", () => ({
+  PublicKey: class { constructor() { throw new Error("web3 PublicKey is stubbed in index-db-monitor.test.ts"); } },
+  Connection: class { constructor() { throw new Error("web3 Connection is stubbed in index-db-monitor.test.ts"); } },
+}));
 vi.mock("@percolatorct/shared", () => ({
   get config() { return h.config; },
   createLogger: () => h.logger,
