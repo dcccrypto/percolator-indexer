@@ -29,6 +29,14 @@ jobs:
       # npm package now, not a `file:../percolator-sdk` link, so a bare checkout
       # installs it like any other dependency.
       - run: pnpm install --frozen-lockfile
+      # tests/db/kpiViews.realpg.test.ts runs the KPI views on a throwaway Postgres cluster (initdb in /tmp). Install the
+      # server only when the runner image lacks it; under CI the test fails, not skips, when no initdb is found.
+      - name: Postgres server binaries (KPI view tests)
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql
+          fi
+          ls /usr/lib/postgresql/*/bin/initdb
       # One HIGH advisory is suppressed via pnpm.auditConfig.ignoreGhsas in
       # package.json (which cannot carry comments), so the reasoning lives here:
       #
