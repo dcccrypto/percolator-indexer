@@ -143,6 +143,10 @@ export class Indexer {
   lastSlot = 0;
   passes = 0;
   lastErr = "";
+  /** signatures listed that were already known (a catch-up over a restored database reads many and decodes none: that is progress too) */
+  scanned = 0;
+  /** a transaction cannot be fetched at the moment (until it is read or given up on) */
+  get failing(): boolean { return this.failures.size > 0; }
   behind: boolean;
   private rereadPending: boolean;
   private lastFull = 0;
@@ -215,7 +219,7 @@ export class Indexer {
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
-        skip: (s) => store.seen(s) || (peek && this.peeked.has(s)),
+        skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
           if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }

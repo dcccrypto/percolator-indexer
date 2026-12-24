@@ -7,7 +7,8 @@
  *        LEAN_RPC_FALLBACKS (comma list, `off` = none), LEAN_RPC_FALLBACK_FILE (file with one more url, never logged), LEAN_INDEXER_CORS_ORIGINS (devnet default *, mainnet-beta default none)
  *
  * HTTP (JSON; it serves public chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
- *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 when the poll loop has not completed a pass for 5 min; status degraded while a transaction was given up on
+ *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, lastProgressAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 only when there was neither a finished pass nor any progress for 5 min (a long first catch-up stays 200, status catching-up); degraded while a transaction was given up on
+ *   GET /ready                        { ready, reasons[], ...same fields }   200 only when status is ok, the last pass is under 2 min old and the live feed is not down (apps wait for this; probes use /health)
  *   GET /lean/trades?trader=&market=&limit=      newest first
  *   GET /lean/markets?limit=&since=     since = unix ms: only rows written after it (compare with a row's `indexedAt`)
  *   rewrite-v1 only (marketData.ts; live loop in live.ts, LEAN_WS_URL = websocket url, `off` = none, default the RPC url):
@@ -24,6 +25,7 @@ import { createApi } from "./api.js";
 import { RW_MARKET_SIZE, RwMktOff } from "./layout.js";
 import { addScrubs, red, resilientRpc } from "./rpc-util.js";
 import { LocalLeanStore } from "./local-store.js";
+import { Progress } from "./health.js";
 import { bindStoreCluster, bindStoreDex, bindStoreRules, programsOf, resolveLeanConfig } from "./config.js";
 
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : d; };
@@ -70,7 +72,11 @@ async function main() {
   };
   // the write-behind buffer is written every quarter second on its own timer: a long pass (catch-up, slow RPC) must not hold the samples in memory; a failed write keeps its queue and is retried
   if (data) setInterval(() => { try { data.flush(); } catch (e) { log(`flush failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); } }, 250).unref();
-  const api = createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins });
+  const startedAt = Date.now(), progress = new Progress(startedAt);
+  const snap = () => { const c = store.counts(); return [indexer.passes, indexer.lastSlot, indexer.scanned, c.transactions, c.events, c.trades, c.markets]; };
+  setInterval(() => { try { progress.observe(snap(), Date.now()); } catch { /* a busy database: next tick */ } }, 10_000).unref();
+  const staleMs = Number(process.env.LEAN_HEALTH_STALE_MS ?? 300_000) || 300_000;
+  const api = createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins, health: { startedAt, progress, snap, staleMs } });
   api.warm();
   api.hub.start();
   http.createServer(api).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));

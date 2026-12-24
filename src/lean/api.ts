@@ -16,6 +16,7 @@ import type { LocalLeanStore } from "./local-store.js";
 import { corsHeader, type CoreRules } from "./config.js";
 import { red } from "./rpc-util.js";
 import { StreamHub } from "./stream.js";
+import { healthOf, readyOf, type HealthIn, type Progress } from "./health.js";
 
 /** what the API needs to know about the indexing loop */
 export interface IndexerView {
@@ -25,9 +26,13 @@ export interface IndexerView {
   /** a pass younger than this is not stale (the health check) */
   staleMs: number;
   requestsLastMinute(): number;
+  scanned?: number;
+  failing?: boolean;
 }
 
-export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; indexer: IndexerView; coreRules: CoreRules; corsOrigins: string[] | null; now?: () => number; maxBytes?: number }
+export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; indexer: IndexerView; coreRules: CoreRules; corsOrigins: string[] | null; now?: () => number; maxBytes?: number;
+  /** /health and /ready: when the process started, its progress clock and the figures it moves with (service.ts) */
+  health?: { startedAt: number; progress: Progress; snap: () => unknown[]; staleMs?: number } }
 
 /** a rebuilt answer is reused at least this long after a write, and at most this long without one */
 export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 500, SLOW_STATS_MS = 5000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000, MAX_BYTES = 48_000_000, MAX_BODY = 4_000_000;
@@ -90,12 +95,17 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     return remember("stats", buildStats());
   };
 
-  let health: { at: number; body: string; code: number } | null = null;
-  const healthBody = () => {
+  let health: { at: number; ok: boolean; ready: boolean; reasons: string[]; body: Record<string, unknown> } | null = null;
+  const healthState = () => {
     const t = now();
     if (health && t - health.at < HEALTH_MS) return health;
-    const { lastPass, lastSlot, passes, lastErr, behind } = indexer, age = lastPass ? Math.round((t - lastPass) / 1000) : null, ok = age !== null && age < indexer.staleMs / 1000;
-    health = { at: t, code: ok ? 200 : 503, body: JSON.stringify({ ok, coreRules, status: !ok ? "stale" : store.skipped() > 0 ? "degraded" : (behind || store.getMeta("backfilled") === null) ? "catching-up" : "ok", behind, lastPassAgeSec: age, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket: indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off", rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) }) };
+    const { lastPass, lastSlot, passes, lastErr, behind } = indexer, ho = o.health;
+    const websocket = data ? (indexer.socket ? (indexer.socket.healthy() ? "up" : "down") : "off") as "up" | "down" | "off" : undefined;
+    // the stale limit follows the safety pass (a slower safety pass is not an outage), never under the configured one
+    const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: store.skipped(), websocket, failing: !!indexer.failing, staleMs: Math.max(ho?.staleMs ?? 300_000, indexer.staleMs) };
+    if (ho) ho.progress.observe(ho.snap(), t);
+    const h = healthOf(i), r = readyOf(i);
+    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
     return health;
   };
 
@@ -104,7 +114,8 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
       if (u.pathname === "/lean/stream") return hub.attach(req, res, q);
-      if (u.pathname === "/health") { const h = healthBody(); return send(res, { at: h.at, version: store.version, code: h.code, body: h.body, cache: "no-store" }); }
+      if (u.pathname === "/health") { const h = healthState(); return send(res, { at: h.at, version: store.version, code: h.ok ? 200 : 503, body: JSON.stringify(h.body), cache: "no-store" }); }
+      if (u.pathname === "/ready") { const h = healthState(); return send(res, { at: h.at, version: store.version, code: h.ready ? 200 : 503, body: JSON.stringify({ ready: h.ready, reasons: h.reasons, ...h.body }), cache: "no-store" }); }
       if (data && u.pathname === "/lean/market-stats") return send(res, stats());
       if (data && u.pathname === "/lean/candles") {
         const market = q.get("market") ?? "", secs = Number(q.get("secs") ?? 60), before = q.get("before") === null ? undefined : Number(q.get("before"));
