@@ -117,7 +117,7 @@ const isDeployed = (p: any) => !!p && typeof p.id === "string" && p.id !== "NOT_
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** program ids come from the stack manifest only. RiskController may be left out of a release (NOT_DEPLOYED): it is then neither decoded nor polled. */
-export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string } {
+export function programsOf(stack: any): { programs: Record<string, string>; sources: string[]; dex: string; relayKUnitsFromSlot?: number } {
   const need = (k: string): string => {
     const p = stack.programs?.[k];
     if (!isDeployed(p) || !B58.test(p.id)) throw new Error(`the stack manifest has no usable programs.${k}.id`);
@@ -129,5 +129,8 @@ export function programsOf(stack: any): { programs: Record<string, string>; sour
   const dex = stack.dex;
   if (typeof dex !== "string" || !B58.test(dex)) throw new Error("the stack manifest has no usable dex");
   // vault and insurance are listed too: their withdraw-queue ops (request / cancel / forfeit) name no Dex, so the Dex listing never shows them
-  return { programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : []), programs.vault, programs.insurance] };
+  // the slot of the program upgrade that moved the relay's funding to K units; the logs look the same before and after, so the manifest has to say it
+  const k = stack.relayKUnitsFromSlot;
+  if (k !== undefined && !(Number.isSafeInteger(k) && k >= 0)) throw new Error("the stack manifest relayKUnitsFromSlot must be a slot number");
+  return { ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}), programs, dex, sources: [dex, programs.launcher, ...(programs.riskController ? [programs.riskController] : []), programs.vault, programs.insurance] };
 }

@@ -1084,23 +1084,25 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const market = l.ix.accounts[0];
     const price = u64(d, 1);
     const fundSign = d[9];
-    const sent = u64(d, 10);
+    const fundE6 = u64(d, 10);
     const frame = frameEvents(locs.find((x) => x.ix === relay)!);
     const crank = frame.find((e) => e.tag === 123);
-    // Since the funding fix (percolator-lean #406) Core reads this field in K units, 10,000 per price unit; the relay's event stays in price units.
-    const fundE6 = crank && sent === BigInt(crank.fields.fundE6) * 10_000n ? BigInt(crank.fields.fundE6) : sent;
     if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
       return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
     }
+    // From the upgrade on (percolator-lean #406) both sides of this call count in K units, 10,000 per price unit. The bytes do not say which.
+    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? Infinity) ? fundE6 : fundE6 * K_SCALE;
+    const units = (k: bigint): string => (k % K_SCALE === 0n ? `${k / K_SCALE}` : `${k / K_SCALE}.${(k % K_SCALE).toString().padStart(4, "0").replace(/0+$/, "")}`);
     event(l, "relay_crank", {
       slab_address: market,
       actor: tx.feePayer,
       subject: relay.accounts[0] ?? null,
-      amount: fundE6.toString(),
+      amount: (fundK / K_SCALE).toString(), // whole price units, rounded down; fund_k is exact
       detail: {
         price_e6: price.toString(),
         fund_sign: fundSign,
-        fund_units_e6: fundE6.toString(),
+        fund_units_e6: units(fundK),
+        fund_k: fundK.toString(),
         funded: fundE6 > 0n,
         crank_count: crank ? crank.fields.crankCount.toString() : null,
         relay_program: relay.programId,

@@ -61,7 +61,9 @@ export function programsFromJson(j: unknown): LeanPrograms {
   }
   if (!out.core || out.core.size === 0) throw new Error("programs.core is required");
   if (o.dex !== undefined && (typeof o.dex !== "string" || !o.dex)) throw new Error("programs.dex: expected a base58 account address");
-  return { ...out, ...(o.dex !== undefined ? { dex: o.dex as string } : {}) } as unknown as LeanPrograms;
+  const k = o.relayKUnitsFromSlot;
+  if (k !== undefined && !(Number.isSafeInteger(k) && (k as number) >= 0)) throw new Error("programs.relayKUnitsFromSlot: expected a slot number");
+  return { ...out, ...(o.dex !== undefined ? { dex: o.dex as string } : {}), ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}) } as unknown as LeanPrograms;
 }
 
 export function leanProgramIds(p: LeanPrograms): string[] {
