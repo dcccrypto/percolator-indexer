@@ -15,6 +15,7 @@ import { CANDLE_SECS, type MarketData } from "./marketData.js";
 import type { LocalLeanStore } from "./local-store.js";
 import { corsHeader, type CoreRules } from "./config.js";
 import { red } from "./rpc-util.js";
+import { StreamHub } from "./stream.js";
 
 /** what the API needs to know about the indexing loop */
 export interface IndexerView {
@@ -31,9 +32,10 @@ export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 2000, STATS_STALE_MS 
 
 interface Entry { at: number; version: number; code: number; body: string; cache: string }
 
-export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number } {
+export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; hub: StreamHub } {
   const { store, data, indexer, coreRules, corsOrigins } = o, now = o.now ?? Date.now;
   const cache = new Map<string, Entry>();
+  const hub = new StreamHub(store, data, now, (origin) => corsHeader(corsOrigins, origin));
   const remember = (k: string, e: Entry) => { if (cache.size >= MAX_ENTRIES) { for (const old of [...cache.keys()].slice(0, MAX_ENTRIES / 4)) cache.delete(old); } cache.set(k, e); return e; };
   const fresh = (e: Entry | undefined, t: number): e is Entry => !!e && t - e.at < MAX_AGE_MS && (e.version === store.version || t - e.at < FLOOR_MS);
 
@@ -82,6 +84,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
   const listener: http.RequestListener = (req, res) => {
     try {
       const u = new URL(req.url ?? "/", "http://x"), q = u.searchParams, limit = Math.min(Math.max(Math.floor(Number(q.get("limit") ?? 100)) || 100, 1), 1000);
+      if (u.pathname === "/lean/stream") return hub.attach(req, res, q);
       if (u.pathname === "/health") { const h = healthBody(); return send(res, { at: h.at, version: store.version, code: h.code, body: h.body, cache: "no-store" }); }
       if (data && u.pathname === "/lean/market-stats") return send(res, stats());
       if (data && u.pathname === "/lean/candles") {
@@ -95,5 +98,5 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
       send(res, entry(404, { error: "not found" }));
     } catch (e) { send(res, entry(500, { error: red(String((e as Error).message ?? e)).slice(0, 200) })); }
   };
-  return Object.assign(listener, { cacheSize: () => cache.size });
+  return Object.assign(listener, { cacheSize: () => cache.size, hub });
 }

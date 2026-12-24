@@ -231,6 +231,11 @@ export class MarketData {
     return { rows: out, unknown };
   }
 
+  /** [market, mark (E6, text) | null, age of the price in ms | null] of every listed market, from memory: the stream sends the ones that changed */
+  marks(at: number = this.now()): [string, string | null, number | null][] {
+    return this.markets().map((m) => { const s = this.states.get(m); return [m, s && s.mark !== "0" ? s.mark : null, s && s.sampleMs > 0 ? Math.max(0, at - s.sampleMs) : null]; });
+  }
+
   /** GET /lean/market-stats. `complete` = the transaction history is read up to now (else volume and trade count are unknown).
    *  One pass per table for ALL markets (the old code ran about eight queries per market: at 200 markets, 100k trades and 200k events it took 6.2 s on the thread that serves the API). */
   stats(complete: boolean): { asOf: number; slot: number | null; markets: Record<string, unknown> } {

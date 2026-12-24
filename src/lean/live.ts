@@ -159,6 +159,12 @@ export class Indexer {
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
   private readonly streamed: boolean;
+  /**
+   * How soon a pushed signature is read: at most one listing pass per `launcher` / `dex` ms after the last one, the next look at a signature the listing did not show yet after `retry` ms (then doubling).
+   * Defaults suit the free endpoint (1.9 requests/s shared: a pass is 1 listing + 1 transaction request). LEAN_FAST=1 (a keyed endpoint) reads a push at the next 250 ms tick: the row is in the database one
+   * listing round trip plus one transaction round trip after the push. Single values: LEAN_PUSH_GATE_LAUNCHER_MS, LEAN_PUSH_GATE_MS, LEAN_PUSH_RETRY_MS.
+   */
+  private readonly gate: { launcher: number; dex: number; retry: number };
   private readonly now: () => number;
   private readonly log: (l: string) => void;
   private readonly env: Readonly<Record<string, string | undefined>>;
@@ -172,6 +178,8 @@ export class Indexer {
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     const m = o.market;
     this.streamed = !!m?.stream;
+    const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };
+    this.gate = { launcher: num("LEAN_PUSH_GATE_LAUNCHER_MS", fast ? 250 : 1000), dex: num("LEAN_PUSH_GATE_MS", fast ? 250 : 2000), retry: num("LEAN_PUSH_RETRY_MS", fast ? 500 : 2000) };
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
         open: () => { this.lastFull = 0; this.sampleNow = true; }, // whatever was missed while the socket was down
@@ -373,10 +381,10 @@ export class Indexer {
       if (now - this.lastAny >= 1000) { this.lastFull = now; await this.pass(); }
     } else if (now - this.lastFull >= (up ? 60_000 : this.o.pollMs)) {
       this.lastFull = now; await this.pass();
-    } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? 1000 : 2000))) {
+    } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? this.gate.launcher : this.gate.dex))) {
       const due = this.duePushes(now), named = new Set(due.map((p) => p.source));
       // a listing may lag behind the push: ask again, but ever more rarely
-      for (const p of due) p.next = now + 2000 * 2 ** p.tries++;
+      for (const p of due) p.next = now + this.gate.retry * 2 ** p.tries++;
       // the Dex listing is always read with it: a signature is never marked seen over older unread ones of the Dex
       await this.pass(this.o.sources.filter((s) => s === m.dex || named.has(s)));
     } else if (!up && m.launcher && now - this.lastPeek >= 2000) {

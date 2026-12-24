@@ -53,16 +53,20 @@ class FakeSocket implements SocketLike {
     const s = this.sent.find((m) => m.method === "programSubscribe");
     this.emit({ method: "programNotification", params: { subscription: 1000 + s.id, result: { context: { slot }, value: { pubkey, account: { data: [b64, "base64"], owner: W.programs.core } } } } });
   }
+  logs(address: string, signature: string) {
+    const s = this.sent.find((m) => m.method === "logsSubscribe" && m.params[0].mentions[0] === address);
+    this.emit({ method: "logsNotification", params: { subscription: 1000 + s.id, result: { value: { signature, err: null } } } });
+  }
   count(method: string) { return this.sent.filter((m) => m.method === method).length; }
 }
 
-function live(stream: boolean) {
+function live(stream: boolean, env: Record<string, string> = {}) {
   const { c, rpc } = chain();
   const clock = { t: 1_000_000_000_000 };
   const sockets: FakeSocket[] = [];
   const store = new LocalLeanStore(":memory:");
   const data = new MarketData(store.db, {}, [], () => clock.t);
-  const indexer = new Indexer({ store, rpc, programs, sources: [W.dex, W.mint], pollMs: 30_000, now: () => clock.t, market: { data, dex: W.dex, launcher: W.mint, ...(stream ? { stream: STREAM } : {}), socket: () => { const s = new FakeSocket(); sockets.push(s); return s; } } });
+  const indexer = new Indexer({ store, rpc, programs, sources: [W.dex, W.mint], pollMs: 30_000, now: () => clock.t, env, market: { data, dex: W.dex, launcher: W.mint, ...(stream ? { stream: STREAM } : {}), socket: () => { const s = new FakeSocket(); sockets.push(s); return s; } } });
   const run = async (ms: number) => { for (let t = 0; t < ms; t += 250) { clock.t += 250; sockets.at(-1)?.beat(); await indexer.tick(); } };
   const open = async () => { await indexer.tick(); sockets.at(-1)!.onopen(); await run(2500); };
   return { c, clock, sockets, store, data, indexer, run, open };
@@ -138,4 +142,28 @@ describe("LiveSocket program notifications", () => {
     sock.emit({ method: "programNotification", params: { subscription: 424242, result: { context: { slot: 1 }, value: { pubkey: "x", account: { data: ["AA==", "base64"], owner: "y" } } } } });
     expect(got).toEqual([]);
   });
+});
+
+describe("from a pushed signature to the row", () => {
+  /** fake ms from the push of a Dex signature to its trade row, when another pass has just run (a burst: the chain answers at once, so this is the indexer's own waiting) */
+  async function lag(env: Record<string, string>) {
+    const x = live(true, env);
+    x.c.n = at("trade.atMark") + 1;
+    await x.open();
+    await x.run(1000);
+    x.c.n = at("trade.twoMarkets") + 1;
+    x.sockets[0].logs(W.dex, W.txs[at("trade.twoMarkets")].signature); // a pass runs at the next tick
+    await x.run(250);
+    const before = (x.store.trades({ limit: 100 }) as any[]).length;
+    x.c.n = at("trade.carol") + 1;
+    x.sockets[0].logs(W.dex, W.txs[at("trade.carol")].signature);
+    for (let ms = 0; ms <= 10_000; ms += 250) {
+      if ((x.store.trades({ limit: 100 }) as any[]).length > before) return ms;
+      await x.run(250);
+    }
+    return Infinity;
+  }
+  it("default (free endpoint): a burst waits about 2 s between passes", async () => { const ms = await lag({}); expect(ms).toBeGreaterThanOrEqual(1500); expect(ms).toBeLessThanOrEqual(2500); });
+  it("LEAN_FAST=1: the next tick", async () => { expect(await lag({ LEAN_FAST: "1" })).toBeLessThanOrEqual(500); });
+  it("single knobs win over the preset", async () => { expect(await lag({ LEAN_FAST: "1", LEAN_PUSH_GATE_MS: "1000" })).toBeGreaterThanOrEqual(500); });
 });

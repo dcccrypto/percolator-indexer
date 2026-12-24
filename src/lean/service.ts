@@ -68,7 +68,9 @@ async function main() {
       else { await indexer.pass(); await sleep(indexer.behind ? 1000 : pollMs); }
     }
   };
-  http.createServer(createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins })).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
+  const api = createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins });
+  api.hub.start();
+  http.createServer(api).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { try { data?.flush(); } catch { /* the loss is the last quarter second of samples */ } process.exit(0); });
   void loop();
 }
