@@ -21,6 +21,7 @@ const FILL_INNER_BASE = 1_000_000;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 const LAUNCHER_LAUNCH_MARKET = 1;
 const RC_TRADE_OP = 1;
+const SHARED = "another Core instruction of this transaction names the same portfolio: the closed size is not attributable to this call";
 
 export interface RewriteContext {
   tx: LeanTx;
@@ -205,7 +206,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   }
 
   /** one position (or part of it) gone from `portfolio` by Op 12 / 15, read from the state before and after */
-  const closedPosition = (l: Loc, portfolio: string, market: string, detail: Record<string, unknown>): "row" | "unchanged" | "unknown" => {
+  const closedPosition = (l: Loc, portfolio: string, market: string, detail: Record<string, unknown>): "row" | "unchanged" | "unknown" | "shared" => {
+    // PRE / POST are those of the whole transaction: another Core instruction naming the same portfolio makes the close not this call's alone (audit #576)
+    if (c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && x.ix.accounts.includes(portfolio))) return "shared";
     const pre = readRwPortfolio(c.snap(portfolio).pre);
     const post = readRwPortfolio(c.snap(portfolio).post);
     const mk = readRwMarket(c.snap(market).post) ?? readRwMarket(c.snap(market).pre);
@@ -246,7 +249,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const [dex, portfolio, ...markets] = l.ix.accounts;
     const results = markets.map((m) => closedPosition(l, portfolio, m, { dex, mode: "broke" }));
     if (!results.includes("row")) {
-      c.unresolved(l, "Liquidate", results.includes("unknown") ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
+      c.unresolved(l, "Liquidate", results.includes("shared") ? SHARED : results.includes("unknown") ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
     }
   }
 
@@ -257,7 +260,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     if (asked.length !== 1) return void c.unresolved(l, "Liquidate", `takeover of unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`, false, { scope: { slab: null, portfolios: [loser, takerPfl] } });
     const { market, qty } = asked[0];
     const r = closedPosition(l, loser, market, { dex, mode: "takeover", requested_qty: qty.toString(), takeover_portfolio: takerPfl, takeover_owner: taker });
-    if (r !== "row") c.unresolved(l, "Liquidate", r === "unknown" ? "takeover: portfolio before/after or market state not available" : "takeover: the position did not shrink", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
+    if (r !== "row") c.unresolved(l, "Liquidate", r === "shared" ? SHARED : r === "unknown" ? "takeover: portfolio before/after or market state not available" : "takeover: the position did not shrink", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
   }
 
   function createMarket(l: Loc): void {
