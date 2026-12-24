@@ -5,7 +5,7 @@
  * CPI found in tx-level groups) and E5 (shifted account list). With the payload alone those now write nothing.
  * Mock pattern: tests/matcher-fill-webhook.test.ts (real route, real parsers; DB writers captured).
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 
 const H = vi.hoisted(() => ({ PROGRAMS: ["ETDLAdiAyWnEUngspYczTXUceT6X8f92eZQvr8nmSkWB", "6kpg2wi7vwkn7E9rvodXSktYRhna8TWjiZrC1dBek6NM"], realChain: false }));
@@ -25,11 +25,21 @@ vi.mock("../src/parsers/lotScale.js", async (orig) => {
   const actual = await orig<typeof import("../src/parsers/lotScale.js")>();
   return { ...actual, resolveLotExp: async (s: string, a: number) => actual.knownLotExp(s, a) ?? 0 };
 });
-vi.mock("@percolatorct/shared", async (orig) => {
-  const actual = await orig<typeof import("@percolatorct/shared")>();
+// No importOriginal for shared: the real index pulls web3, sentry, supabase and the Helius sender (seconds of import,
+// 34 s at Background priority) while the route only needs these names. decodeBase58 and parseTradeSize are the REAL
+// implementations (shared/dist/utils/binary.js, import-free); everything else is a stub, and a name missing here
+// fails loudly (vitest: "no export defined on the mock") rather than silently passing.
+vi.mock("@percolatorct/shared", async () => {
+  const { decodeBase58, parseTradeSize } = await import("@percolatorct/shared/dist/utils/binary.js" as string);
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
   return {
-    ...actual,
-    config: { ...actual.config, allProgramIds: H.PROGRAMS, webhookSecret: "s3cret" },
+    decodeBase58,
+    parseTradeSize,
+    createLogger: () => quiet,
+    getSupabase: () => { throw new Error("getSupabase: DB writers are mocked in this test"); },
+    sendCriticalAlert: vi.fn(async () => undefined),
+    sendInfoAlert: vi.fn(async () => undefined),
+    config: { allProgramIds: H.PROGRAMS, webhookSecret: "s3cret" },
     eventBus: { publish: vi.fn(), emit: vi.fn(), on: vi.fn() },
     getConnection: vi.fn(() => ({ getAccountInfo, getParsedTransactions })),
     withRetry: vi.fn(async (fn: () => Promise<unknown>) => fn()),
@@ -53,9 +63,20 @@ vi.mock("../src/db/insertV22Events.js", async (orig) => ({
   ...(await orig<typeof import("../src/db/insertV22Events.js")>()),
   insertV22Events: vi.fn(async (rows: any[]) => { v22Rows.push(...rows); return rows.length; }),
 }));
-import { insertTradeRows } from "../src/db/insertTradeRow.js";
-import { webhookRoutes } from "../src/routes/webhook.js";
-import { rawInstructionsFromEnhancedTx } from "../src/parsers/v22Events.js";
+// The route graph (shared + web3 + sdk behind the importOriginal mocks above) is the whole cost of this file (~99 % of
+// its wall time; the 16 tests are ~1-15 ms each). Load it once in beforeAll with an explicit budget instead of during
+// collection, so a loaded host cannot turn a cold import into a spurious failure.
+type Insert = typeof import("../src/db/insertTradeRow.js")["insertTradeRows"];
+let insertTradeRows: Insert;
+let webhookRoutes: typeof import("../src/routes/webhook.js")["webhookRoutes"];
+let rawInstructionsFromEnhancedTx: typeof import("../src/parsers/v22Events.js")["rawInstructionsFromEnhancedTx"];
+let resetChainTxMemo: typeof import("../src/lib/webhookChainTx.js")["resetChainTxMemo"];
+beforeAll(async () => {
+  ({ insertTradeRows } = await import("../src/db/insertTradeRow.js"));
+  ({ webhookRoutes } = await import("../src/routes/webhook.js"));
+  ({ rawInstructionsFromEnhancedTx } = await import("../src/parsers/v22Events.js"));
+  ({ resetChainTxMemo } = await import("../src/lib/webhookChainTx.js"));
+}, 300_000);
 
 const enhanced = JSON.parse(readFileSync(new URL("./fixtures/tradecpi/helius-enhanced.json", import.meta.url), "utf8")).txs as Record<string, any>;
 const classic = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/tradecpi/${n}.json`, import.meta.url), "utf8"));
@@ -226,7 +247,6 @@ describe("webhook payload-shape drift", () => {
 
   it("with the real chain lookup (#397): every drifted shape of the partial fill stores the chain's row, 483 matcher_exact, in one read", async () => {
     H.realChain = true;
-    const { resetChainTxMemo } = await import("../src/lib/webhookChainTx.js");
     resetChainTxMemo();
     // The chain's copy of the fixture, as getParsedTransactions returns it (CPIs in meta.innerInstructions groups).
     const e = canonical();
