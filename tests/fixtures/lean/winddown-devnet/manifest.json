@@ -1,0 +1,17 @@
+{
+ "programs": {
+  "core": "ELSn3t5badMariYPY9TLsKzTtEiu65EyvhCBxZNAyeDT",
+  "vault": "9WMBu7CpDBv6bAnDjzJPH6p5kEiQTgqffZfDUcrpkuDC",
+  "insurance": "2A8UFukf12jpqD3SSrxSLmtVD4tLrKriSirho9XcKGCY",
+  "reward": "7tayXVJQLWK4Rx3H6Y5Z6yG8ndKHZ9YnBvsUfK1TLUrg",
+  "riskController": "46pAXGyo8y5YwvREtgrdoE4bMBNfXxgu8t7cRUH8DFWn",
+  "launcher": "H6i59rTwGHj4sSWnSar18K79X2ag5xhD5o6Q9X2sS7bN",
+  "feedRelay": "4DYXnrWiFhCf6Xj85yf94HHXZMc5TxEFbdvGJLLnrtfH"
+ },
+ "coreRev": "a653dcf",
+ "dex": "HewiCeFzx2UZ39Kd72cMkm7n25fiC2DNjetYpGp484Aj",
+ "market": "7BYQLbUHBawa61SQiEninN3X1Kr14r3gkdB55HPt5j3w",
+ "wallet": "Fso9adXcXQJNrFip8GPTvaV7aspT5qh62yBkpH4j7nzW",
+ "portfolio": "CyC3uw5jW2cArDcSvFKoG5N4uFYYvJKcwVSvKuD7cjf5",
+ "note": "devnet walk-5, 21 Dec 2026: InitPortfolio, one 20000 open, then the user's Close = [StartWindDown, ClearDeadLeg, RC SyncRec]. Logs trimmed of compute-unit lines only."
+}

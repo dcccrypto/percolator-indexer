@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 
 const BIN = process.env.FAUCET_SIG_PG_BIN || "/opt/homebrew/opt/postgresql@16/bin";
@@ -48,24 +47,51 @@ const applied: { file: string; ok: boolean; err: string }[] = [];
 
 describe.skipIf(!HAVE_PG)("faucet_claims after all migrations: the app's RC21 signature path and the INSERT-as-gate race (real PG16)", () => {
   beforeAll(async () => {
-    data = fs.mkdtempSync(path.join(os.tmpdir(), "fcsigpg-"));
+    data = fs.mkdtempSync("/tmp/fcsigpg-");
     sock = fs.mkdtempSync("/tmp/fcsig-");
     port = await new Promise<number>((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); }); });
     const cluster = path.join(data, "pg");
-    let r = run("initdb", ["-D", cluster, "-U", "postgres", "-A", "trust", "--wal-segsize=1"]);
-    if (r.status !== 0) throw new Error(`initdb: ${r.stderr}`);
-    r = run("pg_ctl", ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses=''`, "start"]);
-    if (r.status !== 0) throw new Error(`pg_ctl: ${r.stderr}`);
-    must(STUB);
-    for (const file of fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
-      const a = run("psql", [...psqlArgs(), "-f", path.join(MIGRATIONS, file)]);
-      applied.push({ file, ok: a.status === 0, err: a.status === 0 ? "" : a.stderr });
+    // initdb costs ~8 s of CPU under load, so run it once per host into a never-started template (built in a unique
+    // dir, then renamed into place so concurrent runs can't see a half-built one) and APFS-clone it per run (under /tmp: cloning inside $TMPDIR takes ~3 s here, /tmp ~20 ms).
+    const ver = (run("postgres", ["--version"]).stdout ?? "").trim().replace(/\W+/g, "_");
+    const initArgs = ["-U", "postgres", "-A", "trust", "--wal-segsize=1", "--no-sync"];
+    const tpl = path.join("/tmp", `fcsig-tpl-${process.getuid?.() ?? 0}-${ver}-${initArgs.join("").replace(/\W+/g, "")}`);
+    if (!fs.existsSync(path.join(tpl, "PG_VERSION"))) {
+      const tmp = `${tpl}.${process.pid}`;
+      fs.rmSync(tmp, { recursive: true, force: true });
+      const i = run("initdb", ["-D", tmp, ...initArgs]);
+      if (i.status !== 0) throw new Error(`initdb: ${i.stderr}`);
+      try { fs.renameSync(tmp, tpl); } catch { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
+    const cp = spawnSync("cp", ["-cR", tpl, cluster]);
+    if (cp.status !== 0) { fs.rmSync(cluster, { recursive: true, force: true }); fs.cpSync(tpl, cluster, { recursive: true }); }
+    const r = spawnSync(path.join(BIN, "pg_ctl"), ["-D", cluster, "-w", "-l", path.join(data, "log"), "-o", `-p ${port} -k ${sock} -c listen_addresses='' -c fsync=off -c synchronous_commit=off -c full_page_writes=off`, "start"], { env, stdio: "ignore" });
+    if (r.status !== 0) throw new Error(`pg_ctl: ${fs.existsSync(path.join(data, "log")) ? fs.readFileSync(path.join(data, "log"), "utf8") : r.error}`);
+    must(STUB);
+    // One psql session for every migration (was one process per file). Each file is \i'd in order, with
+    // ROLLBACK / DISCARD ALL between files so no session state leaks; errors are attributed to their file from stderr.
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+    // A file counts as applied only if its marker was printed AND no error line names it; a dead/failed psql fails all.
+    const script = files.map((f) => `\\i ${path.join(MIGRATIONS, f)}\nROLLBACK;\nDISCARD ALL;\n\\echo @@applied ${f}\n`).join("");
+    const a = spawnSync(path.join(BIN, "psql"), ["-X", "-q", "-At", "-h", sock, "-p", String(port), "-U", "postgres", "-d", "postgres"],
+      { input: script, encoding: "utf8", env, maxBuffer: 256 * 1024 * 1024 }); // no ON_ERROR_STOP: keep going, attribute errors
+    const errLines = (a.stderr ?? "").split("\n").filter((l) => /ERROR:|FATAL:|PANIC:|invalid command|psql: error/i.test(l));
+    const marked = new Set((a.stdout ?? "").split("\n").filter((l) => l.startsWith("@@applied ")).map((l) => l.slice(10)));
+    const dead = a.error || a.status !== 0 ? `psql exited ${a.status} ${a.error ?? ""}` : "";
+    for (const file of files) {
+      const mine = errLines.filter((l) => l.includes(path.join(MIGRATIONS, file) + ":"));
+      const ok = mine.length === 0 && marked.has(file) && !dead;
+      applied.push({ file, ok, err: [dead, ...(marked.has(file) ? [] : ["(no applied marker)"]), ...mine].filter(Boolean).join("\n") });
+    }
+    const stray = errLines.filter((l) => !files.some((f) => l.includes(path.join(MIGRATIONS, f) + ":")));
+    if (stray.length) applied.push({ file: "(unattributed)", ok: false, err: stray.join("\n") });
   }, T);
 
   afterAll(() => {
     if (data) run("pg_ctl", ["-D", path.join(data, "pg"), "-m", "immediate", "stop"]);
-    for (const d of [data, sock]) if (d) fs.rmSync(d, { recursive: true, force: true });
+    // stopped postmaster, so removal can finish after the test run returns (rm of ~1000 files is slow under load)
+    const gone = [data, sock].filter(Boolean);
+    if (gone.length) spawn("rm", ["-rf", ...gone], { detached: true, stdio: "ignore" }).unref();
   });
 
   it("every migration applies on a fresh database", () => {
@@ -117,17 +143,21 @@ describe.skipIf(!HAVE_PG)("faucet_claims after all migrations: the app's RC21 si
       let err = ""; p.stderr.on("data", (d) => { err += d; });
       p.on("close", (rc) => resolve({ rc: rc ?? -1, err }));
     });
-    for (let i = 0; i < 5; i++) {
-      const W = `RaceWallet${i}`;
-      // The barrier: hold the exclusive advisory lock while both racers queue on it, then let both go at once.
-      const ctl = spawn(path.join(BIN, "psql"), [...psqlArgs(), "-c", "SELECT pg_advisory_lock(4242)", "-c", "SELECT pg_sleep(1)"], { env });
-      const ctlDone = new Promise((r) => ctl.on("close", r));
-      await new Promise((r) => setTimeout(r, 300));
-      const res = await Promise.all([racer(W), racer(W)]);
-      await ctlDone;
+    const N = 5;
+    // The barrier: hold the exclusive advisory lock until every racer (2 per wallet, all 5 wallets at once) is queued
+    // on it (polled from pg_locks, no fixed sleeps), then exit so all of them go at once.
+    const ctl = spawn(path.join(BIN, "psql"), [...psqlArgs(), "-c", "SELECT pg_advisory_lock(4242)", "-c", "SELECT 'held'",
+      "-c", `DO $$ DECLARE i int := 0; BEGIN WHILE (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted) < ${2 * N} AND i < 1000 LOOP PERFORM pg_sleep(0.01); i := i + 1; END LOOP; END $$`], { env });
+    const ctlDone = new Promise((r) => ctl.on("close", r));
+    await new Promise<void>((r) => { let b = ""; ctl.stdout.on("data", (d) => { b += d; if (b.includes("held")) r(); }); ctl.on("close", () => r()); });
+    const Ws = Array.from({ length: N }, (_, i) => `RaceWallet${i}`);
+    const results = await Promise.all(Ws.map((W) => Promise.all([racer(W), racer(W)])));
+    await ctlDone;
+    Ws.forEach((W, i) => {
+      const res = results[i];
       expect(res.map((x) => x.rc).sort()).toEqual([0, 1]);
       expect(res.find((x) => x.rc !== 0)!.err).toMatch(/ERROR:\s+23505: duplicate key value violates unique constraint "faucet_claims_wallet_fund_type_key"/);
       expect(must(`SELECT count(*) FROM faucet_claims WHERE wallet = '${W}'`)).toBe("1");
-    }
+    });
   }, T);
 });
