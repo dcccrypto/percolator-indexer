@@ -17,6 +17,7 @@ const wr = arg("--writer", 0), tr = arg("--trades", 0);
 let slot = 600_000_000, seq = 0;
 if (wr > 0) {
   const markets = data.markets();
+  setInterval(() => { (data as unknown as { flush?: () => void }).flush?.(); }, 250); // the service flushes four times a second (absent in the old code)
   setInterval(() => {
     for (let i = 0; i < wr / 10; i++) {
       const b = new Uint8Array(RW_MARKET_SIZE), dv = new DataView(b.buffer);

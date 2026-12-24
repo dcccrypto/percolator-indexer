@@ -61,11 +61,12 @@ async function main() {
     ...(data ? { market: { data, dex, launcher: programIds.launcher, ...(wsUrl ? { socket: () => new WebSocket(wsUrl) as unknown as SocketLike } : {}) } } : {}) });
   const loop = async () => {
     for (;;) {
-      if (data) { await indexer.tick(); await sleep(250); }
+      if (data) { await indexer.tick(); data.flush(); await sleep(250); }
       else { await indexer.pass(); await sleep(indexer.behind ? 1000 : pollMs); }
     }
   };
   http.createServer(createApi({ store, data, indexer, coreRules: cfg.coreRules, corsOrigins: cfg.corsOrigins })).listen(port, host, () => log(`lean indexer on http://${host}:${port}  coreRules ${cfg.coreRules}  sources ${sources.map((s) => s.slice(0, 6)).join(",")}  endpoints ${urls.length}`));
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { try { data?.flush(); } catch { /* the loss is the last quarter second of samples */ } process.exit(0); });
   void loop();
 }
 main().catch((e) => { console.error(`FATAL ${red(String(e?.message ?? e)).slice(0, 300)}`); process.exit(1); });

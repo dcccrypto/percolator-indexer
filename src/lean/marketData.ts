@@ -55,12 +55,38 @@ export class MarketData {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
       CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
+    db.exec("CREATE INDEX IF NOT EXISTS candles_t ON candles_1m (t)");
     for (const r of db.prepare("SELECT market, state FROM market_state").all() as { market: string; state: string }[]) this.states.set(r.market, JSON.parse(r.state));
+  }
+
+  private readonly stmts = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  private st(sql: string) { let s = this.stmts.get(sql); if (!s) { s = this.db.prepare(sql); this.stmts.set(sql, s); } return s; }
+
+  /**
+   * Write-behind: a market notification changes memory at once and its rows are written by flush() in ONE transaction (the service calls it
+   * four times a second, and every reader below calls it first, so a read never misses a write). Before, each notification was three autocommit statements,
+   * each re-prepared: at 200 markets that is hundreds of commits a second on the thread that also serves the API.
+   * A crash loses at most the last quarter second of price samples; the market state is read again from the chain at start.
+   */
+  private readonly dirty = new Set<string>();
+  private readonly ops: (() => void)[] = [];
+  /** write everything queued; cheap when nothing is */
+  flush(): void {
+    if (!this.dirty.size && !this.ops.length) return;
+    const own = !this.db.isTransaction;
+    if (own) this.db.exec("BEGIN");
+    try {
+      for (const op of this.ops) op();
+      const up = this.st("INSERT INTO market_state (market, state) VALUES (?,?) ON CONFLICT(market) DO UPDATE SET state=excluded.state");
+      for (const m of this.dirty) { const v = this.states.get(m); if (v) up.run(m, JSON.stringify(v)); }
+      if (own) this.db.exec("COMMIT");
+    } catch (e) { if (own) { try { this.db.exec("ROLLBACK"); } catch { /* gone */ } } throw e; }
+    this.ops.length = 0; this.dirty.clear();
   }
 
   private save(market: string, s: State): void {
     this.states.set(market, s);
-    this.db.prepare("INSERT INTO market_state (market, state) VALUES (?,?) ON CONFLICT(market) DO UPDATE SET state=excluded.state").run(market, JSON.stringify(s));
+    this.dirty.add(market);
   }
 
   /** the markets this indexer lists: what it recorded, plus the operator's manifest markets */
@@ -70,7 +96,7 @@ export class MarketData {
   }
 
   private launcherRecord(market: string): string | undefined {
-    const r = this.db.prepare("SELECT json_extract(row,'$.detail.launcher_record') r FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { r: string | null } | undefined;
+    const r = this.st("SELECT json_extract(row,'$.detail.launcher_record') r FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { r: string | null } | undefined;
     return r?.r ?? undefined;
   }
 
@@ -153,15 +179,17 @@ export class MarketData {
       const at = now - Math.max(0, slot - oracleSlot) * SLOT_MS;
       next.sampleMs = at;
       const t = Math.floor(at / MINUTE) * MINUTE, m = Number(mark);
-      this.db.prepare(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
-        first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`).run(key, t, at, m, oracleSlot);
+      const up = this.st(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
+        first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`);
+      this.ops.push(() => up.run(key, t, at, m, oracleSlot));
       const ring = this.recent.get(key) ?? [];
       ring.push([oracleSlot, mark]);
       if (ring.length > 600) ring.shift();
       this.recent.set(key, ring);
       if (prev && prev.mark !== "0") {
         const paid = longsPaid(prev, next);
-        this.db.prepare("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5").run(Number(paid * 100n * 1_000_000n / mark) / 1_000_000, oracleSlot - prev.oracleSlot, prev.sampleMs, key, t);
+        const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
+        this.ops.push(() => fund.run(add, slots, from, key, t));
       }
     }
     this.save(key, next);
@@ -175,23 +203,21 @@ export class MarketData {
   }
 
   snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
-    const r = this.db.prepare("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
+    const r = this.st("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
     return r ?? null;
   }
-  forgetSnapshot(portfolio: string): void { this.db.prepare("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
-  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.db.prepare("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
-
-  private createdMs(market: string): number | null {
-    const r = this.db.prepare("SELECT block_time b FROM lean_events WHERE kind='market_created' AND slab_address=?").get(market) as { b: string | null } | undefined;
-    return r?.b ? Date.parse(r.b) : null;
-  }
+  forgetSnapshot(portfolio: string): void { this.st("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
+  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.st("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
 
   /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
   private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
     const iso = new Date(since).toISOString();
-    const rows = (this.db.prepare("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[]);
-    const unknown = (this.db.prepare("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=?").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
-    const out: { at: number; notional: bigint }[] = [];
+    const rows = this.st("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[];
+    const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=?").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
+    return this.fillsFrom(rows, unknown);
+  }
+  private fillsFrom(rows: readonly { size: string | null; price: number; created_at: string }[], unresolved: number[]): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
+    const unknown = [...unresolved], out: { at: number; notional: bigint }[] = [];
     for (const r of rows) {
       const size = r.size === null ? null : BigInt(r.size);
       if (size === null || !(r.price > 0)) { unknown.push(Date.parse(r.created_at)); continue; }
@@ -200,39 +226,52 @@ export class MarketData {
     return { rows: out, unknown };
   }
 
-  /** GET /lean/market-stats. `complete` = the transaction history is read up to now (else volume and trade count are unknown). */
+  /** GET /lean/market-stats. `complete` = the transaction history is read up to now (else volume and trade count are unknown).
+   *  One pass per table for ALL markets (the old code ran about eight queries per market: at 200 markets, 100k trades and 200k events it took 6.2 s on the thread that serves the API). */
   stats(complete: boolean): { asOf: number; slot: number | null; markets: Record<string, unknown> } {
-    const now = this.now(), cut = now - DAY, markets: Record<string, unknown> = {};
+    this.flush();
+    const now = this.now(), cut = now - DAY, cutMin = Math.floor(cut / MINUTE) * MINUTE, iso = new Date(cut).toISOString(), markets: Record<string, unknown> = {};
+    const win = new Map((this.st(`SELECT market, MIN(first_ms) since, MAX(h) h, MIN(l) l,
+        SUM(CASE WHEN t>=?2 THEN fund END) rf, SUM(CASE WHEN t>=?2 THEN fund_slots END) rn,
+        SUM(CASE WHEN t>=?3 THEN fund END) pf, MIN(CASE WHEN t>=?3 THEN fund_from END) pg, SUM(CASE WHEN t>=?3 THEN fund_slots END) pn
+      FROM candles_1m WHERE t>=?1 GROUP BY market`).all(cutMin, now - RATE_WINDOW, now - EIGHT_H) as { market: string; since: number | null; h: number | null; l: number | null; rf: number | null; rn: number | null; pf: number | null; pg: number | null; pn: number | null }[]).map((r) => [r.market, r]));
+    const created = new Map<string, number | null>();
+    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='market_created' AND slab_address IS NOT NULL ORDER BY slot DESC").all() as { s: string; b: string | null }[]) created.set(r.s, r.b ? Date.parse(r.b) : null); // newest first, so the earliest wins
+    const tradesBy = new Map<string, { size: string | null; price: number; created_at: string }[]>();
+    for (const r of this.st("SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=?").all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
+    const unresolvedBy = new Map<string | null, number[]>();
+    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=?").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
+    const open = this.st("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1");
     let slot = 0;
     for (const m of this.markets()) {
       const s = this.states.get(m);
-      const createdAt = this.createdMs(m);
+      const createdAt = created.get(m) ?? null;
       if (s) slot = Math.max(slot, s.slot);
       const mark = s && s.mark !== "0" ? BigInt(s.mark) : null;
-      const w = this.db.prepare("SELECT MIN(first_ms) since, MAX(h) h, MIN(l) l FROM candles_1m WHERE market=? AND t>=?").get(m, Math.floor(cut / MINUTE) * MINUTE) as { since: number | null; h: number | null; l: number | null };
-      const open = w.since === null ? null : (this.db.prepare("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1").get(m, Math.floor(cut / MINUTE) * MINUTE) as { o: number }).o;
-      const fills = this.fills(m, cut);
+      const w = win.get(m) ?? { since: null, h: null, l: null, rf: null, rn: null, pf: null, pg: null, pn: null };
+      const o = w.since === null ? null : (open.get(m, cutMin) as { o: number }).o;
+      const fills = this.fillsFrom(tradesBy.get(m) ?? [], [...(unresolvedBy.get(m) ?? []), ...(unresolvedBy.get(null) ?? [])]);
       const known = complete && fills.unknown.length === 0;
       const oi = (v: string | undefined) => (v === undefined ? null : v === "0" ? "0" : mark === null ? null : ((BigInt(v) * mark) / 1_000_000n).toString());
-      const rate = this.db.prepare("SELECT SUM(fund) f, SUM(fund_slots) n FROM candles_1m WHERE market=? AND t>=?").get(m, now - RATE_WINDOW) as { f: number | null; n: number | null };
       // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
-      const paid = this.db.prepare("SELECT SUM(fund) f, MIN(fund_from) g, SUM(fund_slots) n FROM candles_1m WHERE market=? AND t>=?").get(m, now - EIGHT_H) as { f: number | null; g: number | null; n: number | null };
       const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
-      const whole = watched && !!paid.n && (paid.g === null || paid.g >= now - EIGHT_H - MINUTE);
+      const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE);
       markets[m] = {
         markE6: mark?.toString() ?? null,
         indexE6: s?.indexE6 ?? null,
         high24hE6: w.h === null ? null : String(w.h),
         low24hE6: w.l === null ? null : String(w.l),
-        open24hE6: open === null ? null : String(open),
+        open24hE6: o === null ? null : String(o),
         since: w.since,
         volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
         trades24h: known ? fills.rows.length : null,
         oiLongE6: oi(s?.oiLong),
         oiShortE6: oi(s?.oiShort),
-        funding8hE6: rate.n ? String(Math.round((rate.f! / rate.n) * SLOTS_PER_8H)) : null,
-        fundingPaidLast8hE6: whole ? String(Math.round(paid.f!)) : null,
+        funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * SLOTS_PER_8H)) : null,
+        fundingPaidLast8hE6: whole ? String(Math.round(w.pf!)) : null,
         createdAt,
+        // how old the price is (ms): the time of the newest price sample of this market. null = never sampled. A page that shows a mark as current must look at this.
+        markAgeMs: s && s.sampleMs > 0 ? Math.max(0, now - s.sampleMs) : null,
         status: !s ? "setup" : s.closed || s.status >= 2 ? "ended" : s.status === 1 ? "closing" : mark === null ? "setup" : "live",
       };
     }
@@ -241,8 +280,9 @@ export class MarketData {
 
   /** GET /lean/candles: at most 500 buckets before `before` (ms, exclusive), oldest first. A bucket without a sample is left out. */
   candles(market: string, secs: number, before: number | undefined, complete: boolean): { t: number; o: string; h: string; l: string; c: string; v: string | null }[] {
+    this.flush();
     const ms = secs * 1000, end = Math.floor((before ?? this.now() + ms) / ms) * ms;
-    const rows = this.db.prepare("SELECT t, o, h, l, c FROM candles_1m WHERE market=? AND t<? AND t>=? ORDER BY t").all(market, end, end - 500 * ms) as { t: number; o: number; h: number; l: number; c: number }[];
+    const rows = this.st("SELECT t, o, h, l, c FROM candles_1m WHERE market=? AND t<? AND t>=? ORDER BY t").all(market, end, end - 500 * ms) as { t: number; o: number; h: number; l: number; c: number }[];
     const out = new Map<number, { t: number; o: number; h: number; l: number; c: number }>();
     for (const r of rows) {
       const t = Math.floor(r.t / ms) * ms, b = out.get(t);
