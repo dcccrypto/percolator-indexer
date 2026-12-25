@@ -220,8 +220,8 @@ interface Book {
   gone: boolean;
 }
 
-/** every (portfolio, market) that the recorded history touches, for these portfolios */
-function booksOf(store: LocalLeanStore, rows: readonly FoldRow[], portfolios: Iterable<string>, whole: boolean): Map<string, Book> {
+/** every (portfolio, market) that the recorded history touches, for these portfolios, and the `legs` the chain holds (perhaps without any history) */
+function booksOf(store: LocalLeanStore, rows: readonly FoldRow[], portfolios: Iterable<string>, whole: boolean, legs: readonly (readonly [string, string])[] = []): Map<string, Book> {
   const { db } = store, books = new Map<string, Book>(), cleared = new Map<Book, number>(), moved = new Map<Book, number>();
   const book = (portfolio: string, market: string) => { const k = `${portfolio}|${market}`; let b = books.get(k); if (!b) books.set(k, (b = { portfolio, market, rows: [], taint: null, last: -1, cutSide: false, gone: false })); return b; };
   const taint = (b: Book, slot: number, reason: string) => { if (!b.taint || slot < b.taint.slot) b.taint = { slot, reason }; };
@@ -249,6 +249,7 @@ function booksOf(store: LocalLeanStore, rows: readonly FoldRow[], portfolios: It
     }
     if (whole) for (const x of count.all(p) as { m: string; c: number }[]) if (x.m) { const b = book(p, x.m); if (x.c !== b.rows.filter((r) => r.kind === "trade" && !r.liquidation).length) taint(b, 0, WHY.orphan); }
   }
+  for (const [p, m] of legs) book(p, m);
   const orphans = new Set(rows.filter((r) => !r.portfolio).map((r) => r.market));
   for (const b of books.values()) {
     if (orphans.has(b.market)) taint(b, 0, WHY.orphan);
@@ -282,9 +283,8 @@ export function positionsOf(store: LocalLeanStore, data: MarketData | null, trad
   const missing = gapOf(store, status), gap = missing ?? (cut ? WHY.cut : null) ?? tooMany;
   const out = (): Positions => ({ trader, positions, throughSlot: status.slot ?? 0, complete: gap === null, reason: gap, funding: { known: false, reason: FUNDING_REASON } });
   if (tooMany) return out();
-  const books = booksOf(store, rows, portfolios, !cut), chains = new Map([...portfolios].map((p) => [p, chainView(data, p, trader)]));
-  // a leg the chain holds that no recorded transaction touches
-  for (const [p, c] of chains) for (const market of c?.legs.keys() ?? []) if (!books.has(`${p}|${market}`)) books.set(`${p}|${market}`, { portfolio: p, market, rows: [], taint: null, last: -1, cutSide: (store.db.prepare("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? LIMIT 1").get(market)) !== undefined, gone: false });
+  const chains = new Map([...portfolios].map((p) => [p, chainView(data, p, trader)]));
+  const books = booksOf(store, rows, portfolios, !cut, [...chains].flatMap(([p, c]) => [...(c?.legs.keys() ?? [])].map((m) => [p, m] as const)));
   for (const b of books.values()) {
     const c = chains.get(b.portfolio) ?? null, held = c?.legs.get(b.market) ?? 0n, covers = c !== null && c.slot >= b.last;
     const f = foldOne(b.rows, b.taint), units = !missing && !b.cutSide; // units are contracts only while no side was cut, and that needs the whole history

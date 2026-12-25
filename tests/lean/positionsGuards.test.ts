@@ -166,6 +166,36 @@ describe("what ends the proof", () => {
   });
 });
 
+describe("the edges of the guards", () => {
+  it("a liquidation larger than the position is not explained by the fills", () => {
+    const f = foldOne([row("a", 1, "long", "5", 1), row("l", 2, "long", "6", 1, { liquidation: true }), row("b", 3, "long", "1", 1)]);
+    expect(f.broken).toMatch(/not explain/); expect([...f.realized.values()]).toEqual([0n, null, null]);
+  });
+  it("what ends the proof counts for the fills of its own slot, and the earliest of several counts", async () => {
+    const w = await World.make(); await w.fill("a", 100, "long", "2000000", 100); await w.fill("b", 150, "short", "1000000", 110); await w.fill("c", 200, "short", "500000", 120);
+    await w.event("u", 200, "unresolved_fill", {}, { op: "Trade", portfolios: [P.b58] }); expect([w.pnl("b"), w.pnl("c")]).toEqual(["10000000", null]);
+    await w.event("d", 150, "rc_drain", { subject: P.b58 }); expect([w.pnl("a"), w.pnl("b"), w.pnl("c")]).toEqual(["0", null, null]);
+    const v = await World.make(); await v.fill("a", 100, "long", "2000000", 100); await v.fill("b", 150, "short", "1000000", 110); await v.event("d", 150, "rc_drain", { subject: P.b58 }); await v.event("u", 200, "unresolved_fill", {}, { op: "Trade", portfolios: [P.b58] }); expect(v.pnl("b")).toBeNull();
+  });
+  it("after a clear a flat chain read agrees with the fills", async () => {
+    const w = await World.make(); await w.fill("a", 1, "long", "2000000", 100); await w.fill("b", 2, "short", "1000000", 110); await w.event("z", 3, "dead_leg_cleared", { subject: P.b58 }); w.snap(9, SIDE.LONG, 0n);
+    expect(w.fills(ok, w.data).b.realizedPnlAtoms).toBe("10000000");
+  });
+  it("the taker's fee is not given when it is not known what the fill closed", async () => {
+    const w = await World.make(); await w.fill("a", 1, "long", "1000", 1); await w.event("u", 2, "unresolved_fill", {}, { op: "Trade", portfolios: [P.b58] }); await w.fill("x", 3, "long", "1000", 1, { fee_atoms: "2", mark_price_e6: "1000000" });
+    expect(w.fills().x.feeTakerAtoms).toBeNull(); expect(w.fills().x.feeReason).toMatch(/not known/);
+  });
+  it("a wallet known only as the taker of a takeover has its position listed", async () => {
+    const w = await World.make(); await w.event("t", 5, "liquidation", { actor: bob.b58, subject: P2.b58 }, { mode: "takeover", takeover_portfolio: P.b58, takeover_owner: alice.b58 });
+    expect(w.pos()).toHaveLength(1); w.snap(6, SIDE.LONG, 9n); expect(w.pos()[0]).toMatchObject({ side: "long", size: "9", entryPriceE6: null });
+  });
+  it("the chain's units are not shown as contracts after a liquidation that could not be read, nor for a leg without any history in a market that had one", async () => {
+    const w = await World.make(); await w.fill("a", 1, "long", "1000", 1); await w.event("u", 2, "unresolved_fill", {}, { op: "Liquidate", portfolios: [P2.b58] }); w.snap(9, SIDE.LONG, 1000n); expect(w.pos()[0]).toMatchObject({ side: "long", size: null, chain: null });
+    const none = async (kind: string, detail: Record<string, unknown>) => { const v = await World.make(); await v.event("o", 1, "portfolio_open", { slab_address: null, actor: alice.b58, subject: P.b58 }); await v.event("l", 2, kind, { actor: bob.b58, subject: P2.b58 }, detail); v.snap(9, SIDE.LONG, 1000n); return v.pos()[0]; };
+    expect(await none("liquidation", { mode: "broke" })).toMatchObject({ size: null, chain: null }); expect(await none("unresolved_fill", { op: "Liquidate", portfolios: [P2.b58] })).toMatchObject({ size: null, chain: null });
+  });
+});
+
 describe("the chain read", () => {
   it("of another owner proves nothing", async () => { const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 1_000_000n, bob.bytes); expect(w.pos()[0]).toMatchObject({ proof: "fold-only", chain: null }); });
   it("that is older than the last thing that moved the portfolio is not a match", async () => { const w = await World.make(); await w.fill("a", 10, "long", "1000000", 100); w.snap(9, SIDE.LONG, 1_000_000n); expect(w.pos()[0].proof).toBe("fold-only"); w.snap(10, SIDE.LONG, 1_000_000n); expect(w.pos()[0].proof).toBe("chain-matched"); });
