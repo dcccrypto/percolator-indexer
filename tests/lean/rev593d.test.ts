@@ -20,7 +20,7 @@ type Tx = { sig: string; slot: number; accounts: string[]; data: Uint8Array; inn
 function world(manifest: { market: string }[] = []) {
   const txs: Tx[] = [], acc = new Map<string, Uint8Array>();
   /** what the nodes of the RPC pool show: `listTo` / `readAt` = a node that is behind; `prunedTo` = signatures up to there are not listed any more */
-  const w = { n: 0, slot: 0, listTo: Infinity, readAt: null as null | { slot: number; acc: Map<string, Uint8Array> }, prunedTo: -1, /** one address whose listing comes from a node that is behind */ behind: {} as Record<string, number>, sources: [] as string[], minSlots: [] as [string, number | undefined][], asked: [] as string[], /** a provider that does not know minContextSlot */ lenient: false, pollMs: 1000, /** getTransaction answers null for these */ noTx: new Set<string>() };
+  const w = { n: 0, slot: 0, listTo: Infinity, readAt: null as null | { slot: number; acc: Map<string, Uint8Array> }, prunedTo: -1, /** one address whose listing comes from a node that is behind */ behind: {} as Record<string, number>, sources: [] as string[], minSlots: [] as [string, number | undefined][], asked: [] as string[], /** a provider that does not know minContextSlot */ lenient: false, pollMs: 1000, /** getTransaction answers null for these */ noTx: new Set<string>(), /** answers of getTransaction that lack the inner instructions, or the accounts and the instructions */ partial: new Map<string, "inner" | "keys">() };
   const rpc: RpcCall = async (m, p) => {
     const seen = txs.slice(0, w.n); w.minSlots.push([m, (p[1] as any)?.minContextSlot]);
     if (m === "getSignaturesForAddress") {
@@ -28,7 +28,7 @@ function world(manifest: { market: string }[] = []) {
       let l = seen.filter((t) => (t.accounts.includes(p[0] as string) || !!t.also?.includes(p[0] as string)) && t.slot <= Math.min(w.listTo, w.behind[p[0] as string] ?? Infinity) && t.slot > w.prunedTo).reverse(); if (o.before) l = l.slice(l.findIndex((t) => t.sig === o.before) + 1);
       return l.slice(0, o.limit).map((t) => ({ signature: t.sig, slot: t.slot, err: null }));
     }
-    if (m === "getTransaction") { if (w.noTx.has(p[0] as string)) return null; const t = seen.find((x) => x.sig === p[0])!; return { slot: t.slot, blockTime: 1_700_000_000 + t.slot, transaction: { message: { accountKeys: [{ pubkey: key(99).b58, signer: true }, ...t.accounts], instructions: [{ programId: t.program ?? core.b58, accounts: t.accounts, data: encodeBase58(t.data) }] } }, meta: { err: null, logMessages: null, innerInstructions: t.inner ? [{ index: 0, instructions: t.inner }] : [] } }; }
+    if (m === "getTransaction") { if (w.noTx.has(p[0] as string)) return null; const t = seen.find((x) => x.sig === p[0])!, how = w.partial.get(t.sig); if (how) return { slot: t.slot, blockTime: 1_700_000_000 + t.slot, transaction: { message: how === "keys" ? { accountKeys: [{ pubkey: key(99).b58, signer: true }], instructions: [] } : { accountKeys: [{ pubkey: key(99).b58, signer: true }, ...t.accounts], instructions: [{ programId: t.program ?? core.b58, accounts: t.accounts, data: encodeBase58(t.data) }] } }, meta: { err: null, logMessages: null, ...(how === "keys" ? { innerInstructions: [] } : {}) } }; return { slot: t.slot, blockTime: 1_700_000_000 + t.slot, transaction: { message: { accountKeys: [{ pubkey: key(99).b58, signer: true }, ...t.accounts], instructions: [{ programId: t.program ?? core.b58, accounts: t.accounts, data: encodeBase58(t.data) }] } }, meta: { err: null, logMessages: null, innerInstructions: t.inner ? [{ index: 0, instructions: t.inner }] : [] } }; }
     const from = w.readAt?.acc ?? acc, slot = w.readAt?.slot ?? w.slot;
     return { context: { slot }, value: (p[0] as string[]).map((k) => { const a = from.get(k); return a ? { data: [Buffer.from(a).toString("base64"), "base64"], owner: core.b58 } : null; }) };
   };
@@ -155,6 +155,40 @@ describe("rev593d, neighbours", () => {
     const w = await long(), ix = w.x.ix as any; ix.pending.set("X", { source: dex.b58, slot: 20, at: ix.now(), next: 0, tries: 0, asked: ix.now() }); w.w.noTx.add("X"); await w.run(2); expect(w.x.ix.status()).toMatchObject({ slot: 11, unread: null }); expect(entry(w)).toBe("100000000"); // as of slot 11
     await w.run(60); expect(w.x.ix.status().unread).toBe(20); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);
     w.trade(30, B.b58, PB.b58, bob.b58, PV.b58, vic.b58, M1, usd(100)); await step(w, 60); expect(w.x.ix.status()).toMatchObject({ slot: 31, unread: null }); expect(entry(w)).toBe("100000000");
+  });
+  it("1 a signature that another source showed first does not prove that the Dex's listing joins the one before", async () => {
+    const lau = key(77).b58, w = world(); w.w.sources = [lau]; w.x.ix = w.make(); w.trade(10, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); await step(w); expect(entry(w)).toBe("100000000");
+    w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.txs[w.txs.length - 1].also = [lau]; w.w.behind = { [dex.b58]: 15 }; await step(w); // 30 is known, 20 is not
+    w.w.behind = {}; w.w.prunedTo = 25; await w.run(20); expect(w.store.db.prepare("SELECT COUNT(*) c FROM lean_events WHERE signature LIKE 'gap:%'").get()).toEqual({ c: 1 }); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);
+  });
+  it("1 the Dex's listing is paged back to where the last one ended, also over a signature that another source has marked as read", async () => {
+    const w = await long(); w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.trade(21, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); let last = ""; for (let i = 0; i < 110; i++) last = w.trade(30 + i, B.b58, PB.b58, bob.b58, PV.b58, vic.b58, 1n, usd(100));
+    w.store.markSeen(last, 139); await step(w, 20); expect(w.store.db.prepare("SELECT COUNT(*) c FROM lean_events WHERE signature LIKE 'gap:%'").get()).toEqual({ c: 0 }); expect(entry(w)).toBe("140000000"); expect(w.pos(alice.b58).complete).toBe(true);
+  });
+  /** the same call made by another program: it is in the inner instructions only */
+  const through = (w: ReturnType<typeof world>, i: number) => { const t = w.txs[i]; t.inner = [{ programId: t.program ?? core.b58, accounts: t.accounts, data: encodeBase58(t.data), stackHeight: 2 }]; t.program = key(55).b58; t.data = new Uint8Array([1]); return t.sig; };
+  it("1 an answer without the inner instructions, or without the accounts, is no answer: a trade made by another program would look like nothing", async () => {
+    for (const how of ["inner", "keys"] as const) {
+      const w = await long(), i = w.txs.length; w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(200)); w.w.partial.set(through(w, i), how); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, 2n * M1]])); await step(w);
+      expect(w.x.ix.status().unread).toBe(30); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false); expect(w.fills(alice.b58).complete).toBe(false); w.w.partial.clear(); await w.run(20); expect(w.x.ix.status().unread).toBeNull(); expect(w.pos(alice.b58)).toMatchObject({ complete: true }); expect(w.pos(alice.b58).positions[0]).toMatchObject({ size: "2000000", entryPriceE6: null }); // read now: another program's Op 11 has no owner to list it for, so it leaves a marker
+    }
+  });
+  it("1 the maker's settings changed in a transaction whose answer lacks a part: they are not shown unchanged", async () => {
+    for (const how of ["inner", "keys"] as const) {
+      const w = world(); await step(w); const t = w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.match(11, B.b58, PB.b58, bob.b58, true, M1, usd(100)); const i = w.txs.length; w.update(12, 500n); w.w.partial.set(through(w, i), how); await step(w);
+      expect(t.px).toBe(usd(100)); expect([undefined, null, "100000000"]).toContain(w.fills(alice.b58).fills[0]?.priceE6); expect([undefined, null, "100000000"]).toContain(entry(w));
+    }
+  });
+  it("3 the state after a takeover: what the victim did right after it, in an answer that lacks a part, is not taken for nothing", async () => {
+    for (const how of ["inner", "keys"] as const) {
+      const w = await long(); w.raw(30, [dex.b58, PA.b58, PO.b58, oth.b58, A.b58], le(15, 5n * M1)); const i = w.txs.length; w.trade(31, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, 300_000n, usd(100)); w.w.partial.set(through(w, i), how); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, 300_000n]])); await step(w);
+      expect([undefined, null, "1000000"]).toContain(w.fills(alice.b58).fills.find((x) => x.liquidation)?.size); expect(w.fills(alice.b58).complete).toBe(false); // it was 1.0, not 1.0 - 0.3
+    }
+  });
+  it("3 a clear that another source shows before the Dex's listing has reached it gets no size from the part that is read", async () => {
+    const lau = key(77).b58, w = world(); w.w.sources = [lau]; w.x.ix = w.make(); w.trade(10, A.b58, PA.b58, alice.b58, PB.b58, bob.b58, M1, usd(100)); await step(w);
+    w.match(20, A.b58, PA.b58, alice.b58, false, 400_000n, usd(120)); w.raw(30, [A.b58], le(14)); w.txs[w.txs.length - 1].also = [lau]; w.raw(31, [A.b58, PA.b58], le(13)); w.txs[w.txs.length - 1].also = [lau]; w.acc.set(A.b58, mkt(usd(100), { status: 1 })); w.w.behind = { [dex.b58]: 15 }; await step(w); w.w.behind = {}; await w.run(20);
+    const rows = w.store.db.prepare("SELECT size FROM trades WHERE trader=? AND kind IS NOT NULL").all(alice.b58) as { size: string }[]; expect(rows.filter((x) => x.size !== "600000")).toEqual([]);
   });
   it("2 an instruction of Core this code does not know ends every proof at its slot; one that is known to move nothing does not", async () => {
     const w = await long(); w.raw(20, [dex.b58, PO.b58, oth.b58], le(60)); await step(w); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);

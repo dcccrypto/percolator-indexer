@@ -275,7 +275,6 @@ export class Indexer {
             reading.push(f.signature); const u = this.unsettled.get(f.signature), at = this.now();
             if (u) u.listed = at; else this.unsettled.set(f.signature, { slot: f.slot, at, left: false, listed: at, asked: at });
           }
-          this.save(true); // before anything of it is recorded: a crash in the middle must not leave a listing nobody knows to be read half
         },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); this.unsettled.delete(sig); },
@@ -305,13 +304,13 @@ export class Indexer {
     finally {
       // whatever ended the pass: what it listed and did not read is missing from now on. (While catching up nothing is proven anyway, and the list may be long: it is not written down.)
       for (const s of reading) { const u = this.unsettled.get(s); if (u && store.seen(s)) this.unsettled.delete(s); else if (u) u.left = true; }
-      this.save(false);
+      this.save();
     }
   }
-  private save(all: boolean): void {
+  private save(): void {
     const { store } = this.o;
     if (this.behind || store.getMeta("backfilled") === null) return;
-    const left = [...this.unsettled].filter(([sig, u]) => (all || u.left) && !store.seen(sig)).map(([signature, u]) => ({ signature, slot: u.slot }));
+    const left = [...this.unsettled].filter(([sig, u]) => u.left && !store.seen(sig)).map(([signature, u]) => ({ signature, slot: u.slot }));
     if (left.length || this.saved || this.listedTo > store.listedTo()) store.saveProgress(this.listedTo, left);
     this.saved = left.length > 0;
   }
