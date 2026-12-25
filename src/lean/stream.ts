@@ -6,6 +6,8 @@
  *   event: market  data <the row of GET /lean/markets>     id "<trade>.<market>"   a market newly listed
  *   event: marks   data {"asOf":ms,"m":[[market,markE6,markAgeMs],..]}        changed marks only, at most once a second, no id
  *   event: reset   data {"why":..}                          the client missed more than the server can replay: read the lists again, then go on from the id of hello
+ *   event: beat    data {"asOf":ms,"slot":n|null,"passAgeMs":ms|null,"ws":"up"|"down"|"off"}  every 5 s to everybody, no id: this server is alive and its chain view is passAgeMs old (an SSE comment is invisible to a browser's EventSource, so a page cannot tell a quiet market from a dead feed without this)
+ * Filters: ?trader=A,B and ?market=X,Y take up to 8 comma-separated values each (a wallet and its seat accounts).
  * Resume: a client that reconnects sends `Last-Event-ID` (EventSource does it by itself); every row after that id is replayed, in order, each once.
  * The id is the pair of row numbers (trades, markets) the database had reached, so it survives a restart of the indexer (rows are never renumbered; a
  * database that was rebuilt has smaller numbers and gets `reset`).
@@ -15,13 +17,15 @@ import type http from "node:http";
 import type { LocalLeanStore } from "./local-store.js";
 import type { MarketData } from "./marketData.js";
 
-const REPLAY_MAX = 1000, HEARTBEAT_MS = 15_000, PUMP_MS = 100, MARKS_MS = 1000, MAX_CLIENTS = 5000;
+const REPLAY_MAX = 1000, HEARTBEAT_MS = 15_000, BEAT_MS = 5_000, MAX_FILTER = 8, PUMP_MS = 100, MARKS_MS = 1000, MAX_CLIENTS = 5000;
 
 /** bytes queued for one slow reader before it is dropped */
 export const MAX_QUEUED = 1_000_000;
 interface Client {
   /** dropped (too slow): never added again */
-  dead?: boolean; res: http.ServerResponse; trader?: string; market?: string; lastWrite: number }
+  dead?: boolean; res: http.ServerResponse; trader?: Set<string>; market?: Set<string>; lastWrite: number }
+/** "a,b" -> {a,b}; at most MAX_FILTER values of at most 64 chars; empty / absent = no filter */
+export const filterSet = (v: string | null): Set<string> | undefined => { const l = (v ?? "").split(",").map((x) => x.trim()).filter((x) => x && x.length <= 64).slice(0, MAX_FILTER); return l.length ? new Set(l) : undefined; };
 
 export class StreamHub {
   private readonly clients = new Set<Client>();
@@ -32,7 +36,7 @@ export class StreamHub {
   private readonly lastMarks = new Map<string, string>();
   sent = 0;
 
-  constructor(private readonly store: LocalLeanStore, private readonly data: MarketData | null, private readonly now: () => number = Date.now, private readonly corsOrigin: (origin: string | undefined) => string | null = () => "*") {
+  constructor(private readonly store: LocalLeanStore, private readonly data: MarketData | null, private readonly now: () => number = Date.now, private readonly corsOrigin: (origin: string | undefined) => string | null = () => "*", private readonly beatInfo: () => { slot: number | null; passAgeMs: number | null; ws: "up" | "down" | "off" } = () => ({ slot: null, passAgeMs: null, ws: "off" })) {
     this.tradeMark = this.max("trades"); this.marketMark = this.max("markets");
   }
   private max(table: "trades" | "markets"): number { return Number((this.store.db.prepare(`SELECT COALESCE(MAX(rowid),0) m FROM ${table}`).get() as { m: number }).m); }
@@ -42,7 +46,7 @@ export class StreamHub {
   id(): string { return `${this.tradeMark}.${this.marketMark}`; }
 
   start(): void {
-    this.timers.push(setInterval(() => this.pump(), PUMP_MS), setInterval(() => this.marks(), MARKS_MS), setInterval(() => this.heartbeat(), HEARTBEAT_MS));
+    this.timers.push(setInterval(() => this.pump(), PUMP_MS), setInterval(() => this.marks(), MARKS_MS), setInterval(() => this.heartbeat(), HEARTBEAT_MS), setInterval(() => this.beat(), BEAT_MS));
     for (const t of this.timers) t.unref();
   }
   stop(): void { for (const t of this.timers) clearInterval(t); this.timers = []; for (const c of this.clients) { try { c.res.end(); } catch { /* gone */ } } this.clients.clear(); }
@@ -53,7 +57,7 @@ export class StreamHub {
     const acao = this.corsOrigin(req.headers.origin as string | undefined);
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", ...(acao ? { "access-control-allow-origin": acao } : {}) });
     req.socket.setTimeout(0); req.socket.setNoDelay(true);
-    const c: Client = { res, trader: q.get("trader") ?? undefined, market: q.get("market") ?? undefined, lastWrite: this.now() };
+    const c: Client = { res, trader: filterSet(q.get("trader")), market: filterSet(q.get("market")), lastWrite: this.now() };
     res.write("retry: 1000\n\n");
     const last = String(req.headers["last-event-id"] ?? q.get("lastEventId") ?? "");
     const m = /^(\d+)\.(\d+)$/.exec(last);
@@ -62,6 +66,7 @@ export class StreamHub {
     if (!m || !ok) this.write(c, "hello", { asOf: this.now(), id: this.id(), ...(m && !ok ? { reset: true } : {}) }, this.id());
     if (c.dead) return;
     this.clients.add(c);
+    this.sendBeat(c);
     this.sendMarks(c); // a client that joins (or comes back) gets every current mark: only changed ones are pushed afterwards
     req.on("close", () => this.clients.delete(c));
   }
@@ -85,7 +90,7 @@ export class StreamHub {
     return (this.store.db.prepare("SELECT rowid, row, status, indexed_at FROM markets WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?").all(after, upTo, limit) as { rowid: number; row: string; status: string; indexed_at: number }[])
       .map((r) => ({ rowid: r.rowid, j: JSON.stringify({ ...JSON.parse(r.row), status: r.status, indexedAt: r.indexed_at }) }));
   }
-  private wants(c: Client, r: { trader: string; slab_address: string }): boolean { return (!c.trader || c.trader === r.trader) && (!c.market || c.market === r.slab_address); }
+  private wants(c: Client, r: { trader: string; slab_address: string }): boolean { return (!c.trader || c.trader.has(r.trader)) && (!c.market || c.market.has(r.slab_address)); }
 
   private write(c: Client, event: string, data: unknown, id?: string, raw = false): void {
     const body = raw ? String(data) : JSON.stringify(data);
@@ -120,6 +125,12 @@ export class StreamHub {
     if (!this.data) return;
     const at = this.now(), all = this.data.marks(at).map(([m, mark, age]) => [m, mark, age]);
     if (all.length) { try { c.res.write(`event: marks\ndata: ${JSON.stringify({ asOf: at, m: all })}\n\n`); c.lastWrite = at; this.sent++; } catch { this.clients.delete(c); } }
+  }
+  /** the same beat to everybody every BEAT_MS (and to a client that joins): it is what lets a page prove its numbers are current */
+  beat(): void { for (const c of [...this.clients]) this.sendBeat(c); }
+  private sendBeat(c: Client): void {
+    const at = this.now(), b = this.beatInfo();
+    try { c.res.write(`event: beat\ndata: ${JSON.stringify({ asOf: at, slot: b.slot, passAgeMs: b.passAgeMs, ws: b.ws })}\n\n`); c.lastWrite = at; this.sent++; this.limit(c); } catch { this.clients.delete(c); }
   }
   private heartbeat(): void { const t = this.now(); for (const c of this.clients) if (t - c.lastWrite >= HEARTBEAT_MS - 100) { try { c.res.write(": hb\n\n"); c.lastWrite = t; } catch { this.clients.delete(c); } } }
 }

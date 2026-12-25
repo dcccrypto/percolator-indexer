@@ -100,9 +100,9 @@ describe("SSE stream", () => {
     await deps.insertTradeRows(Array.from({ length: 1005 }, (_, i) => trade(i)));
     const { port } = await boot(store);
     const far = sse(port, "/lean/stream", "0.0"); await far.ready; await far.until(() => far.msgs.some((m) => m.event === "hello"));
-    expect(far.msgs.map((m) => m.event)).toEqual(["reset", "hello"]);
+    expect(far.msgs.filter((m) => m.event !== "beat").map((m) => m.event)).toEqual(["reset", "hello"]);
     const ahead = sse(port, "/lean/stream", "999999.0"); await ahead.ready; await ahead.until(() => ahead.msgs.some((m) => m.event === "hello"));
-    expect(ahead.msgs.map((m) => m.event)).toEqual(["reset", "hello"]);
+    expect(ahead.msgs.filter((m) => m.event !== "beat").map((m) => m.event)).toEqual(["reset", "hello"]);
     expect(ahead.msgs[1].id).toBe(far.msgs[1].id);
     far.close(); ahead.close();
   });
@@ -176,5 +176,24 @@ describe("SSE stream", () => {
     (res as any).writableLength = 1_500_000;
     void deps.insertTradeRows([trade(1)]); api.hub.pump();
     expect(api.hub.size).toBe(0); expect(destroyed).toBe(true);
+  });
+});
+
+describe("SSE stream: beat and multi-value filters", () => {
+  it("a joining client gets a beat at once and every beat has the server's view; comma lists filter several traders and cap at 8", async () => {
+    const store = new LocalLeanStore(":memory:"); const deps = store.deps();
+    const { api, port } = await boot(store);
+    const two = sse(port, "/lean/stream?trader=T2,T3"), none = sse(port, "/lean/stream?trader=" + Array.from({ length: 9 }, (_, i) => `X${i}`).join(","));
+    await Promise.all([two.ready, none.ready]); await two.until(() => two.msgs.some((m) => m.event === "beat"));
+    const b = two.msgs.find((m) => m.event === "beat")!;
+    expect(typeof b.data.asOf).toBe("number"); expect(b.data.slot).toBe(1); expect(b.data.ws).toBe("off"); expect(b.data.passAgeMs).toBeGreaterThanOrEqual(0); expect(b.id).toBeUndefined();
+    api.hub.beat(); await two.until(() => two.msgs.filter((m) => m.event === "beat").length >= 2);
+    await deps.insertTradeRows([trade(1, "T1"), trade(2, "T2"), trade(3, "T3"), trade(4, "X8")]); api.hub.pump();
+    await two.until(() => two.msgs.filter((m) => m.event === "trade").length >= 2); await none.until(() => none.msgs.some((m) => m.event === "hello"));
+    expect(two.msgs.filter((m) => m.event === "trade").map((m) => m.data.tx_signature)).toEqual(["sig2", "sig3"]);
+    // only the first 8 of 9 values count: X8 is the 9th, so that reader hears nothing for it
+    await new Promise((r) => setTimeout(r, 150));
+    expect(none.msgs.filter((m) => m.event === "trade")).toEqual([]);
+    two.close(); none.close();
   });
 });
