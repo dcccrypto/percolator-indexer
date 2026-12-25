@@ -8,7 +8,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { PublicKey } from "@solana/web3.js";
-import { PROP_AMM_CTX_SIZE } from "./propAmm.js";
+import { PROP_AMM_CTX_SIZE, PropAmmOff } from "./propAmm.js";
 import { RW_MARKET_SIZE, RwMktOff, keyAt, u64 } from "./layout.js";
 
 const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
@@ -29,11 +29,15 @@ export interface OraclePrograms { launcher?: string; feedRelay?: string; oracleA
 
 interface State {
   slot: number; // context slot of the newest read
-  activeSlot?: number; // context slot of the newest read that showed the market active (status 0). A market never becomes active again, so it was active in every slot before.
+  activeSlot?: number; // context slot of the newest read that showed the market active (status 0). A market never becomes active again (its address may: see `reused`), so it was active in every slot before.
   oracleSlot: number;
   mark: string;
   status: number;
   closed?: boolean;
+  /** Core's number of the market (never given twice in a dex) and its dex: another pair at the same address is another market */
+  id?: string; dex?: string;
+  /** two markets were seen at this address: the first was closed (Op 26 empties the account) and the address used again (Op 2) */
+  reused?: boolean;
   kLong: string; kShort: string; oiLong: string; oiShort: string; rawLong: string; rawShort: string;
   oracleAuth: string;
   firstMs: number; // when the first sample was taken (observation)
@@ -53,8 +57,8 @@ export class MarketData {
   /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
   private readonly recent = new Map<string, [number, bigint][]>();
 
-  /** the newest writes of each watched matcher account, by request number */
-  private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
+  /** each watched matcher account as of the slots it was read or pushed at. Not by answer number: a change of the settings keeps the number, and anybody can ask for a quote with any number. */
+  private readonly matcher = new Map<string, Map<number, Uint8Array>>();
 
   constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now, private readonly matcherCtxs: readonly string[] = []) {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
@@ -128,7 +132,12 @@ export class MarketData {
     return [...new Set([...markets, ...rest, ...this.matcherCtxs])];
   }
 
-  matcherWrite(ctx: string, number: bigint): Uint8Array | null { return this.matcher.get(ctx)?.get(number) ?? null; }
+  /** the earliest state of a matcher account in slot `from` or later that carries this answer number; whether nothing else wrote it up to there is for the caller to show */
+  matcherSeen(ctx: string, from: number, number: bigint): { slot: number; data: Uint8Array } | null {
+    let best: { slot: number; data: Uint8Array } | null = null;
+    for (const [slot, data] of this.matcher.get(ctx) ?? []) if (slot >= from && (!best || slot < best.slot) && u64(data, PropAmmOff.seq) === number) best = { slot, data };
+    return best;
+  }
 
   /** one account's bytes at `slot` (null = the account does not exist). Unknown accounts are ignored. */
   apply(key: string, acc: Account | null, slot: number): void {
@@ -139,8 +148,8 @@ export class MarketData {
     }
     const b = acc.data;
     if (b.length === PROP_AMM_CTX_SIZE && tag(b) === "MRET") {
-      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array>();
-      writes.set(u64(b, 8), Uint8Array.from(b));
+      const writes = this.matcher.get(key) ?? new Map<number, Uint8Array>();
+      writes.set(slot, Uint8Array.from(b));
       if (writes.size > 200) writes.delete(writes.keys().next().value!);
       this.matcher.set(key, writes);
       return;
@@ -183,8 +192,10 @@ export class MarketData {
     const now = this.now();
     const mark = u64(b, RwMktOff.markPrice), oracleSlot = Number(u64(b, RwMktOff.lastOracleSlot));
     const word = (o: number) => u64(b, o).toString();
+    const id = word(RwMktOff.marketId), dex = keyAt(b, RwMktOff.dex), reused = !!prev && (prev.closed || (prev.id !== undefined && (prev.id !== id || prev.dex !== dex)));
     const next: State = {
       ...(prev ?? { firstMs: now, sampleMs: 0 }),
+      id, dex, ...(reused ? { reused: true } : {}), // once true it stays (`...prev`)
       slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], activeSlot: b[RwMktOff.status] === 0 ? slot : lastActive(prev), closed: false, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
       kLong: word(MARKET_EXT.kLong), kShort: word(MARKET_EXT.kShort), oiLong: word(MARKET_EXT.oiLong), oiShort: word(MARKET_EXT.oiShort), rawLong: word(MARKET_EXT.rawLong), rawShort: word(MARKET_EXT.rawShort),
     };
@@ -226,6 +237,9 @@ export class MarketData {
     if (!s) return { state: "unread", activeSlot: -1 };
     return { state: s.closed || s.status >= 2 ? "ended" : s.status === 0 ? "active" : "winding-down", activeSlot: lastActive(s) ?? -1 };
   }
+
+  /** which market the last read showed at this address, and whether an earlier read showed another one */
+  identity(market: string): { id?: string; dex?: string; reused: boolean } { const s = this.states.get(market); return { id: s?.id, dex: s?.dex, reused: !!s?.reused }; }
 
   snapshot(portfolio: string): { slot: number; data: Uint8Array; readMs: number | null } | null {
     const r = this.st("SELECT slot, data, read_ms readMs FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array; readMs: number | null } | undefined;

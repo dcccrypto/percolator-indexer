@@ -11,6 +11,11 @@ import type { LeanEventRow, PositionContext } from "./types.js";
 import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
+/** the rules by which fills and liquidations are recorded; a new value = the rows of an existing store are not trusted by positions.ts */
+const RULES = "r593c";
+/** inner_index of the marker of a transaction that could not be read again */
+const LOST_INNER = 3_000_000;
+
 export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(path: string) {
@@ -25,6 +30,7 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_slab ON lean_events (slab_address, slot);
       CREATE TABLE IF NOT EXISTS lp_vault_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index));
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
+      CREATE TABLE IF NOT EXISTS reread (signature TEXT PRIMARY KEY, slot INTEGER, block_time TEXT);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
     this.migrate();
     this.indexes();
@@ -81,23 +87,44 @@ export class LocalLeanStore {
    * whichever process opened the DB first. Returns true when a re-read is (still) pending.
    * `liquidation_scope_v3`, the same way: an older decoder dropped the markets of a multi-market Liquidate whose outcome it did not know, and kept one marker of several. Those
    * transactions are decoded again; their rows stay (the writers are idempotent) and the missing markers are added. A new store has nothing to repair.
+   * The rows themselves may be wrong too: older code priced matcher trades and sized liquidations from states it had not shown to be theirs, and a row is never rewritten. `exact_after_slot` is the
+   * newest slot of the store when this code first opened it: positions.ts gives no figure that rests on such a row up to there.
    */
   startReread(): boolean {
-    if (this.getMeta("liquidation_scope_v3") === null) {
-      if (!this.hasHistory()) this.setMeta("liquidation_scope_v3", new Date().toISOString());
+    const done = this.getMeta("liquidation_scope_v3")?.startsWith(RULES) ?? false;
+    if (!done) {
+      if (!this.hasHistory()) this.setMeta("liquidation_scope_v3", `${RULES} ${new Date().toISOString()}`);
       else {
+        if (!this.getMeta("exact_after_slot")?.startsWith(RULES)) this.setMeta("exact_after_slot", `${RULES} ${(this.db.prepare("SELECT MAX(COALESCE((SELECT MAX(slot) FROM seen),0),COALESCE((SELECT MAX(slot) FROM lean_events),0)) s").get() as { s: number }).s}`);
+        this.hold("'liquidation','unresolved_fill'");
         this.db.exec("DELETE FROM seen WHERE signature IN (SELECT DISTINCT signature FROM lean_events WHERE kind IN ('liquidation','unresolved_fill'))");
         if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
       }
     }
-    if (this.getMeta("winddown_close_v2") !== null) return this.getMeta("liquidation_scope_v3") === null;
+    if (this.getMeta("winddown_close_v2") !== null) return !done && this.hasHistory();
+    this.hold("'dead_leg_cleared','unresolved_fill'");
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
-    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')`);
+    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill') AND inner_index<>${LOST_INNER}`);
     if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
     return true;
   }
-  /** the full pass after startReread() ended clean: the re-read is done */
-  finishReread(): void { for (const k of ["winddown_close_v2", "liquidation_scope_v3"]) if (this.getMeta(k) === null) this.setMeta(k, new Date().toISOString()); }
+  /** remember the transactions of these events: the full pass has to bring every one of them back */
+  private hold(kinds: string): void { this.db.exec(`INSERT OR IGNORE INTO reread (signature,slot,block_time) SELECT signature,MIN(slot),MIN(block_time) FROM lean_events WHERE kind IN (${kinds}) AND inner_index<>${LOST_INNER} GROUP BY signature`); }
+  /**
+   * The full pass after startReread() ended clean: the re-read is done. A transaction it did not bring back (the RPC does not list it any more) gets a marker that names neither market nor portfolio:
+   * what it did to whom is not known. markSeen() takes the marker away should the transaction be decoded after all (the listing was only behind).
+   */
+  finishReread(): void {
+    const lost = this.db.prepare(`INSERT OR IGNORE INTO lean_events (signature,ix_index,inner_index,kind,slab_address,slot,block_time,row) SELECT signature,-1,${LOST_INNER},'unresolved_fill',NULL,slot,block_time,
+      json_object('signature',signature,'ix_index',-1,'inner_index',${LOST_INNER},'kind','unresolved_fill','slab_address',NULL,'actor',NULL,'subject',NULL,'amount',NULL,'detail',json_object('op','Liquidate','reason','the RPC does not list this transaction any more: it could not be decoded again'),'slot',slot,'block_time',block_time)
+      FROM reread WHERE signature NOT IN (SELECT signature FROM seen)`).run();
+    if (Number(lost.changes) > 0) this.version++;
+    this.db.exec("DELETE FROM reread");
+    if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString());
+    if (!this.getMeta("liquidation_scope_v3")?.startsWith(RULES)) this.setMeta("liquidation_scope_v3", `${RULES} ${new Date().toISOString()}`);
+  }
+  /** up to this slot matcher fills and liquidations may have been recorded by older rules (see startReread); -1 = none */
+  exactAfter(): number { return Number(this.getMeta("exact_after_slot")?.slice(RULES.length) ?? -1); }
   /**
    * The end of a pass that ran clean to the end of the listing (the service calls it; `first` = `backfilled` was not set when the pass began, `reread` = startReread() returned true).
    * The re-read is finished only by a full pass AFTER `backfilled`: the close rows need the history known complete (netPosition), so the first pass of a fresh DB wrote none,
@@ -124,6 +151,7 @@ export class LocalLeanStore {
     const otherSide = q("SELECT 1 FROM lean_events WHERE kind='fill' AND slab_address=? AND slot<=? AND ((json_extract(row,'$.detail.short_portfolio')=? AND json_extract(row,'$.detail.via') IS NULL) OR json_extract(row,'$.detail.lp_portfolio')=?) LIMIT 1");
     const lastClear = q("SELECT MAX(slot) s FROM lean_events WHERE kind='dead_leg_cleared' AND subject=? AND slab_address=? AND slot<=? AND signature<>?");
     const sameSlot = q("SELECT 1 FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot=? LIMIT 1");
+    const oldFill = q("SELECT 1 FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot<=? AND json_extract(row,'$.detail.matcher_ctx') IS NOT NULL LIMIT 1");
     const fillEvents = q("SELECT COUNT(*) c FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot>? AND slot<?");
     const fills = q("SELECT t.side side, t.size size FROM lean_events e JOIN trades t ON t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.leg_index=json_extract(e.row,'$.detail.fill_ordinal') WHERE e.kind='fill' AND e.subject=? AND e.slab_address=? AND e.slot>? AND e.slot<? AND t.is_liquidation=0 AND t.kind IS NULL AND t.size IS NOT NULL");
     // the stack's own accounts, from what was recorded under its dex (market_created / portfolio_open / vault_init are written only for it): a market, a portfolio, a vault registry, a Launcher record
@@ -138,6 +166,7 @@ export class LocalLeanStore {
         // the fills are only a position when they are all of it: history read from the start (a full backfill, nothing given up on), nothing that moved this portfolio without a row
         if (this.getMeta("backfilled") === null || this.skipped() > 0) return null;
         if (liquidated.get(slab, at.slot) || unresolvedFill.get(at.slot, slab, pfl) || rcMoved.get(slab, at.slot, pfl, pfl) || otherSide.get(slab, at.slot, pfl, pfl)) return null;
+        if (oldFill.get(pfl, slab, this.exactAfter())) return null; // its size may be wrong
         const c = (lastClear.get(pfl, slab, at.slot, at.signature) as { s: number | null }).s ?? -1;
         if (sameSlot.get(pfl, slab, at.slot) || (c >= 0 && sameSlot.get(pfl, slab, c))) return null; // order inside a slot is not recorded
         const rows = fills.all(pfl, slab, c, at.slot) as { side: string; size: string }[];
@@ -151,7 +180,12 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
-  markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
+  markSeen(sig: string, slot: number): void {
+    this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot);
+    if (slot > 0 && Number(this.st(`DELETE FROM lean_events WHERE signature=? AND ix_index=-1 AND inner_index=${LOST_INNER}`).run(sig).changes) > 0) this.version++;
+  }
+  /** did this transaction leave an event of something that moves positions, or may have? */
+  moved(sig: string): boolean { return !!this.st("SELECT 1 FROM lean_events WHERE signature=? AND kind IN ('fill','liquidation','dead_leg_cleared','resolved_claim','rc_split','rc_drain','unresolved_fill') LIMIT 1").get(sig); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
   recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }
   setMeta(k: string, v: string): void { this.st("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }

@@ -13,8 +13,7 @@ import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, type Account } from "./marketData.js";
-import { MAGIC, POSITION_CHANGING_OPS, PflOff, RW_CORE_OP, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
-import { propAmmAnswer } from "./propAmm.js";
+import { MAGIC, POSITION_CHANGING_OPS, PflOff, RW_CORE_OP, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { red } from "./rpc-util.js";
 import { leanTxFromParsed } from "./tx.js";
 import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
@@ -170,6 +169,9 @@ export class Indexer {
   private readonly dirty = new Set<string>();
   /** the markets of those changes: read in the same request, so the position and "the market is active" are facts of one slot */
   private readonly dirtyMarkets = new Set<string>();
+  /** the slot of the last known move of each of those accounts: a node that is behind it shows the state BEFORE the move, which must not be kept as the state now */
+  private readonly movedAt = new Map<string, number>();
+  private lastDirty = 0;
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
@@ -224,14 +226,16 @@ export class Indexer {
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
+        matcherSeen: market ? (ctx, from, number) => market.data.matcherSeen(ctx, from, number) : undefined,
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
           if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (!peek) for (const u of d.ownerUnknown) store.setMeta(`ownerunknown:${info.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
-          if (market) this.touched(d);
+          if (market) this.touched(d, info.slot);
         } });
       if (market) await this.readDirty();
       if (peek) return r;
@@ -245,7 +249,6 @@ export class Indexer {
       }
       this.lastPass = this.now(); this.passes++; this.lastErr = "";
       if (r.fetchErrors.length) this.fetchFailed(r.fetchErrors[0]);
-      for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
@@ -265,8 +268,8 @@ export class Indexer {
   }
 
   // ------------------------------------------------------------------------------------------------ market data
-  private async accounts(keys: string[]): Promise<{ slot: number; value: (Account | null)[] }> {
-    const res = (await this.rpc("getMultipleAccounts", [keys, { encoding: "base64", commitment: COMMITMENT }])) as { context?: { slot?: number }; value: unknown[] };
+  private async accounts(keys: string[], minContextSlot?: number): Promise<{ slot: number; value: (Account | null)[] }> {
+    const res = (await this.rpc("getMultipleAccounts", [keys, { encoding: "base64", commitment: COMMITMENT, ...(minContextSlot !== undefined ? { minContextSlot } : {}) }])) as { context?: { slot?: number }; value: unknown[] };
     return { slot: Number(res.context?.slot ?? 0), value: res.value.map(accountOf) };
   }
 
@@ -292,42 +295,38 @@ export class Indexer {
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
-  private touched(d: LeanDecoded): void {
+  private touched(d: LeanDecoded, slot: number): void {
+    const at = (k: string) => this.movedAt.set(k, Math.max(this.movedAt.get(k) ?? 0, slot));
+    const market = (m: string) => { this.dirtyMarkets.add(m); at(m); }, portfolio = (p: string) => { this.dirty.add(p); at(p); this.o.market!.data.forgetSnapshot(p); };
     // a fill that could not be read moved positions all the same
-    for (const u of d.unresolved) if (!u.rowWritten) { if (u.scope?.slab) this.dirtyMarkets.add(u.scope.slab); for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); } }
+    for (const u of d.unresolved) if (!u.rowWritten) { if (u.scope?.slab) market(u.scope.slab); u.scope?.portfolios.forEach(portfolio); }
     for (const e of d.events) {
       if (!MOVES.has(e.kind)) continue;
-      if (e.slab_address) this.dirtyMarkets.add(e.slab_address);
+      if (e.slab_address) market(e.slab_address);
       const x = e.detail as Record<string, unknown>;
-      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio, x.takeover_portfolio]) if (typeof p === "string") { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
+      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio, x.takeover_portfolio]) if (typeof p === "string") portfolio(p);
     }
   }
+  /** what a node that is behind the move answered is not kept: the account stays on the list and is asked for again (tick) */
   private async readDirty(): Promise<void> {
-    if (!this.dirty.size) return this.dirtyMarkets.clear();
+    this.lastDirty = this.now();
+    if (!this.dirty.size) { for (const m of this.dirtyMarkets) this.movedAt.delete(m); return this.dirtyMarkets.clear(); }
     const { data } = this.o.market!, markets = [...this.dirtyMarkets].filter((m) => data.owns(m)).slice(0, 50), keys = [...this.dirty].slice(0, 100 - markets.length);
     try {
       const res = await this.accounts([...keys, ...markets]);
       res.value.forEach((a, i) => {
-        if (i >= keys.length) { data.apply(markets[i - keys.length], a, res.slot); this.dirtyMarkets.delete(markets[i - keys.length]); return; }
-        if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) data.saveSnapshot(keys[i], res.slot, a.data);
-        this.dirty.delete(keys[i]);
+        const k = i < keys.length ? keys[i] : markets[i - keys.length], behind = res.slot < (this.movedAt.get(k) ?? 0);
+        if (i >= keys.length) data.apply(k, a, res.slot);
+        else if (!behind && a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) data.saveSnapshot(k, res.slot, a.data);
+        if (behind) return;
+        (i < keys.length ? this.dirty : this.dirtyMarkets).delete(k); this.movedAt.delete(k);
       });
     } catch (e) { this.log(`portfolio read failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); }
   }
 
-  /** what only this process has: matcher answers it was pushed, and the positions before a liquidation */
+  /** what only this process has: the positions before a liquidation */
   private async extraStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
-    const { data } = this.o.market!;
-    const answers = new Map<string, Uint8Array>();
-    for (const u of first.unresolved) {
-      const a = u.matcher;
-      if (!a || !this.o.programs.propAmm?.has(a.program)) continue;
-      const was = data.matcherWrite(a.ctx, u64(a.request, RwReqOff.number));
-      const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
-      if (answer) answers.set(a.ctx, answer);
-    }
-    const liquidation = first.unresolved.some((u) => u.op === "Liquidate") ? await this.liquidationStates(tx, first) : null;
-    return (k) => (answers.has(k) ? { post: answers.get(k) } : liquidation?.(k));
+    return first.unresolved.some((u) => u.op === "Liquidate") ? await this.liquidationStates(tx, first) : () => undefined;
   }
 
   /**
@@ -339,7 +338,7 @@ export class Indexer {
     const { data } = this.o.market!, { store, programs } = this.o;
     const victims = [...new Set(first.unresolved.filter((u) => u.op === "Liquidate").map((u) => u.scope?.portfolios[0]).filter((x): x is string => !!x))];
     const keys = [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId)).flatMap((i) => i.accounts))].slice(0, 100);
-    const now = await this.accounts(keys);
+    const now = await this.accounts(keys, tx.slot);
     if (now.slot < tx.slot) return () => undefined; // a node that has not seen the transaction yet: its "after" would be the state before
     const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
     /** the markets in which this transaction may close a position of `p`: every one an Op 12 names, the ones an Op 15 asks for */
@@ -362,26 +361,27 @@ export class Indexer {
       if (!pre) pre = this.fromFills(p, closable(p), tx) ?? undefined;
       const before = readRwPortfolio(pre), after = readRwPortfolio(post);
       if (!pre || !before || !after) { states.delete(p); continue; }
-      if (!(await this.alone(p, snap && pre === snap.data ? snap.slot : -1, tx))) { states.delete(p); continue; }
+      const stored = snap !== null && pre === snap.data;
+      if (!(await this.alone(p, stored ? "read" : "fills", stored ? snap.slot : -1, tx, now.slot))) { states.delete(p); continue; }
       states.set(p, { pre, post });
-      store.setMeta(`liquidation:${tx.signature}`, snap && pre === snap.data ? "snapshot" : "fills");
+      store.setMeta(`liquidation:${tx.signature}`, stored ? "snapshot" : "fills");
     }
     if (unpriced) for (const p of victims) states.delete(p);
     return (k) => states.get(k);
   }
 
   /**
-   * Nothing but `tx` moved a position of `portfolio` after slot `since` (what is known of it before) up to now. The portfolio's own listing decides, also when the position is
-   * gone: the owner may have closed the rest himself, and an Op 13 ClearDeadLeg names no dex, so the indexer's sources never list it. Transactions the store has decoded are
-   * accounted for; every other one is read, and none may hold a Core instruction that can change a position of it.
+   * Nothing but `tx` moved a position of `portfolio` after slot `since` (what is known of it before) up to slot `now` (the read after it). The portfolio's own listing decides, also when the position is
+   * gone: the owner may have closed the rest himself, and an Op 13 ClearDeadLeg names no dex, so the indexer's sources never list it. The listing must not be behind that read (`minContextSlot`).
+   * With the recorded fills as the state before, what the store has decoded is in it. With a stored read as the state before, a decoded transaction is passed over only when it left no event of a move
+   * (a refresh, a deposit): that a move is recorded does not say that the read showed it. Every other transaction is read, and none may hold a Core instruction that can change a position of the portfolio.
    */
-  private async alone(portfolio: string, since: number, tx: LeanTx): Promise<boolean> {
+  private async alone(portfolio: string, before: "read" | "fills", since: number, tx: LeanTx, now: number): Promise<boolean> {
     const { store, programs } = this.o, limit = 1000;
-    const list = (await this.rpc("getSignaturesForAddress", [portfolio, { limit, commitment: COMMITMENT }])) as Array<{ signature: string; slot: number; err: unknown }>;
-    const at = list.findIndex((s) => s.signature === tx.signature);
-    if (at < 0 || (list.length >= limit && list[list.length - 1].slot > since)) return false;
-    const decoded = (s: string) => store.seen(s) && store.getMeta(`skipped:${s}`) === null;
-    const ask = list.filter((s, i) => !s.err && (i < at || (i > at && s.slot > since && !decoded(s.signature))));
+    const list = (await this.rpc("getSignaturesForAddress", [portfolio, { limit, commitment: COMMITMENT, minContextSlot: now }])) as Array<{ signature: string; slot: number; err: unknown }>;
+    if (!list.some((s) => s.signature === tx.signature) || (list.length >= limit && list[list.length - 1].slot > since)) return false;
+    const known = (s: string) => store.seen(s) && store.getMeta(`skipped:${s}`) === null && store.getMeta(`ownerunknown:${s}`) === null && (before === "fills" || !store.moved(s));
+    const ask = list.filter((s) => !s.err && s.signature !== tx.signature && s.slot > since && (s.slot >= tx.slot || !known(s.signature)));
     if (ask.length > 10) return false;
     for (const s of ask) {
       const r = (await this.rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }])) as Parameters<typeof leanTxFromParsed>[1] | null;
@@ -440,5 +440,6 @@ export class Indexer {
     if (this.sampleNow || this.now() - this.lastSample >= (up ? this.sampleMs : 10_000)) {
       if (m.data.wanted().length) await this.sample(); else this.sampleNow = false;
     }
+    if (this.dirty.size && this.now() - this.lastDirty >= 2000) await this.readDirty(); // the node that answered was behind, or the read failed
   }
 }

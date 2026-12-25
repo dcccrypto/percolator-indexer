@@ -142,12 +142,14 @@ a position closed and opened again at the same size since the last pass looks th
 `GET /lean/fills?trader=<wallet>[&market=<address>][&limit=]`: the fills, newest first.
 - `realizedPnlAtoms`: **gross, from the fills alone**: (price - exact average entry) x closed size, without fees, funding and the rounding of Core's settlements, rounded down once (a loss up, as Core does); `realizedRounded` says whether it was.
   Core has no such number (it settles the whole position at every price move): the sum of these is not what the portfolio gained.
-- `side` of a liquidation is the side of the position that was closed.
+- `side` of a liquidation is the side of the position that was closed. `priceE6` of a liquidation or takeover is always `null` (`priceReason`): it is at the mark of its moment, which the transaction does not carry.
+  `/lean/trades` shows the last sampled mark there: an approximation for a chart, not the price.
+- `priceE6: null` always comes with a `priceReason`. `size: null` with a `priceReason`: recorded by an older version, see "An existing database" below.
 - `feeAtoms`: the market's measured fee credit for the fill (both traders); `null` on a live RPC, which gives no state from before a transaction. `feeTakerAtoms`: Core's rule, its rate at the mark on the contracts the taker opened, 0 for a pure close; a measured fee has to fit it.
   Known for matcher fills (the mark is in the request) and for Op 11 at the mark. `null`: Op 11 at another price that opens contracts (the mark is not in the transaction), a RiskController fill (it carries the controller's own fee too), a fill whose closed part is not known.
 - `readSlot`: the stored portfolio read that agreed with the fills; `null` = the figures were not checked against any.
 - `complete`: `true` = no fill, liquidation or close of this wallet is missing (older ones than `limit` are cut off without a word). `false` + `reason`: fills as the Op 11 seller or as a maker (never listed), a takeover by the wallet, a RiskController split or drain,
-  a transaction that could not be read, a cleared position, a market that winds down with a position in it.
+  a transaction that could not be read, a cleared position, a market that winds down with a position in it, a reused market address, rows of an older version.
 - `fundingAtoms`: always `null` (settled inside the portfolio, not in the history).
 
 What ends the proof of a portfolio's market, from that slot on (figures of earlier slots stay): any liquidation in the market that is not a takeover (it may cut the other side, ADL), a transaction that could not be read,
@@ -155,4 +157,11 @@ a fill where the portfolio was the Op 11 seller or the maker, a takeover by it, 
 A market that is not active: Core's Op 13 closes anybody's position there and names no dex, so the default sources never list it. Figures up to the last slot in which the market was READ as active stay; later ones are `null`, and so are sizes. A resolved market holds no position.
 What was traded in a market that had already ended when this database was made has no figures.
 A Liquidate (Op 12) closes positions in several markets at once: a market whose outcome is not known gets an `unresolved_fill` of its own. The size of a liquidation or takeover is written only when the portfolio's own listing shows that nothing else moved it between the two states.
+A market address that held two markets (Core lets the holder of the key create a new one after CloseMarket): no figure, no size and no fee there, for either. It shows by a second `market_created`, or by an account read with another market number or dex.
+A matcher fill is recorded only with the bytes its own transaction left in the matcher's account (nothing else named the account from the trade's slot to the slot of the read), or recomputed when the maker's settings are shown unchanged since.
+Neither the answer number nor quotes that fit the settings are proof: a settings change keeps both, and anybody can ask the matcher for a quote with any number. Otherwise it is an `unresolved_fill`.
+Reads that belong together may be answered by different nodes. A read from a node behind the transaction is not used, a listing that has to show "nothing else happened" is asked with `minContextSlot` of the read it is compared with,
+and a trade found through another source than the Dex waits until the Dex's listing shows it. The provider has to honour `minContextSlot`.
+**An existing database.** At its first start under this version the liquidations and unread transactions are decoded again; one the RPC does not list any more leaves a marker, which takes away the figures of every market that existed then, from that slot on.
+Matcher fills and liquidations recorded by the older version stay in `/lean/trades` but give no figure, price or size here: its proofs were weaker and nothing in the rows tells. For more, start with a new database.
 What leaves nothing proven: a transaction that was given up on (for good, `/health` `skippedSignatures`), an indexer still catching up, more than 2,000 fills of the wallet (use `market=`). `complete` is then `false`.

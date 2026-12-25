@@ -213,7 +213,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const pre = readRwPortfolio(c.snap(portfolio).pre);
     const post = readRwPortfolio(c.snap(portfolio).post);
     const mk = readRwMarket(c.snap(market).post) ?? readRwMarket(c.snap(market).pre);
-    if (!pre || !post || !mk) return "unknown";
+    if (!pre || !post || !mk || pre.owner !== post.owner) return "unknown"; // another owner: the address was closed and used again (Op 19, then Op 5)
     const before = pre.legs.find((x) => x.market === market && x.side !== SIDE.FLAT);
     if (!before) return "unchanged";
     const after = post.legs.find((x) => x.market === market && x.side !== SIDE.FLAT);
