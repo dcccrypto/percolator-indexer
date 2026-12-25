@@ -18,12 +18,15 @@ import { red } from "./rpc-util.js";
 import { StreamHub } from "./stream.js";
 import { healthOf, readyOf, type HealthIn, type Progress } from "./health.js";
 import { fillsOf, positionsOf } from "./positions.js";
+import type { Status } from "./proof.js";
 
 /** what the API needs to know about the indexing loop */
 export interface IndexerView {
   lastPass: number; lastSlot: number; passes: number; lastErr: string; behind: boolean;
   socket: { healthy(): boolean } | null;
   complete(): boolean;
+  /** what the loop vouches for: the slot up to which everything is read, and whether anything known is missing (proof.ts) */
+  status(): Status;
   /** a pass younger than this is not stale (the health check) */
   staleMs: number;
   requestsLastMinute(): number;
@@ -130,9 +133,8 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
         const trader = q.get("trader") ?? "", market = q.get("market") ?? undefined;
         if (!ADDRESS.test(trader)) return send(res, entry(400, { error: "trader (base58 address) is required" }));
         if (market !== undefined && !ADDRESS.test(market)) return send(res, entry(400, { error: "market must be a base58 address" }));
-        const status = () => ({ slot: indexer.lastSlot, complete: indexer.complete() });
-        if (u.pathname === "/lean/positions") return send(res, cached(`p|${trader}`, () => entry(200, positionsOf(store, data, trader, status()), LIST)));
-        return send(res, cached(`f|${trader}|${market ?? ""}|${limit}`, () => entry(200, fillsOf(store, trader, market, limit, status(), data), LIST)));
+        if (u.pathname === "/lean/positions") return send(res, cached(`p|${trader}`, () => entry(200, positionsOf(store, data, trader, indexer.status()), LIST)));
+        return send(res, cached(`f|${trader}|${market ?? ""}|${limit}`, () => entry(200, fillsOf(store, trader, market, limit, indexer.status(), data), LIST)));
       }
       if (u.pathname === "/lean/markets") { const since = q.get("since") === null ? -1 : Number(q.get("since")) || 0; return send(res, cached(`m|${since}|${limit}`, () => entry(200, store.marketsJson(limit, since), LIST))); }
       if (u.pathname === "/lean/events") { const actor = q.get("actor") ?? undefined, market = q.get("market") ?? undefined, kind = q.get("kind") ?? undefined; return send(res, cached(`e|${actor ?? ""}|${market ?? ""}|${kind ?? ""}|${limit}`, () => entry(200, store.eventsJson({ actor, market, kind, limit }), LIST))); }

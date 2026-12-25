@@ -6,7 +6,7 @@ import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { RW_MARKET_SIZE, RwMktOff } from "../../src/lean/layout.js";
 
-const indexer = { lastPass: Date.now(), lastSlot: 1, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, requestsLastMinute: () => 0, staleMs: 300_000 };
+const indexer = { lastPass: Date.now(), lastSlot: 1, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, status: () => ({ slot: 1, complete: true }), requestsLastMinute: () => 0, staleMs: 300_000 };
 const servers: http.Server[] = [];
 afterEach(() => { for (const s of servers.splice(0)) s.close(); });
 

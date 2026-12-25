@@ -66,7 +66,7 @@ describe("the recorded world", () => {
     for (const t of W.txs) for (const [k, s] of Object.entries<any>(t.states)) { const p = s.post && readRwPortfolio(new Uint8Array(Buffer.from(s.post, "base64"))); if (p) lastPfl.set(p.owner, new Uint8Array(Buffer.from(s.post, "base64"))); }
     let checked = 0, unknown = 0; const sources: string[] = [];
     for (const trader of traders) {
-      const res = positionsOf(store, data, trader, { slot: 1, complete: true });
+      const res = positionsOf(store, data, trader, indexer.status());
       const chain = lastPfl.get(trader) ? readRwPortfolio(lastPfl.get(trader)!) : null;
       const held = new Map((chain?.legs ?? []).filter((l) => l.side !== SIDE.FLAT).map((l) => [l.market, l.side === SIDE.LONG ? l.rawBasis : -l.rawBasis]));
       for (const p of res.positions) {
@@ -75,7 +75,7 @@ describe("the recorded world", () => {
         else { expect(p.reason).toBeTruthy(); unknown++; }
       }
       // a position the chain holds but the list does not show must be explained by a fold that is flat or broken, never silently dropped with fills present
-      const f = fillsOf(store, trader, undefined, 100, { complete: true });
+      const f = fillsOf(store, trader, undefined, 100, indexer.status());
       for (const x of f.fills) { expect(x.fundingAtoms).toBeNull(); if (x.realizedPnlAtoms === null) expect(x.realizedReason).toBeTruthy(); }
     }
     expect(checked + unknown).toBeGreaterThan(0);

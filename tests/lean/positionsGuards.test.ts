@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createApi } from "../../src/lean/api.js";
 import { Indexer } from "../../src/lean/live.js";
 import { MAGIC, RW_MARKET_SIZE, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
+import { begun } from "./begun.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { MAX_FOLD, MAX_PORTFOLIOS, REALIZED_BASIS, fillsOf, foldFills, foldOne, positionsOf, type FoldRow } from "../../src/lean/positions.js";
@@ -11,7 +12,7 @@ import { encodeBase58 } from "../../src/lib/base58.js";
 
 const key = (n: number) => { const b = new Uint8Array(32); b[0] = n; b[31] = n; return { bytes: b, b58: encodeBase58(b) }; };
 const alice = key(1), P = key(2), M = key(3), N = key(4), P2 = key(5), bob = key(6);
-const ok = { slot: 999, complete: true };
+const ok = { slot: 1_000_000, complete: true };
 const pfl = (side: number, raw: bigint, owner = alice.bytes) => { const b = new Uint8Array(RW_PORTFOLIO_SIZE), v = new DataView(b.buffer), a = RwPflOff.headerSize; v.setUint32(0, MAGIC.PORTFOLIO, true); b.set(owner, RwPflOff.owner); if (raw) { b[a + RwLegOff.active] = 1; b[a + RwLegOff.side] = side; b.set(M.bytes, a + RwLegOff.market); v.setBigUint64(a + RwLegOff.rawBasis, raw, true); } return b; };
 
 /** an RW market account with this status byte (0 active, 1 winding down, 2 resolved); no mark, so no price sample */
@@ -20,7 +21,7 @@ const LATER = 1_000_000_000; // the slot of the market read: after everything in
 
 class World {
   store = new LocalLeanStore(":memory:"); d = this.store.deps(); data = new MarketData(this.store.db, {}, [], () => 1.7e12);
-  static async make() { const w = new World(); await w.d.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never); for (const m of [M, N]) w.data.apply(m.b58, market(), LATER); return w; }
+  static async make() { const w = new World(); await begun(w.store, [M.b58, N.b58], [P.b58], alice.b58); await w.d.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never); for (const m of [M, N]) w.data.apply(m.b58, market(), LATER); return w; }
   async event(sig: string, slot: number, kind: string, o: Record<string, unknown> = {}, detail: Record<string, unknown> = {}) { await this.d.insertLeanEvents([{ signature: sig, ix_index: 0, inner_index: kind === "fill" || kind === "liquidation" ? 1_000_000 : -1, kind, slab_address: M.b58, actor: null, subject: null, amount: null, slot, block_time: null, detail, ...o } as never]); }
   async row(sig: string, slot: number | null, side: string, size: string | null, price: number | null, o: Record<string, unknown> = {}) { await this.d.insertTradeRows([{ tx_signature: sig, leg_index: 0, slab_address: M.b58, trader: alice.b58, side, size, price, fee: 0, is_liquidation: false, created_at: new Date(1.7e12 + (slot ?? 9999) * 400).toISOString(), ...o } as never]); if (slot !== null) this.store.markSeen(sig, slot); }
   async fill(sig: string, slot: number, side: string, size: string | null, price: number | null, detail: Record<string, unknown> = {}, pf = P.b58, market = M.b58) {
@@ -254,7 +255,7 @@ describe("the whole history", () => {
 describe("routes", () => {
   it("market must be an address; the old Core has no such route; /lean/fills uses the chain read", async () => {
     const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 5n);
-    const indexer = { lastPass: Date.now(), lastSlot: 200, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, staleMs: 300_000, requestsLastMinute: () => 0 };
+    const indexer = { lastPass: Date.now(), lastSlot: 200, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, status: () => ({ slot: 200, complete: true }), staleMs: 300_000, requestsLastMinute: () => 0 };
     const ask = async (coreRules: string, path: string) => {
       const srv = http.createServer(createApi({ store: w.store, data: w.data, indexer, coreRules: coreRules as never, corsOrigins: ["*"] })); await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
       try { const r = await fetch(`http://127.0.0.1:${(srv.address() as { port: number }).port}${path}`); return { code: r.status, body: (await r.json()) as any }; } finally { srv.close(); }

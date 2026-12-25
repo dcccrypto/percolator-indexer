@@ -24,7 +24,7 @@ function world(manifest: { market: string }[] = []) {
   const rpc: RpcCall = async (m, p) => {
     const seen = txs.slice(0, w.n); w.minSlots.push([m, (p[1] as any)?.minContextSlot]);
     if (m === "getSignaturesForAddress") {
-      const o = p[1] as any; w.asked.push(p[0] as string); if (!w.lenient && o.minContextSlot !== undefined && o.minContextSlot > w.listTo) throw new Error("-32016 Minimum context slot has not been reached");
+      const o = p[1] as any; w.asked.push(p[0] as string); if (!w.lenient && o.minContextSlot !== undefined && o.minContextSlot > Math.min(w.listTo, w.behind[p[0] as string] ?? Infinity)) throw new Error("-32016 Minimum context slot has not been reached");
       let l = seen.filter((t) => (t.accounts.includes(p[0] as string) || !!t.also?.includes(p[0] as string)) && t.slot <= Math.min(w.listTo, w.behind[p[0] as string] ?? Infinity) && t.slot > w.prunedTo).reverse(); if (o.before) l = l.slice(l.findIndex((t) => t.sig === o.before) + 1);
       return l.slice(0, o.limit).map((t) => ({ signature: t.sig, slot: t.slot, err: null }));
     }
@@ -53,7 +53,8 @@ function world(manifest: { market: string }[] = []) {
     return { sig: `S${id - 1}`, px: new DataView(ctx.buffer).getBigUint64(PropAmmOff.quotesBase, true), ctx };
   };
   const all = () => { w.n = txs.length; w.slot = Math.max(...txs.map((t) => t.slot)) + 1; };
-  const st = () => ({ slot: x.ix.lastSlot, complete: x.ix.complete() });
+  const st = () => x.ix.status();
+  raw(1, [dex, key(98), key(97), key(96), key(95), key(94)].map((k) => k.b58), new Uint8Array([0, 0])); // the Dex itself: the listing is whole from the start
   market(A.b58, 1); market(B.b58, 1); for (const [p, o] of [[PA, alice], [PB, bob], [PV, vic], [PO, oth]]) raw(2, [dex.b58, p.b58, o.b58], le(5));
   settings(); acc.set(A.b58, mkt(usd(100))); acc.set(B.b58, mkt(usd(100)));
   return { w, acc, txs, store, data, x, make, run, raw, market, trade, match, update, all, st, pos: (o: string) => positionsOf(store, data, o, st()), fills: (o: string) => fillsOf(store, o, undefined, 99, st(), data) };

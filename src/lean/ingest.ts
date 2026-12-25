@@ -28,7 +28,7 @@ import fs from "node:fs";
 import { decodeLeanTransaction } from "./decode.js";
 import { CORE_OP, POSITION_CHANGING_OPS, RwReqOff, keyAt, readersOf, u64 } from "./layout.js";
 import { PROP_AMM_CTX_SIZE, PROP_AMM_QUOTE, PropAmmOff, propAmmAnswer } from "./propAmm.js";
-import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
+import { keyString, leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
 import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
 
@@ -108,8 +108,25 @@ export interface IngestOptions {
   abortIfTruncated?: boolean;
   /** a signature that failed on chain (nothing to decode): the caller can remember it so it is not listed again */
   onFailedOnChain?: (signature: string, slot: number) => void;
+  /**
+   * rewrite-v1: a slot the listing of the Dex should not be behind (a slot the caller has read an account at). The listing is asked with it; a provider that cannot serve it is asked again without,
+   * and the listing then proves nothing beyond its own newest transaction.
+   */
+  dexMinSlot?: number;
+  /** after the listings, before anything is fetched: every signature this pass will read (a caller that must not forget one writes it down here), and what the listing of the Dex shows */
+  onListed?: (fresh: { signature: string; slot: number }[], dex: DexListing | null) => void;
   /** called for every decoded transaction (the CLI prints from here) */
   onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
+}
+
+/** what one listing of the Dex proves */
+export interface DexListing {
+  /** everything that names the Dex up to this slot is in the listing; null = it is empty */
+  to: number | null;
+  /** the slot of its oldest transaction */
+  from: number | null;
+  /** newest first. When one of them was known before, nothing is missing in between. */
+  signatures: string[];
 }
 
 export interface IngestReport {
@@ -138,6 +155,7 @@ export interface IngestReport {
   written: RecordLeanResult[];
 }
 
+const accountsOf = (r: ParsedTxResponseLike): Set<string | null> => new Set([...r.transaction.message.accountKeys, ...(r.meta?.loadedAddresses?.writable ?? []), ...(r.meta?.loadedAddresses?.readonly ?? [])].map(keyString));
 const noState: StateReader = () => undefined;
 const calls = (t: LeanTx) => t.instructions.flatMap((i) => [i, ...i.inner]);
 /** how many transactions of a market back a StartWindDown is looked for when a clear is not known to follow one */
@@ -156,6 +174,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   // the Dex is asked last, and what its listing does not hold yet waits (below)
   const dex = programs.coreRules && programs.dex && sources.includes(programs.dex) ? programs.dex : null, ordering = dex !== null || !programs.coreRules || !programs.dex || sources.some((s) => programs.core.has(s));
   const lists = new Map<string, Array<{ signature: string; slot: number; err: unknown }>>();
+  let dexServed = -1; // the Dex's listing came from a node that is not behind this slot
   for (const program of dex ? [...sources.filter((s) => s !== dex), dex] : sources) {
     let before: string | undefined;
     const all: Array<{ signature: string; slot: number; err: unknown }> = [];
@@ -164,7 +183,11 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const cfg: Record<string, unknown> = { limit, commitment };
       if (before) { cfg.before = before; if (programs.coreRules) cfg.minContextSlot = all[0].slot; } // a node that does not know `before` yet answers with an empty page, which would look like the start of the history
       if (opts.since) cfg.until = opts.since;
-      const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
+      let list: Array<{ signature: string; slot: number; err: unknown }> | null = null;
+      if (page === 0 && program === dex && opts.dexMinSlot !== undefined && opts.dexMinSlot > 0) {
+        try { list = await rpc("getSignaturesForAddress", [program, { ...cfg, minContextSlot: opts.dexMinSlot }]); dexServed = opts.dexMinSlot; } catch { /* behind, or the provider does not know the option: without it */ }
+      }
+      list ??= (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
       all.push(...list);
       if (list.length < limit) break;
       if (!opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
@@ -179,6 +202,11 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (opts.onListed) {
+    const d = dex ? lists.get(dex)! : null;
+    opts.onListed(ordered.filter(([s]) => !opts.skip?.(s)).map(([signature, i]) => ({ signature, slot: i.slot })),
+      d && { to: d.length ? Math.max(d[0].slot, dexServed) : null, from: d.length ? d[d.length - 1].slot : null, signatures: d.map((s) => s.signature) });
+  }
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
   /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
   const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number, headStates: StateReader): Promise<void> => {
@@ -236,6 +264,12 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (opts.stopOnFetchError) break;
       continue;
     }
+    // half an answer is no answer: without the inner instructions a trade made by another program does not show, and a transaction the Dex's listing names has the Dex among its accounts
+    if (programs.coreRules && (!resp.meta || !resp.meta.innerInstructions || (dexListed.has(signature) && !accountsOf(resp).has(dex!)))) {
+      report.fetchErrors.push({ signature, error: "getTransaction answered without the inner instructions or the accounts of the transaction" });
+      if (opts.stopOnFetchError) break;
+      continue;
+    }
     const tx = leanTxFromParsed(signature, resp);
     if (dex && !dexListed.has(signature) && tx.slot >= dexTo && calls(tx).some((i) => programs.core.has(i.programId) && i.accounts.includes(dex))) {
       report.fetchErrors.push({ signature, error: "the listing of the Dex does not show this transaction yet: older ones may be missing" });
@@ -253,7 +287,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment, opts.matcherSeen));
-      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
+      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.op === "Takeover" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);

@@ -3,6 +3,7 @@ import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApi } from "../../src/lean/api.js";
 import { foldFills, positionsOf, fillsOf, FUNDING_REASON, type FoldRow } from "../../src/lean/positions.js";
+import { begun } from "./begun.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { MAGIC, RW_MARKET_SIZE, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
@@ -20,19 +21,19 @@ const reset = () => { n = 0; };
 describe("ordering doubt is not forgotten when the position goes flat", () => {
   it("same-slot opposite fills of two transactions, then a close: no realised figure is proven", async () => {
     reset();
-    const store = new LocalLeanStore(":memory:"), deps = store.deps();
+    const store = new LocalLeanStore(":memory:"), deps = store.deps(); await begun(store, [M.b58], [pflA.b58], alice.b58);
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
     store.markSeen("a", 500); store.markSeen("b", 500);
     await deps.insertLeanEvents([fillEvent("a", 0, 500, null), fillEvent("b", 0, 500, null)]); // the decoder writes the event with every row
-    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
+    const f = fillsOf(store, alice.b58, undefined, 10, { slot: 999, complete: true }).fills;
     expect(f.every((x) => x.realizedPnlAtoms === null && /order is not known/.test(x.realizedReason ?? ""))).toBe(true);
   });
   it("a fill with no known slot is not ordered silently", async () => {
-    const store = new LocalLeanStore(":memory:"), deps = store.deps();
+    const store = new LocalLeanStore(":memory:"), deps = store.deps(); await begun(store, [M.b58], [pflA.b58], alice.b58);
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
     store.markSeen("b", 0); // no slot (a given-up transaction)
     await deps.insertLeanEvents([fillEvent("a", 0, 100, null), fillEvent("b", 0, 101, null)]);
-    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
+    const f = fillsOf(store, alice.b58, undefined, 10, { slot: 999, complete: true }).fills;
     expect(f.every((x) => x.realizedPnlAtoms === null)).toBe(true);
   });
   it("a flat fold with a chain leg that no fill explains lists the chain size, without an entry", async () => {
@@ -95,7 +96,7 @@ const trade = (sig: string, ord: number, side: string, size: number, price: numb
 const fillEvent = (sig: string, ord: number, slot: number, fee: string | null, mark?: string) => ({ signature: sig, ix_index: 0, inner_index: 1_000_000 + ord, kind: "fill", slab_address: M.b58, actor: alice.b58, subject: pflA.b58, amount: "1", slot, block_time: null, detail: { fill_ordinal: ord, fee_atoms: fee, ...(mark ? { mark_price_e6: mark } : {}) } }) as never;
 
 async function world(snapshot?: { slot: number; side: number; raw: bigint }) {
-  const store = new LocalLeanStore(":memory:"), deps = store.deps(), data = new MarketData(store.db, {}, [], () => 1_700_000_000_000);
+  const store = new LocalLeanStore(":memory:"), deps = store.deps(), data = new MarketData(store.db, {}, [], () => 1_700_000_000_000); await begun(store, [M.b58], [pflA.b58], alice.b58);
   await deps.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never);
   await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "long", 1_000_000, 110), trade("c", 2, "short", 500_000, 120)]);
   [["a", 100], ["b", 101], ["c", 102]].forEach(([s, sl]) => store.markSeen(s as string, sl as number));
@@ -141,7 +142,7 @@ describe("positions", () => {
 describe("fills", () => {
   it("realised profit, measured fee and the taker's share, funding null with its reason", async () => {
     const { store } = await world();
-    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
+    const f = fillsOf(store, alice.b58, undefined, 10, { slot: 999, complete: true }).fills;
     expect(f.map((x) => x.sig)).toEqual(["c", "b", "a"]);
     const [c, b, a] = f;
     expect(c.realizedPnlAtoms).toBe("7500000"); expect(c.feeAtoms).toBe("0"); expect(c.feeTakerAtoms).toBe("0");
@@ -150,16 +151,16 @@ describe("fills", () => {
     for (const x of f) { expect(x.fundingAtoms).toBeNull(); expect(x.fundingReason).toBe(FUNDING_REASON); }
   });
   it("both sides charged: exactly two fees, the taker's is half", async () => {
-    const store = new LocalLeanStore(":memory:"), deps = store.deps();
+    const store = new LocalLeanStore(":memory:"), deps = store.deps(); await begun(store, [M.b58], [pflA.b58], alice.b58);
     await deps.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never);
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100)]); store.markSeen("a", 100);
     await deps.insertLeanEvents([fillEvent("a", 0, 100, "200000", "100000000")]);
-    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills[0];
+    const f = fillsOf(store, alice.b58, undefined, 10, { slot: 999, complete: true }).fills[0];
     expect(f.feeAtoms).toBe("200000"); expect(f.feeTakerAtoms).toBe("100000");
   });
   it("no realised figure while the history is not whole", async () => {
     const { store } = await world();
-    const f = fillsOf(store, alice.b58, undefined, 10, { complete: false }).fills;
+    const f = fillsOf(store, alice.b58, undefined, 10, { slot: 999, complete: false }).fills;
     expect(f.every((x) => x.realizedPnlAtoms === null && /catching up/.test(x.realizedReason ?? ""))).toBe(true);
   });
 });
@@ -169,7 +170,7 @@ afterEach(() => { for (const s of servers.splice(0)) s.close(); });
 describe("routes", () => {
   it("GET /lean/positions and /lean/fills; a bad trader is a 400", async () => {
     const { store, data } = await world();
-    const indexer = { lastPass: Date.now(), lastSlot: 200, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, staleMs: 300_000, requestsLastMinute: () => 0 };
+    const indexer = { lastPass: Date.now(), lastSlot: 200, passes: 1, lastErr: "", behind: false, socket: null, complete: () => true, status: () => ({ slot: 200, complete: true }), staleMs: 300_000, requestsLastMinute: () => 0 };
     const srv = http.createServer(createApi({ store, data, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"] })); servers.push(srv);
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
     const port = (srv.address() as { port: number }).port;

@@ -54,12 +54,20 @@ interface Fill {
   detail: Record<string, unknown>;
 }
 
-/** Returns a function that decodes `l` and answers true, or answers false for the ops decode.ts reads itself. */
-export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
-  const { tx, programs, out } = c;
+export interface RewriteHandlers {
+  /** decodes `l` and answers true, or answers false for the ops decode.ts reads itself */
+  handle: (l: Loc) => boolean;
+  /** the markets for which something was written about this instruction: a row, a marker, or a proof that nothing moved. decode.ts leaves a marker for every other market it may have moved a position in. */
+  told: ReadonlyMap<Loc, ReadonlySet<string>>;
+  tell: (l: Loc, market: string) => void;
+}
+export function rewriteCoreHandlers(c: RewriteContext): RewriteHandlers {
+  const { tx, programs, out } = c, told = new Map<Loc, Set<string>>();
+  const tell = (l: Loc, market: string) => { const s = told.get(l); if (s) s.add(market); else told.set(l, new Set([market])); };
 
   const fill = (f: Fill): void => {
     const ordinal = c.nextFill();
+    tell(f.l, f.market);
     let fee = c.feeOf(f.market);
     if (fee.atoms === null) {
       // a market without a trade fee needs no measurement
@@ -255,7 +263,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const none = results.every((r) => r === "unchanged");
     markets.forEach((slab, i) => {
       const r = results[i];
-      if (r === "row" || (r === "unchanged" && !none)) return;
+      if (r === "row" || (r === "unchanged" && !none)) return tell(l, slab);
       c.unresolved(l, "Liquidate", r === "shared" ? SHARED : r === "unknown" ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab, portfolios: [portfolio] } });
     });
   }
@@ -267,7 +275,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     if (asked.length !== 1) return void c.unresolved(l, "Liquidate", `takeover of unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`, false, { scope: { slab: null, portfolios: [loser, takerPfl] } });
     const { market, qty } = asked[0];
     const r = closedPosition(l, loser, market, { dex, mode: "takeover", requested_qty: qty.toString(), takeover_portfolio: takerPfl, takeover_owner: taker }, qty);
-    if (r !== "row") c.unresolved(l, "Liquidate", r === "shared" ? SHARED : r === "unknown" ? "takeover: portfolio before/after or market state not available" : "takeover: the position did not shrink", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
+    // an op name of its own: a takeover hands contracts over and cuts nobody (Takeover.lean, fill at the mark), so an unread one is about these two portfolios only
+    if (r === "row") tell(l, market);
+    else c.unresolved(l, "Takeover", r === "shared" ? SHARED : r === "unknown" ? "takeover: portfolio before/after or market state not available" : "takeover: the position did not shrink", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
   }
 
   function createMarket(l: Loc): void {
@@ -319,7 +329,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     });
   }
 
-  return (l: Loc): boolean => {
+  const handle = (l: Loc): boolean => {
     const a = l.ix.accounts;
     switch (l.ix.data[0]) {
       case RW_CORE_OP.InitDex: // data [0, allowFreeze]
@@ -353,4 +363,5 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
         return false;
     }
   };
+  return { handle, told, tell };
 }

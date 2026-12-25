@@ -20,11 +20,11 @@ type Tx = { sig: string; slot: number; accounts: string[]; data: Uint8Array; inn
 function world() {
   const txs: Tx[] = [], acc = new Map<string, Uint8Array>();
   /** what the nodes of the RPC pool show: `listTo` / `readAt` = a node that is behind; `prunedTo` = signatures up to there are not listed any more */
-  const w = { n: 0, slot: 0, listTo: Infinity, readAt: null as null | { slot: number; acc: Map<string, Uint8Array> }, prunedTo: -1, /** one address whose listing comes from a node that is behind */ behind: {} as Record<string, number>, sources: [] as string[], minSlots: [] as [string, number | undefined][], asked: [] as string[], /** a provider that does not know minContextSlot */ lenient: false, pollMs: 1000 };
+  const w = { n: 0, slot: 0, listTo: Infinity, readAt: null as null | { slot: number; acc: Map<string, Uint8Array> }, prunedTo: -1, /** one address whose listing comes from a node that is behind */ behind: {} as Record<string, number>, sources: [] as string[], minSlots: [] as [string, number | undefined, unknown][], asked: [] as string[], /** a provider that does not know minContextSlot */ lenient: false, pollMs: 1000 };
   const rpc: RpcCall = async (m, p) => {
-    const seen = txs.slice(0, w.n); w.minSlots.push([m, (p[1] as any)?.minContextSlot]);
+    const seen = txs.slice(0, w.n); w.minSlots.push([m, (p[1] as any)?.minContextSlot, p[0]]);
     if (m === "getSignaturesForAddress") {
-      const o = p[1] as any; w.asked.push(p[0] as string); if (!w.lenient && o.minContextSlot !== undefined && o.minContextSlot > w.listTo) throw new Error("-32016 Minimum context slot has not been reached");
+      const o = p[1] as any; w.asked.push(p[0] as string); if (!w.lenient && o.minContextSlot !== undefined && o.minContextSlot > Math.min(w.listTo, w.behind[p[0] as string] ?? Infinity)) throw new Error("-32016 Minimum context slot has not been reached");
       let l = seen.filter((t) => (t.accounts.includes(p[0] as string) || !!t.also?.includes(p[0] as string)) && t.slot <= Math.min(w.listTo, w.behind[p[0] as string] ?? Infinity) && t.slot > w.prunedTo).reverse(); if (o.before) l = l.slice(l.findIndex((t) => t.sig === o.before) + 1);
       return l.slice(0, o.limit).map((t) => ({ signature: t.sig, slot: t.slot, err: null }));
     }
@@ -53,7 +53,8 @@ function world() {
     return { sig: `S${id - 1}`, px: new DataView(ctx.buffer).getBigUint64(PropAmmOff.quotesBase, true), ctx };
   };
   const all = () => { w.n = txs.length; w.slot = Math.max(...txs.map((t) => t.slot)) + 1; };
-  const st = () => ({ slot: x.ix.lastSlot, complete: x.ix.complete() });
+  const st = () => x.ix.status();
+  raw(1, [dex, key(98), key(97), key(96), key(95), key(94)].map((k) => k.b58), new Uint8Array([0, 0])); // the Dex itself: the listing is whole from the start
   market(A.b58, 1); market(B.b58, 1); for (const [p, o] of [[PA, alice], [PB, bob], [PV, vic], [PO, oth]]) raw(2, [dex.b58, p.b58, o.b58], le(5));
   settings(); acc.set(A.b58, mkt(usd(100))); acc.set(B.b58, mkt(usd(100)));
   return { w, acc, txs, store, data, x, make, run, raw, market, trade, match, update, all, st, pos: (o: string) => positionsOf(store, data, o, st()), fills: (o: string) => fillsOf(store, o, undefined, 99, st(), data) };
@@ -105,7 +106,7 @@ describe("rev593c", () => {
   it("C6 a market address used again (CloseMarket, then CreateMarket with the same key): the old position lives on, the fee is the old one", async () => {
     const w = world(); w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); await step(w);
     w.acc.set(A.b58, mkt(usd(100), { status: 1 })); w.raw(300, [A.b58], le(14)); w.raw(301, [A.b58, PA.b58], le(13)); w.acc.set(PA.b58, pfl(alice.bytes, [])); await step(w, 20); expect(w.pos(alice.b58).positions[0].size).toBeNull();
-    w.raw(302, [A.b58], le(16)); w.raw(303, [A.b58, key(51).b58], le(26)); w.acc.delete(A.b58); await step(w, 20); expect(w.pos(alice.b58).positions).toEqual([]);
+    w.raw(302, [A.b58], le(16)); w.raw(303, [A.b58, key(51).b58], le(26)); w.acc.delete(A.b58); await step(w, 20); w.w.slot = 320; await w.run(20); expect(w.pos(alice.b58).positions).toEqual([]); // read empty at two slots
     w.market(A.b58, 400, 50n); w.acc.set(A.b58, mkt(usd(200), { fee: 50n })); w.match(401, A.b58, PV.b58, vic.b58, true, M1, usd(200)); w.acc.set(PV.b58, pfl(vic.bytes, [[A.bytes, M1]])); await step(w);
     const p = w.pos(alice.b58).positions, f = w.fills(vic.b58).fills[0]; show("C6", { p, fee: f.feeTakerAtoms });
     expect.soft(p.filter((x) => x.size !== null || x.entryPriceE6 !== null)).toEqual([]); expect.soft([null, "1000000"]).toContain(f.feeTakerAtoms); // 200 x 50 bps
@@ -146,11 +147,11 @@ describe("rev593c, neighbours", () => {
     const w = world(); w.raw(5, [dex.b58, PO.b58, oth.b58], le(6, 1n)); await step(w); const before = new Map([...w.acc].map(([k, v]) => [k, Uint8Array.from(v)]));
     w.update(9, 500n); const t = w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.match(11, B.b58, PB.b58, bob.b58, true, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]]));
     w.w.readAt = { slot: 8, acc: before }; await step(w); w.w.readAt = null; await w.run(); expect(t.px).toBe(usd(105));
-    expect([undefined, "105000000"]).toContain(w.fills(alice.b58).fills[0]?.priceE6); expect(w.w.minSlots).toContainEqual(["getMultipleAccounts", 10]);
+    expect([undefined, "105000000"]).toContain(w.fills(alice.b58).fills[0]?.priceE6); expect(w.w.minSlots.map(([m, s]) => [m, s])).toContainEqual(["getMultipleAccounts", 10]);
   });
   it("1e both listings of a matcher trade are asked at the slot of the account read", async () => {
     const w = world(); await step(w); w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.match(11, B.b58, PB.b58, bob.b58, true, M1, usd(100)); w.w.minSlots.length = 0; await step(w);
-    expect(w.w.minSlots.filter(([m, s]) => m === "getSignaturesForAddress" && s !== undefined).map(([, s]) => s)).toEqual([12, 12, 12]); // ctx and owner for the first (overwritten), ctx for the second
+    expect(w.w.minSlots.filter(([m, s, a]) => m === "getSignaturesForAddress" && a !== dex.b58 && s !== undefined).map(([, s]) => s)).toEqual([12, 12, 12]); // ctx and owner for the first (overwritten), ctx for the second
     expect(w.fills(alice.b58).fills[0].priceE6).toBe("100000000");
   });
   it("1f bytes from before the trade that carry its number (somebody asked for a quote with it), read or pushed", async () => {
@@ -173,7 +174,7 @@ describe("rev593c, neighbours", () => {
   });
   it("2d the second read does not wait for the next pass", async () => {
     const w = world(); await step(w); w.w.pollMs = 1e9; w.x.ix = w.make(); w.w.readAt = { slot: 5, acc: new Map(w.acc) }; w.trade(20, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); await step(w, 2); expect(w.x.ix.passes).toBe(1); expect(w.data.snapshot(PA.b58)).toBeNull();
-    w.w.readAt = null; await w.run(3); expect(w.x.ix.passes).toBe(1); expect(w.pos(alice.b58).positions[0]).toMatchObject({ source: "stored-read", readSlot: 21, entryPriceE6: "100000000" });
+    w.w.readAt = null; await w.run(1); expect(w.x.ix.passes).toBe(1); expect(w.data.snapshot(PA.b58)?.slot).toBe(21); await w.run(2); expect(w.pos(alice.b58).positions[0]).toMatchObject({ source: "stored-read", readSlot: 21, entryPriceE6: "100000000" });
   });
   it("2b a stale read left in the database by older code is not the state before a takeover", async () => {
     const w = world(); for (const s of [10, 20]) w.trade(s, A.b58, PV.b58, vic.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(PV.b58, pfl(vic.bytes, [[A.bytes, 2n * M1]])); await step(w);
@@ -188,13 +189,13 @@ describe("rev593c, neighbours", () => {
   it("3a another source is ahead of the Dex's listing: its trade waits for the older ones", async () => {
     const w = world(); w.w.sources = [lau]; w.x.ix = w.make(); w.trade(10, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); await step(w);
     w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.txs[w.txs.length - 1].also = [lau]; // flat at 20, then 1.0 at 140
-    w.w.behind = { [dex.b58]: 15 }; w.w.asked.length = 0; await step(w); expect(w.w.asked.slice(0, 2)).toEqual([lau, dex.b58]); const early = w.pos(alice.b58); expect(early.positions[0].entryPriceE6).toBe("100000000"); expect(early.throughSlot).toBeLessThan(20); // as of that slot; not the 120 of both buys
+    w.w.behind = { [dex.b58]: 15 }; w.w.asked.length = 0; await step(w); expect(w.w.asked.slice(0, 2)).toEqual([lau, dex.b58]); const early = w.pos(alice.b58); expect(early.positions[0].entryPriceE6).toBeNull(); expect(early.complete).toBe(false); expect(early.throughSlot).toBeLessThan(20); // the trade of slot 30 is known and not read: neither 100 nor the 120 of both buys
     w.w.behind = {}; await w.run(); expect(w.pos(alice.b58).positions[0]).toMatchObject({ entryPriceE6: "140000000", size: "1000000" });
   });
   it("3b the Launcher poll does not record a trade ahead of the Dex", async () => {
     const w = world(); w.trade(10, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); await step(w);
     w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.txs[w.txs.length - 1].also = [lau]; w.market(key(33).b58, 31); w.txs[w.txs.length - 1].also = [lau]; w.all();
-    await w.x.ix.pass([lau], true); expect(w.pos(alice.b58).positions[0].entryPriceE6).toBe("100000000"); expect(w.store.markets(10)).toHaveLength(3); // the new market is what the poll is for
+    await w.x.ix.pass([lau], true); expect(w.pos(alice.b58).positions[0].entryPriceE6).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false); expect(w.store.markets(10)).toHaveLength(3); // the new market is what the poll is for
     await w.run(); expect(w.pos(alice.b58).positions[0].entryPriceE6).toBe("140000000");
   });
   it("3c a later page of a listing is asked at the slot of the first: a node that does not know the cursor answers with nothing", async () => {
@@ -210,7 +211,8 @@ describe("rev593c, neighbours", () => {
     for (const how of ["dex", "number", "closed"] as const) {
       const w = world(); w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); await step(w); expect(w.fills(alice.b58).fills[0].feeTakerAtoms).toBe("100000"); expect(w.pos(alice.b58).positions[0].size).toBe("1000000");
       const again = mkt(usd(200)); if (how === "dex") again.set(key(66).bytes, RwMktOff.dex); if (how === "number") new DataView(again.buffer).setBigUint64(RwMktOff.marketId, 7n, true);
-      if (how === "closed") w.data.apply(A.b58, null, 300); w.data.apply(A.b58, { data: again, owner: core.b58 }, 400); w.data.flush(); // cleared in between, in a wind-down that no read showed
+      if (how === "closed") { for (const s of [300, 301]) w.data.apply(A.b58, null, s); new DataView(again.buffer).setBigUint64(RwMktOff.marketId, 7n, true); } // (the same number in the same dex is the same market: CreateMarket.lean never gives one twice)
+      w.data.apply(A.b58, { data: again, owner: core.b58 }, 400); w.data.flush(); // cleared in between, in a wind-down that no read showed
       const p = w.pos(alice.b58).positions, f = w.fills(alice.b58); expect(p.every((x) => x.size === null && x.entryPriceE6 === null && /more than one market/.test(x.reason!))).toBe(true); expect(p).toHaveLength(how === "closed" ? p.length : 1);
       expect(f.fills[0]).toMatchObject({ realizedPnlAtoms: null, feeTakerAtoms: null, feeAtoms: null }); expect(f.complete).toBe(false);
       w.data.apply(A.b58, { data: again, owner: core.b58 }, 401); w.data.flush(); const same = new MarketData(w.store.db); expect(same.identity(A.b58).reused).toBe(true); // kept over a restart

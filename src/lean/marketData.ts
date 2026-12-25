@@ -34,9 +34,11 @@ interface State {
   mark: string;
   status: number;
   closed?: boolean;
+  /** the account was not there in one read, at this slot: one empty answer closes nothing, a second one at a later slot does */
+  empty?: number;
   /** Core's number of the market (never given twice in a dex) and its dex: another pair at the same address is another market */
   id?: string; dex?: string;
-  /** two markets were seen at this address: the first was closed (Op 26 empties the account) and the address used again (Op 2) */
+  /** two markets were seen at this address: the first was closed (Op 26 empties the account) and the address used again (Op 2; CreateMarket.lean gives every market the next number) */
   reused?: boolean;
   kLong: string; kShort: string; oiLong: string; oiShort: string; rawLong: string; rawShort: string;
   oracleAuth: string;
@@ -143,7 +145,7 @@ export class MarketData {
   apply(key: string, acc: Account | null, slot: number): void {
     if (!acc) {
       const s = this.states.get(key);
-      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot });
+      if (s && !s.closed && slot > (s.empty ?? s.slot)) this.save(key, s.empty === undefined ? { ...s, empty: slot } : { ...s, closed: true, slot, empty: undefined });
       return;
     }
     const b = acc.data;
@@ -192,11 +194,11 @@ export class MarketData {
     const now = this.now();
     const mark = u64(b, RwMktOff.markPrice), oracleSlot = Number(u64(b, RwMktOff.lastOracleSlot));
     const word = (o: number) => u64(b, o).toString();
-    const id = word(RwMktOff.marketId), dex = keyAt(b, RwMktOff.dex), reused = !!prev && (prev.closed || (prev.id !== undefined && (prev.id !== id || prev.dex !== dex)));
+    const id = word(RwMktOff.marketId), dex = keyAt(b, RwMktOff.dex), reused = !!prev && (prev.id === undefined ? !!prev.closed : prev.id !== id || prev.dex !== dex); // the same number in the same dex is the same market, whatever a read in between answered
     const next: State = {
       ...(prev ?? { firstMs: now, sampleMs: 0 }),
       id, dex, ...(reused ? { reused: true } : {}), // once true it stays (`...prev`)
-      slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], activeSlot: b[RwMktOff.status] === 0 ? slot : lastActive(prev), closed: false, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
+      slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], activeSlot: b[RwMktOff.status] === 0 ? slot : lastActive(prev), closed: false, empty: undefined, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
       kLong: word(MARKET_EXT.kLong), kShort: word(MARKET_EXT.kShort), oiLong: word(MARKET_EXT.oiLong), oiShort: word(MARKET_EXT.oiShort), rawLong: word(MARKET_EXT.rawLong), rawShort: word(MARKET_EXT.rawShort),
     };
     if (mark > 0n && (!prev || oracleSlot > prev.oracleSlot)) {
@@ -235,7 +237,7 @@ export class MarketData {
   activity(market: string): { state: "active" | "winding-down" | "ended" | "unread"; activeSlot: number } {
     const s = this.states.get(market);
     if (!s) return { state: "unread", activeSlot: -1 };
-    return { state: s.closed || s.status >= 2 ? "ended" : s.status === 0 ? "active" : "winding-down", activeSlot: lastActive(s) ?? -1 };
+    return { state: s.closed || s.status >= 2 ? "ended" : s.empty !== undefined ? "unread" : s.status === 0 ? "active" : "winding-down", activeSlot: lastActive(s) ?? -1 };
   }
 
   /** which market the last read showed at this address, and whether an earlier read showed another one */

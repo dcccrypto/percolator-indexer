@@ -12,7 +12,7 @@ import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
 /** the rules by which fills and liquidations are recorded; a new value = the rows of an existing store are not trusted by positions.ts */
-const RULES = "r593c";
+const RULES = "r593d";
 /** inner_index of the marker of a transaction that could not be read again */
 const LOST_INNER = 3_000_000;
 
@@ -30,6 +30,8 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_slab ON lean_events (slab_address, slot);
       CREATE TABLE IF NOT EXISTS lp_vault_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index));
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
+      CREATE TABLE IF NOT EXISTS listed (one INTEGER PRIMARY KEY CHECK (one=1), slot INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS unread (signature TEXT PRIMARY KEY, slot INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS reread (signature TEXT PRIMARY KEY, slot INTEGER, block_time TEXT);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
     this.migrate();
@@ -57,6 +59,7 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_kind_slab ON lean_events (kind, slab_address, slot DESC);
       CREATE INDEX IF NOT EXISTS trades_trader_slab ON trades (trader, slab_address, created_at DESC, tx_signature DESC, leg_index DESC);
       CREATE INDEX IF NOT EXISTS ev_open_owner ON lean_events (actor, subject) WHERE kind='portfolio_open';
+      CREATE INDEX IF NOT EXISTS ev_open_pfl ON lean_events (subject, slot, signature) WHERE kind='portfolio_open';
       CREATE INDEX IF NOT EXISTS ev_leg_moves ON lean_events (subject) WHERE kind IN ('dead_leg_cleared','resolved_claim','rc_split','rc_drain');
       CREATE INDEX IF NOT EXISTS ev_short_owner ON lean_events (json_extract(row,'$.detail.short_owner'), json_extract(row,'$.detail.short_portfolio')) WHERE kind='fill';
       CREATE INDEX IF NOT EXISTS ev_short_pfl ON lean_events (json_extract(row,'$.detail.short_portfolio'), slab_address, slot, subject) WHERE kind='fill';
@@ -77,6 +80,8 @@ export class LocalLeanStore {
     const cols = (this.db.prepare("PRAGMA table_info(trades)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("kind")) this.db.exec("ALTER TABLE trades ADD COLUMN kind TEXT");
     const m = (this.db.prepare("PRAGMA table_info(markets)").all() as { name: string }[]).map((c) => c.name);
+    // who recorded the transaction: code that does not know this column leaves it empty (a rollback, then this version again)
+    if (!(this.db.prepare("PRAGMA table_info(seen)").all() as { name: string }[]).some((c) => c.name === "rules")) this.db.exec("ALTER TABLE seen ADD COLUMN rules TEXT");
     if (!m.includes("indexed_at")) this.db.exec("ALTER TABLE markets ADD COLUMN indexed_at INTEGER NOT NULL DEFAULT 0");
   }
   /**
@@ -88,14 +93,18 @@ export class LocalLeanStore {
    * `liquidation_scope_v3`, the same way: an older decoder dropped the markets of a multi-market Liquidate whose outcome it did not know, and kept one marker of several. Those
    * transactions are decoded again; their rows stay (the writers are idempotent) and the missing markers are added. A new store has nothing to repair.
    * The rows themselves may be wrong too: older code priced matcher trades and sized liquidations from states it had not shown to be theirs, and a row is never rewritten. `exact_after_slot` is the
-   * newest slot of the store when this code first opened it: positions.ts gives no figure that rests on such a row up to there.
+   * newest slot of the store when this code first opened it: proof.ts trusts no such row up to there. The same when older code wrote to the store in between (`seen.rules`).
    */
   startReread(): boolean {
-    const done = this.getMeta("liquidation_scope_v3")?.startsWith(RULES) ?? false;
+    const foreign = (this.db.prepare("SELECT MAX(slot) s FROM seen WHERE rules IS NOT ?").get(RULES) as { s: number | null }).s;
+    const done = (this.getMeta("liquidation_scope_v3")?.startsWith(RULES) ?? false) && foreign === null;
     if (!done) {
       if (!this.hasHistory()) this.setMeta("liquidation_scope_v3", `${RULES} ${new Date().toISOString()}`);
       else {
-        if (!this.getMeta("exact_after_slot")?.startsWith(RULES)) this.setMeta("exact_after_slot", `${RULES} ${(this.db.prepare("SELECT MAX(COALESCE((SELECT MAX(slot) FROM seen),0),COALESCE((SELECT MAX(slot) FROM lean_events),0)) s").get() as { s: number }).s}`);
+        const mine = this.getMeta("exact_after_slot")?.startsWith(RULES) ?? false;
+        if (!mine || foreign !== null) this.setMeta("exact_after_slot", `${RULES} ${(this.db.prepare("SELECT MAX(COALESCE((SELECT MAX(slot) FROM seen),0),COALESCE((SELECT MAX(slot) FROM lean_events),0)) s").get() as { s: number }).s}`);
+        this.db.prepare("UPDATE seen SET rules=? WHERE rules IS NOT ?").run(RULES, RULES); // the slot covers them now
+        this.deleteMeta("liquidation_scope_v3"); // until the re-read is finished
         this.hold("'liquidation','unresolved_fill'");
         this.db.exec("DELETE FROM seen WHERE signature IN (SELECT DISTINCT signature FROM lean_events WHERE kind IN ('liquidation','unresolved_fill'))");
         if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
@@ -180,10 +189,33 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
+  /** read before, or listed before (missing, or waiting to be decoded again) */
+  known(sig: string): boolean { return this.seen(sig) || !!this.st("SELECT 1 FROM unread WHERE signature=?1 UNION ALL SELECT 1 FROM reread WHERE signature=?1").get(sig); }
   markSeen(sig: string, slot: number): void {
-    this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot);
+    this.st("INSERT OR IGNORE INTO seen (signature, slot, rules) VALUES (?,?,?)").run(sig, slot, RULES);
     if (slot > 0 && Number(this.st(`DELETE FROM lean_events WHERE signature=? AND ix_index=-1 AND inner_index=${LOST_INNER}`).run(sig).changes) > 0) this.version++;
   }
+  /** transactions that are known to exist and could not be read yet: kept over a restart, so that the process that comes back knows what it is missing */
+  unread(): { signature: string; slot: number }[] { return this.st("SELECT signature, slot FROM unread").all() as { signature: string; slot: number }[]; }
+  /** in one database transaction: the slot up to which the Dex's listing was whole, and what in it is not read */
+  saveProgress(listedTo: number, unread: readonly { signature: string; slot: number }[]): void {
+    this.db.exec("SAVEPOINT progress");
+    try {
+      if (listedTo > this.listedTo()) this.st("INSERT INTO listed (one, slot) VALUES (1, ?) ON CONFLICT(one) DO UPDATE SET slot=excluded.slot").run(listedTo);
+      this.db.exec("DELETE FROM unread"); for (const u of unread) this.st("INSERT INTO unread (signature, slot) VALUES (?,?)").run(u.signature, u.slot);
+      this.db.exec("RELEASE progress");
+    } catch (e) { this.db.exec("ROLLBACK TO progress; RELEASE progress"); throw e; }
+  }
+  /** everything that names the Dex up to this slot was listed at some time; -1 = never */
+  listedTo(): number { return (this.st("SELECT slot FROM listed").get() as { slot: number } | undefined)?.slot ?? -1; }
+  /** the RPC does not list the transactions after `after` any more: whatever they did, to whomever, is not known. A marker without market and portfolio, like the ones of finishReread(). */
+  markGap(after: number, before: number): void {
+    const signature = `gap:${after}-${before}`, detail = { op: "Liquidate", reason: `the RPC does not list the transactions between slot ${after} and slot ${before} any more` }, at = new Date().toISOString();
+    const row = { signature, ix_index: -1, inner_index: LOST_INNER, kind: "unresolved_fill", slab_address: null, actor: null, subject: null, amount: null, detail, slot: after + 1, block_time: at };
+    if (Number(this.st("INSERT OR IGNORE INTO lean_events (signature,ix_index,inner_index,kind,slab_address,slot,block_time,row) VALUES (?,-1,?,'unresolved_fill',NULL,?,?,?)").run(signature, LOST_INNER, after + 1, at, JSON.stringify(row)).changes) > 0) this.version++;
+  }
+  /** the newest slot of a recorded transaction; -1 = none */
+  newestSeen(): number { return (this.st("SELECT MAX(slot) s FROM seen").get() as { s: number | null }).s ?? -1; }
   /** did this transaction leave an event of something that moves positions, or may have? */
   moved(sig: string): boolean { return !!this.st("SELECT 1 FROM lean_events WHERE signature=? AND kind IN ('fill','liquidation','dead_leg_cleared','resolved_claim','rc_split','rc_drain','unresolved_fill') LIMIT 1").get(sig); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */

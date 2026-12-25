@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { foldFills, positionsOf, fillsOf, type FoldRow } from "../../src/lean/positions.js";
+import { begun } from "./begun.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { Indexer } from "../../src/lean/live.js";
@@ -11,14 +12,14 @@ const T = (sig: string, side: string, size: number, price: number, o: any = {}) 
 const F = (sig: string, slot: number, o: any = {}, d: any = {}) => ({ signature: sig, ix_index: 0, inner_index: 1_000_000, kind: "fill", slab_address: M.b58, actor: alice.b58, subject: P.b58, amount: "1", slot, block_time: null, detail: { fill_ordinal: 0, fee_atoms: null, ...d }, ...o }) as never;
 const pfl = (side: number, raw: bigint) => { const b = new Uint8Array(RW_PORTFOLIO_SIZE), v = new DataView(b.buffer); v.setUint32(0, MAGIC.PORTFOLIO, true); b.set(alice.bytes, RwPflOff.owner); const a = RwPflOff.headerSize; b[a + RwLegOff.active] = 1; b[a + RwLegOff.side] = side; b.set(M.bytes, a + RwLegOff.market); v.setBigUint64(a + RwLegOff.rawBasis, raw, true); return b; };
 async function mk(tr: [string, string, number, number, number | null][], evs: never[] = []) {
-  const store = new LocalLeanStore(":memory:"), d = store.deps(), data = new MarketData(store.db, {}, [], () => 1.7e12);
+  const store = new LocalLeanStore(":memory:"), d = store.deps(), data = new MarketData(store.db, {}, [], () => 1.7e12); await begun(store, [M.b58], [P.b58], alice.b58);
   await d.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never);
   await d.insertTradeRows(tr.map(([s, side, q, p]) => T(s, side, q, p)));
   for (const [s, , , , slot] of tr) if (slot !== null) store.markSeen(s, slot);
   await d.insertLeanEvents([...tr.map(([s, , , , slot]) => F(s, slot ?? 0)), ...evs]);
   return { store, data };
 }
-const st = { slot: 999, complete: true };
+const st = { slot: 1_000_000, complete: true };
 const show = (l: string, x: unknown) => console.log(l, JSON.stringify(x));
 const fills = (s: LocalLeanStore) => fillsOf(s, alice.b58, undefined, 100, st).fills.map((x) => ({ sig: x.sig, pnl: x.realizedPnlAtoms, why: x.realizedReason, fee: x.feeTakerAtoms }));
 const pos = (s: LocalLeanStore, d: MarketData | null) => positionsOf(s, d, alice.b58, st).positions.map((p) => ({ size: p.size, side: p.side, entry: p.entryPriceE6, proof: p.proof }));
@@ -34,9 +35,9 @@ describe("rev593: each must be null, or right", () => {
     store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x"); store.setMeta("skipped:b", "null"); store.markSeen("b", 0);
     const now = 1.7e12; store.setMeta("lastSkip", String(now - 86_400_001));
     const ix = new Indexer({ store, rpc: async () => null, programs: { core: new Set() } as never, sources: [], pollMs: 1, now: () => now }); ix.lastPass = now;
-    show("R2", { skipped: store.skipped(), complete: ix.complete(), f: fillsOf(store, alice.b58, undefined, 9, { complete: ix.complete() }).fills[0].realizedPnlAtoms });
+    show("R2", { skipped: store.skipped(), complete: ix.complete(), f: fillsOf(store, alice.b58, undefined, 9, { slot: 999, complete: ix.complete() }).fills[0].realizedPnlAtoms });
     // the repro asked for complete() === false; complete() also gates the rolling 24 h volumes, for which a gap older than a day is over. What must not be proven is the fold:
-    const f = fillsOf(store, alice.b58, undefined, 9, { complete: ix.complete() }), p = positionsOf(store, null, alice.b58, { slot: 1, complete: ix.complete() });
+    const f = fillsOf(store, alice.b58, undefined, 9, { slot: 999, complete: ix.complete() }), p = positionsOf(store, null, alice.b58, { slot: 1, complete: ix.complete() });
     expect(f.complete).toBe(false); expect(p.complete).toBe(false);
     for (const x of f.fills) { expect(x.realizedPnlAtoms).toBeNull(); expect(x.realizedReason).toMatch(/given up on/); }
   });
@@ -77,7 +78,7 @@ describe("rev593: each must be null, or right", () => {
   });
   it("R8 one wallet, two portfolios in one market: hedge legs are netted", async () => {
     const { store } = await mk([["a", "long", 1e6, 100, 100]]);
-    await store.deps().insertTradeRows([T("b", "short", 1e6, 120)]); store.markSeen("b", 101); await store.deps().insertLeanEvents([F("b", 101, { subject: P2.b58 })]);
+    await store.deps().insertTradeRows([T("b", "short", 1e6, 120)]); store.markSeen("b", 101); await store.deps().insertLeanEvents([F("b", 101, { subject: P2.b58 }), F("open2", 1, { kind: "portfolio_open", slab_address: null, subject: P2.b58 })]);
     show("R8", { f: fills(store), p: pos(store, null) }); // the repro asked for null; folded per portfolio the right answer is known: both fills only opened, and there are two positions
     expect(fills(store).map((x) => x.pnl)).toEqual(["0", "0"]);
     expect(pos(store, null).map((p) => `${p.side} ${p.size} ${p.entry}`).sort()).toEqual(["long 1000000 100000000", "short 1000000 120000000"]);
@@ -110,7 +111,7 @@ describe("rev593: each must be null, or right", () => {
   });
   it("perf: one trader with many fills in a 100k-trade database", async () => {
     for (const n of [2_000, 20_000, 100_000]) {
-      const store = new LocalLeanStore(":memory:"), d = store.deps(); store.db.exec("BEGIN");
+      const store = new LocalLeanStore(":memory:"), d = store.deps(); await begun(store, [M.b58], [P.b58], alice.b58); store.db.exec("BEGIN");
       for (let i = 0; i < n; i++) { await d.insertTradeRows([T(`s${i}`, i % 2 ? "short" : "long", 1000, 100)]); store.markSeen(`s${i}`, i + 1); await d.insertLeanEvents([F(`s${i}`, i + 1)]); }
       store.db.exec("COMMIT; ANALYZE");
       const best = (f: () => void) => { let b = 1e9; for (let k = 0; k < 4; k++) { const t = performance.now(); f(); b = Math.min(b, performance.now() - t); } return Math.round(b); };

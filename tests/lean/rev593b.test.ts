@@ -39,7 +39,8 @@ function world() {
     txs.push({ sig: `S${id}`, slot, accounts: [dex.b58, p, o, PO.b58, mret.b58, ctxk.b58, key(122).b58, m], data: le(23, 0, buys ? 1 : 0, q, px), inner: [{ programId: mret.b58, accounts: [ctxk.b58], data: encodeBase58(req), stackHeight: 2 }] }); return `S${id++}`;
   };
   const all = () => { w.n = txs.length; w.slot = Math.max(...txs.map((t) => t.slot)) + 1; };
-  const st = () => ({ slot: ix.lastSlot, complete: ix.complete() });
+  const st = () => ix.status();
+  raw(1, [dex, key(98), key(97), key(96), key(95), key(94)].map((k) => k.b58), new Uint8Array([0, 0])); // the Dex itself: the listing is whole from the start
   market(A.b58, 1); market(B.b58, 1); open(PA.b58, alice.b58, 2); open(PB.b58, bob.b58, 2); open(PV.b58, vic.b58, 2); open(PO.b58, oth.b58, 2);
   acc.set(A.b58, mkt(100_000_000n)); acc.set(B.b58, mkt(100_000_000n));
   return { ...w, w, store, data, ix, run, trade, match, raw, all, st };
@@ -97,7 +98,7 @@ describe("rev593b", () => {
     s.db.exec("DELETE FROM meta WHERE k='winddown_close_v2'"); // what such a database looks like
     const clock = { t: 1.8e12 }, ix = new Indexer({ store: s, rpc: (w.ix as any).o.rpc, programs: (w.ix as any).o.programs, sources: [dex.b58], pollMs: 1000, now: () => clock.t, market: { data: w.data, dex: dex.b58 } });
     for (let i = 0; i < 5; i++) { clock.t += 1500; await ix.tick(); }
-    const r = positionsOf(s, null, alice.b58, { slot: 1, complete: ix.complete() }); show("N4 after", { complete: ix.complete(), seen: s.seen(bad), r: r.positions.map((p) => [p.proof, p.size, p.entryPriceE6]) });
+    const r = positionsOf(s, null, alice.b58, ix.status()); show("N4 after", { complete: ix.complete(), seen: s.seen(bad), r: r.positions.map((p) => [p.proof, p.size, p.entryPriceE6]) });
     expect(ix.complete() && r.positions[0].entryPriceE6 !== null).toBe(false);
   });
   it("N5 a normal session, end to end", async () => {
@@ -183,7 +184,7 @@ describe("the recorded world, step by step, default sources", () => {
       for (let i = 0; i < 6; i++) { clock.t += 1500; await ix.tick(); }
       const label = W.txs[c.n - 1].label;
       const now = new Map<string, any>(); for (const t of W.txs.slice(0, c.n)) for (const [k, s] of Object.entries<any>(t.states)) if (s.post) { const p = readRwPortfolio(bytes(s.post)); if (p) now.set(k, p); else now.delete(k); } else now.delete(k);
-      for (const owner of new Set([...now.values()].map((p) => p.owner as string))) for (const p of positionsOf(store, data, owner, { slot: ix.lastSlot, complete: ix.complete() }).positions) {
+      for (const owner of new Set([...now.values()].map((p) => p.owner as string))) for (const p of positionsOf(store, data, owner, ix.status()).positions) {
         const l = now.get(p.portfolio)?.legs.find((x: any) => x.market === p.market && x.side !== SIDE.FLAT), held = l ? (l.side === SIDE.LONG ? l.rawBasis : -l.rawBasis) : 0n;
         const says = p.size === null ? null : (p.side === "long" ? "" : "-") + p.size;
         expect(["fold-only", "unknown"]).toContain(p.proof); if (p.entryPriceE6 !== null) expect(p.size).not.toBeNull();
@@ -257,7 +258,8 @@ describe("the paths next to the findings", () => {
     expect(p(w.data).entryPriceE6).toBe("100000000");
     const late = new MarketData(w.store.db, {}, [], () => 1.7e12); (late as any).states.clear(); expect(p(late)).toMatchObject({ entryPriceE6: null, size: null }); expect(p(late).reason).toMatch(/has not been read: /);
     late.apply(A.b58, { data: mkt(0n), owner: core.b58 }, 9); expect(p(late)).toMatchObject({ entryPriceE6: null }); expect(p(late).reason).toMatch(/since the last fill/); late.apply(A.b58, { data: mkt(0n), owner: core.b58 }, 10); expect(p(late).entryPriceE6).toBe("100000000");
-    late.apply(A.b58, null, 11); expect(positionsOf(w.store, late, alice.b58, w.st()).positions).toEqual([]);
+    late.apply(A.b58, null, 11); expect(positionsOf(w.store, late, alice.b58, w.st()).positions[0]).toMatchObject({ entryPriceE6: null, size: null }); // one empty answer closes nothing
+    late.apply(A.b58, null, 12); expect(positionsOf(w.store, late, alice.b58, w.st()).positions).toEqual([]);
   });
   it("the state of a store from before says itself how long the market was active; the age of a read is measured, or null when it was not kept", () => {
     const store = new LocalLeanStore(":memory:"); new MarketData(store.db); const put = (m: string, s: object) => store.db.prepare("INSERT INTO market_state (market,state) VALUES (?,?)").run(m, JSON.stringify(s)); put(A.b58, { slot: 7, status: 0 }); put(B.b58, { slot: 7, status: 1 });
@@ -267,7 +269,7 @@ describe("the paths next to the findings", () => {
   it("the fee: from Core's rule where the mark or a pure close proves it, checked against a measured one, never for a RiskController fill", async () => {
     const w = world(), x = async (i: number, side: string, size: string, detail: object) => { const d = w.store.deps(); await d.insertTradeRows([{ tx_signature: `x${i}`, leg_index: 0, slab_address: A.b58, trader: alice.b58, side, size, price: 1, fee: 0, is_liquidation: false, created_at: new Date(1.7e12 + i * 1000).toISOString() } as never]); w.store.markSeen(`x${i}`, 100 + i); await d.insertLeanEvents([{ signature: `x${i}`, ix_index: 0, inner_index: 1e6, kind: "fill", slab_address: A.b58, actor: alice.b58, subject: PA.b58, amount: size, slot: 100 + i, block_time: null, detail: { fill_ordinal: 0, fee_atoms: null, ...detail } } as never]); };
     await step(w); await x(1, "long", "1000", { mark_price_e6: "1000001" }); await x(2, "short", "400", {}); await x(3, "long", "1000", {}); await x(4, "long", "1000", { mark_price_e6: "1000001", via: "RiskController" }); await x(5, "long", "1000", { mark_price_e6: "1000001", fee_atoms: "1" }); await x(6, "long", "1000", { mark_price_e6: "1000001", fee_atoms: "3" }); await x(7, "long", "1000", { at_mark: true });
-    const f = fillsOf(w.store, alice.b58, undefined, 99, w.st()).fills.reverse(); expect(f.map((y) => y.feeTakerAtoms)).toEqual(["2", "0", null, null, null, "2", "1"]); // ceil(ceil(1000 x 1.000001) x 10 bps) = 2
+    const f = fillsOf(w.store, alice.b58, undefined, 99, { ...w.st(), slot: 200 }).fills.reverse(); expect(f.map((y) => y.feeTakerAtoms)).toEqual(["2", "0", null, null, null, "2", "1"]); // ceil(ceil(1000 x 1.000001) x 10 bps) = 2
     expect(f[2].feeReason).toMatch(/mark at the fill is not known/); expect(f[3].feeReason).toMatch(/controller's own fee/); expect(f[4].feeReason).toMatch(/does not fit/);
   });
   it("complete is false, with the reason, for everything the list leaves out; only for the market asked for", async () => {
