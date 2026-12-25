@@ -11,7 +11,7 @@ afterEach(() => { for (const s of servers.splice(0)) s.close(); });
 function boot(over: Partial<Record<string, unknown>> = {}, t0 = 1_700_000_000_000) {
   const clock = { t: t0 };
   const store = new LocalLeanStore(":memory:");
-  const indexer: any = { lastPass: t0, lastSlot: 5, passes: 3, lastErr: "", behind: false, socket: null, complete: () => true, staleMs: 300_000, requestsLastMinute: () => 0, scanned: 0, failing: false, ...over };
+  const indexer: any = { lastPass: t0, lastSlot: 5, passes: 3, lastErr: "", behind: false, socket: null, complete: () => true, status: () => ({ slot: 5, complete: true }), staleMs: 300_000, requestsLastMinute: () => 0, scanned: 0, failing: false, ...over };
   const progress = new Progress(t0);
   const snap = () => [indexer.passes, indexer.lastSlot, indexer.scanned];
   const api = createApi({ store, data: null, indexer, coreRules: "rewrite-v1", corsOrigins: ["*"], now: () => clock.t, health: { startedAt: t0, progress, snap, staleMs: 300_000 } });

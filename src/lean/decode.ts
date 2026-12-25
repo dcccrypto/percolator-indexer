@@ -950,6 +950,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const pre = readPortfolio(snap(pfl).pre);
     const post = readPortfolio(snap(pfl).post);
     const gain = coreWords(l)?.[1];
+    rewritten?.tell(l, market);
     event(l, "resolved_claim", {
       slab_address: market,
       subject: pfl,
@@ -1001,6 +1002,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
       detail: { dex: a[0], side, wind_down: windDown, ...(evidence ? { size_evidence: evidence } : {}) },
     });
+    rewritten?.tell(l, a[1]);
     if (windDown && size !== null && side !== null && owner) {
       out.trades.push({
         slab_address: a[1],
@@ -1224,7 +1226,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
     const name = CORE_NAMES[op] ?? (rw && op === RW_OP.Takeover ? "Takeover" : rw && op === RW_OP.CloseMarket ? "CloseMarket" : `op${op}`);
-    if (rewritten?.(l)) continue; // the ops whose data or accounts changed; the rest are read alike below
+    if (rewritten?.handle(l)) continue; // the ops whose data or accounts changed; the rest are read alike below
     switch (op) {
       case CORE_OP.TradeWithMatcher:
         decodeTradeWithMatcher(l);
@@ -1368,27 +1370,42 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
+  const marked = new Set<string>(); // one instruction may leave several (one per market), and the writers keep one row per (instruction, kind): each needs a key of its own
+  const mark = (ixIndex: number, innerIndex: number, op: string, reason: string, slab: string | null, portfolios: readonly (string | undefined)[]): void => {
+    const at = `${ixIndex}|${innerIndex}`, inner = marked.has(at) ? UNRESOLVED_INNER_BASE + marked.size : innerIndex;
+    marked.add(marked.has(at) ? `${at}|${inner}` : at);
+    const pfl = portfolios.filter((p): p is string => !!p);
+    out.events.push({
+      signature: tx.signature,
+      ix_index: ixIndex,
+      inner_index: inner,
+      kind: "unresolved_fill",
+      slab_address: slab,
+      actor: null,
+      subject: null,
+      amount: null,
+      detail: { op, reason, ...(pfl.length ? { portfolios: pfl } : {}) },
+      slot: tx.slot,
+      block_time: blockTime,
+    });
+  };
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
     // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
     // TradeWithMatcher [dex, taker, takerOwner, lpPfl, matcher, ctx, markets..]); a position of one of them can no longer be read from fills
     const x = locs.find((y) => y.ixIndex === u.ixIndex && y.innerIndex === u.innerIndex);
     const ac = x?.ix.accounts ?? [];
-    const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
-    const pfl = scope.pfl.filter((p): p is string => !!p);
-    out.events.push({
-      signature: tx.signature,
-      ix_index: u.ixIndex,
-      inner_index: u.innerIndex,
-      kind: "unresolved_fill",
-      slab_address: scope.slab ?? null,
-      actor: null,
-      subject: null,
-      amount: null,
-      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}) },
-      slot: tx.slot,
-      block_time: blockTime,
-    });
+    const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : rw ? { slab: null, pfl: [ac[1]] } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
+    // rewrite-v1: one marker per market the instruction trades in, so that each of those positions shows it; without a market only when the data does not say which
+    const markets = rw && scope.slab === null && x ? rwMoves(x.ix)?.markets ?? [] : [];
+    for (const slab of markets.length ? markets : [scope.slab ?? null]) { mark(u.ixIndex, u.innerIndex, u.op, u.reason, slab, scope.pfl); if (x && slab) rewritten?.tell(x, slab); }
+  }
+  // rewrite-v1, whatever the handlers above did: a Core call that can move positions has said something about EVERY market it may have moved one in, or it leaves a marker there
+  if (rewritten) for (const l of locs) {
+    if (!programs.core.has(l.ix.programId) || outOfScope.has(l.ix)) continue;
+    const m = rwMoves(l.ix), said = rewritten.told.get(l);
+    if (m === null) mark(l.ixIndex, l.innerIndex, `op${l.ix.data[0] ?? "?"}`, "a Core instruction this version does not know: what it moved is not known", null, []);
+    else for (const slab of m.markets) if (!said?.has(slab)) mark(l.ixIndex, l.innerIndex, m.op, "the instruction was read and nothing was recorded for this market", slab, m.portfolios);
   }
   return out;
 }
@@ -1404,4 +1421,24 @@ function rwFeeMarkets(ix: LeanIx): string[] {
   return (Object.values(RW_OP) as number[]).includes(op) ? [] : [...a]; // an unknown op may do anything
 }
 
-const FILL_LIKE_OPS: ReadonlySet<string> = new Set(["TradeWithMatcher", "Trade", "Liquidate"]);
+const UNRESOLVED_INNER_BASE = 2_000_000;
+const FILL_LIKE_OPS: ReadonlySet<string> = new Set(["TradeWithMatcher", "Trade", "Liquidate", "Takeover"]);
+const RW_OPS: ReadonlySet<number> = new Set(Object.values(RW_OP));
+/**
+ * rewrite-v1: the markets and portfolios in which this Core instruction may move a position, from its data and accounts alone. `markets` empty = none; null = not an instruction this version knows.
+ * Op 12 closes every broke position of the portfolio, so it names all the markets it was given; Op 11, 15 and 23 move only where a quantity is asked for.
+ */
+export function rwMoves(ix: LeanIx): { op: string; markets: string[]; portfolios: string[] } | null {
+  const d = ix.data, a = ix.accounts, op = d[0];
+  const asked = (first: number, at: number, stride: number) => a.slice(first).filter((_, i) => d.length >= at + stride * i + 8 && u64(d, at + stride * i) > 0n);
+  const pfl = (...i: number[]) => i.map((k) => a[k]).filter((x) => !!x);
+  switch (op) {
+    case RW_OP.Trade: return { op: "Trade", markets: asked(5, 3, 18), portfolios: pfl(1, 2) };
+    case RW_OP.TradeWithMatcher: return { op: "TradeWithMatcher", markets: asked(7, 3, 18), portfolios: pfl(1, 3) };
+    case RW_OP.Liquidate: return { op: "Liquidate", markets: a.slice(2), portfolios: pfl(1) };
+    case RW_OP.Takeover: return { op: "Takeover", markets: asked(4, 1, 8), portfolios: pfl(1, 2) };
+    case RW_OP.ClearDeadLeg: return { op: "ClearDeadLeg", markets: a.slice(0, 1), portfolios: pfl(1) };
+    case RW_OP.ClaimResolved: return { op: "ClaimResolved", markets: a.slice(0, 1), portfolios: pfl(1) };
+    default: return RW_OPS.has(op) ? { op: "", markets: [], portfolios: [] } : null;
+  }
+}

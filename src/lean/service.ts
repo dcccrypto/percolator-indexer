@@ -14,6 +14,8 @@
  *   rewrite-v1 only (marketData.ts; live loop in live.ts, LEAN_WS_URL = websocket url, `off` = none, default the RPC url):
  *   GET /lean/market-stats              all markets, cacheable 5 s
  *   GET /lean/candles?market=&secs=60|300|900|3600|14400|86400&before=<unix ms>
+ *   GET /lean/positions?trader=         average entry price per open position (positions.ts: exact, or null with a reason)
+ *   GET /lean/fills?trader=&market=&limit=   realised profit and fee per fill, the same rule
  *   GET /lean/events?actor=&market=&kind=&limit=
  */
 import fs from "node:fs";

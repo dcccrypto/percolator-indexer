@@ -104,6 +104,8 @@ describe("market-stats", () => {
     x.push(100_000_000, { status: 1 });
     expect(x.stat().status).toBe("closing");
     x.data.apply(M, null, 99_999);
+    expect(x.data.wanted()).toContain(M); // one empty answer (a node that lost the account) closes nothing
+    x.data.apply(M, null, 100_000);
     expect(x.stat().status).toBe("ended");
     expect(x.data.wanted()).toEqual([]);
   });

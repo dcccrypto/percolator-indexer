@@ -17,12 +17,16 @@ import { corsHeader, type CoreRules } from "./config.js";
 import { red } from "./rpc-util.js";
 import { StreamHub } from "./stream.js";
 import { healthOf, readyOf, type HealthIn, type Progress } from "./health.js";
+import { fillsOf, positionsOf } from "./positions.js";
+import type { Status } from "./proof.js";
 
 /** what the API needs to know about the indexing loop */
 export interface IndexerView {
   lastPass: number; lastSlot: number; passes: number; lastErr: string; behind: boolean;
   socket: { healthy(): boolean } | null;
   complete(): boolean;
+  /** what the loop vouches for: the slot up to which everything is read, and whether anything known is missing (proof.ts) */
+  status(): Status;
   /** a pass younger than this is not stale (the health check) */
   staleMs: number;
   requestsLastMinute(): number;
@@ -36,6 +40,8 @@ export interface ApiOptions { store: LocalLeanStore; data: MarketData | null; in
 
 /** a rebuilt answer is reused at least this long after a write, and at most this long without one */
 export const FLOOR_MS = 250, MAX_AGE_MS = 5000, STATS_MS = 500, SLOW_STATS_MS = 5000, STATS_STALE_MS = 15_000, HEALTH_MS = 500, MAX_ENTRIES = 2000, MAX_BYTES = 48_000_000, MAX_BODY = 4_000_000;
+
+const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 interface Entry { at: number; version: number; code: number; body: string; cache: string; sid?: string }
 
@@ -123,6 +129,13 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
         return send(res, cached(`c|${market}|${secs}|${before ?? ""}`, () => entry(200, { market, secs, candles: data.candles(market, secs, before, indexer.complete()) }, LIST)));
       }
       if (u.pathname === "/lean/trades") { const trader = q.get("trader") ?? undefined, market = q.get("market") ?? undefined; return send(res, cached(`t|${trader ?? ""}|${market ?? ""}|${limit}`, () => entry(200, store.tradesJson({ trader, market, limit }), LIST))); }
+      if (data && coreRules === "rewrite-v1" && (u.pathname === "/lean/positions" || u.pathname === "/lean/fills")) { // the fold follows the rewritten Core only
+        const trader = q.get("trader") ?? "", market = q.get("market") ?? undefined;
+        if (!ADDRESS.test(trader)) return send(res, entry(400, { error: "trader (base58 address) is required" }));
+        if (market !== undefined && !ADDRESS.test(market)) return send(res, entry(400, { error: "market must be a base58 address" }));
+        if (u.pathname === "/lean/positions") return send(res, cached(`p|${trader}`, () => entry(200, positionsOf(store, data, trader, indexer.status()), LIST)));
+        return send(res, cached(`f|${trader}|${market ?? ""}|${limit}`, () => entry(200, fillsOf(store, trader, market, limit, indexer.status(), data), LIST)));
+      }
       if (u.pathname === "/lean/markets") { const since = q.get("since") === null ? -1 : Number(q.get("since")) || 0; return send(res, cached(`m|${since}|${limit}`, () => entry(200, store.marketsJson(limit, since), LIST))); }
       if (u.pathname === "/lean/events") { const actor = q.get("actor") ?? undefined, market = q.get("market") ?? undefined, kind = q.get("kind") ?? undefined; return send(res, cached(`e|${actor ?? ""}|${market ?? ""}|${kind ?? ""}|${limit}`, () => entry(200, store.eventsJson({ actor, market, kind, limit }), LIST))); }
       send(res, entry(404, { error: "not found" }));
