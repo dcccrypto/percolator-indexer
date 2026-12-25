@@ -1,177 +1,343 @@
 /**
- * data-path-1224 (steer sta54118, ui-bench F07/F08): what the history of one wallet adds up to, and how far that can be trusted.
+ * What the history of one wallet adds up to. A figure is given only when it is exactly what Core's rules give for the recorded transactions;
+ * in any doubt it is `null` with a short reason. Display only: margins, order limits and signatures read the chain. rewrite-v1 only.
  *
- *   GET /lean/positions?trader=  one entry per open position: the average entry price of the fills since it was last flat, and a `proof`
- *   GET /lean/fills?trader=      the wallet's fills, newest first, each with realised profit, fee and funding, or `null` and why
+ *   GET /lean/positions?trader=           one entry per open position (per PORTFOLIO and market: an owner may have several portfolios), average entry price, `proof`
+ *   GET /lean/fills?trader=[&market=]     the wallet's fills, newest first: realised profit, fee and funding, or `null` and why
  *
- * Everything is folded from the fills the indexer holds, in chain order (slot, then the order inside the transaction). A figure is given only when it is
- * proven; otherwise it is `null` with a reason. Display only: nothing here is a margin or an order limit (those read the chain).
- *   - entry price: volume-weighted average of the opens and adds; a reduce keeps the average; a turn round opens at its own price.
- *   - proof "chain-matched": the indexer holds a read of the portfolio taken after the last fill and its size for this market equals the fold's.
- *     "fold-only": no such read yet; the reader compares the size with the chain itself (as the app does) before showing it.
- *     No entry price: a liquidation or takeover that the fills do not explain (size mismatch), fills of one slot that cannot be ordered, a gap in the history.
- *   - realised profit of a fill: gross, in quote atoms, (price - average entry) x closed size; null for a liquidation (it closes at the mark, with a
- *     liquidation fee the history does not carry) and when the fold of that market is not proven.
- *   - fee: the market's measured fee credit of that fill (`fee_atoms`, null when it could not be attributed to one instruction); `fee_taker_atoms` only when the
- *     measured figure is exactly two fees of the Core's rule (both sides charged: the taker's share is half) or zero.
- *   - funding: not in the history (it is settled inside the portfolio); null with that reason.
+ * The fold runs per portfolio and market, one slot at a time (the order of transactions inside a slot is not recorded).
+ *   - proof "chain-matched": a read of the portfolio taken at or after the last thing that moved it holds the same size. "fold-only": no such read yet.
+ *   - realised profit: GROSS, from the fills alone: (price - exact average entry) x closed contracts, in quote atoms, rounded down once (a loss away from zero, as
+ *     Core's shareUp / shareDown do). Core has no such number: it settles the whole position at every price move, rounds each time and adds funding.
+ *   - what ends the proof, from its slot on: a liquidation that may have cut a side (units are then not contracts), a fill the decoder could not read, a fill where
+ *     this portfolio was the seller or the maker (it has no row of its own), a takeover BY this portfolio, a RiskController split or drain.
+ *   - what leaves nothing proven: a transaction that was given up on, a history still being read, more fills than are folded at once, a fill without a slot.
+ *   - the taker's fee: Core charges `tradeFeeBps` at the MARK on the contracts a trader opens or takes over; closing is free (TradeMoney.lean `charged`).
  */
 import type { LocalLeanStore } from "./local-store.js";
 import type { MarketData } from "./marketData.js";
 import { SIDE, readRwPortfolio } from "./layout.js";
 
 const E6 = 1_000_000n;
+/** fills folded at once, and portfolios of one wallet looked at: the bound on the work of one request */
+export const MAX_FOLD = 2000, MAX_PORTFOLIOS = 50;
+/** a longer denominator of the exact average is given up on, so that a crafted sequence of partial closes cannot make the arithmetic slow */
+const MAX_DEN = 1n << 512n;
+const LIQ_LEG_BASE = 1000, WIND_DOWN_LEG_BASE = 100_000, FILL_INNER_BASE = 1_000_000;
 const abs = (x: bigint) => (x < 0n ? -x : x);
+const gcd = (a: bigint, b: bigint): bigint => { while (b) [a, b] = [b, a % b]; return a; };
+/** rounded towards minus infinity: a gain down, a loss up (d > 0) */
+const floorDiv = (n: bigint, d: bigint): bigint => (n < 0n && n % d !== 0n ? n / d - 1n : n / d);
 
-export interface FoldRow { market: string; side: "long" | "short" | null; size: string | null; price: number | null; liquidation: boolean; kind: string; sig: string; ordinal: number; slot: number | null; at: string | null }
+export interface FoldRow {
+  market: string;
+  /** trade: the direction of the fill. Liquidation: the side of the position that was closed (as the decoder writes it). Wind-down close: the direction of the closing trade. */
+  side: "long" | "short" | null;
+  size: string | null; price: number | null; liquidation: boolean; kind: string; sig: string; ordinal: number; slot: number | null; at: string | null;
+  portfolio?: string | null; feeAtoms?: string | null; markE6?: string | null;
+}
 export interface FillOut {
-  sig: string; ordinal: number; market: string; side: string | null; size: string | null; priceE6: string | null; slot: number | null; at: string | null; liquidation: boolean;
-  realizedPnlAtoms: string | null; realizedReason: string | null;
+  sig: string; ordinal: number; portfolio: string | null; market: string; side: string | null; size: string | null; priceE6: string | null; slot: number | null; at: string | null; liquidation: boolean;
+  realizedPnlAtoms: string | null;
+  /** true: the exact figure is not a whole number of atoms and was rounded down (a loss up) */
+  realizedRounded: boolean | null;
+  realizedReason: string | null;
   feeAtoms: string | null; feeTakerAtoms: string | null; feeReason: string | null;
   fundingAtoms: null; fundingReason: string;
 }
 export interface PositionOut {
-  market: string; side: "long" | "short"; size: string; entryPriceE6: string | null; fills: number; openedAt: string | null; lastFillSlot: number | null;
+  portfolio: string; market: string; side: "long" | "short" | null; size: string | null;
+  /** the average entry, rounded down when `entryRounded`; `entryExact` is the exact fraction (E6 price) */
+  entryPriceE6: string | null; entryRounded: boolean | null; entryExact: { num: string; den: string } | null;
+  fills: number | null; openedAt: string | null; lastFillSlot: number | null;
   proof: "chain-matched" | "fold-only" | "unknown"; reason: string | null; chain: { size: string; slot: number } | null;
 }
 export const FUNDING_REASON = "funding is settled inside the portfolio and is not carried by the transaction history";
+export const REALIZED_BASIS = "gross-from-fills: (price - average entry) x closed size; excludes fees, funding and the rounding of Core's settlements";
+const WHY = {
+  cut: "more fills than the indexer folds at once",
+  order: "fills of different transactions in one slot: their order is not known, and it changes the result",
+  slot: "a fill whose slot is not known",
+  adl: "a liquidation in this market may have cut the position (ADL): its size in contracts is not in the history",
+  unresolved: "a transaction that moved, or may have moved, this position could not be read",
+  other: "this portfolio was the seller or the maker of a fill, which is not folded",
+  takeover: "this portfolio took over a position, at a mark the history does not carry exactly",
+  rc: "a RiskController split or drain moved this position without a fill",
+  chain: "the fills do not add up to the position on chain (something moved it that the indexer has not read)",
+  orphan: "a fill and its event do not belong together: the portfolio is not known",
+};
 
 const px = (r: FoldRow): bigint | null => (r.price !== null && r.price > 0 ? BigInt(Math.round(r.price * 1e6)) : null);
-const signed = (r: FoldRow): bigint | null => (r.side === null || r.size === null || !/^\d+$/.test(r.size) ? null : r.side === "long" ? BigInt(r.size) : -BigInt(r.size));
+const contracts = (r: FoldRow): bigint | null => (r.side === null || r.size === null || !/^[1-9]\d*$/.test(r.size) ? null : BigInt(r.size));
+/** what the row adds to the position; a liquidation row carries the side it closed */
+const delta = (r: FoldRow, q: bigint): bigint => ((r.side === "long") !== r.liquidation ? q : -q);
+const closeOnly = (r: FoldRow) => r.liquidation || r.kind !== "trade";
 
-interface MarketFold { pos: bigint; cost: bigint; fills: number; openedAt: string | null; lastSlot: number | null; unsure: string | null; /** sticky: an ordering doubt at any time makes this market's realised figures unproven, also after the position went flat */ everUnsure: string | null; broken: string | null; realized: Map<FoldRow, bigint | null> }
+/** something that ends the proof from `slot` on */
+export interface Taint { slot: number; reason: string }
+export interface RowResult { real: bigint | null; rounded: boolean; /** contracts of the fill that closed the position; null = not known */ closed: bigint | null; reason: string | null }
+export interface MarketFold {
+  pos: bigint;
+  /** price x contracts of the open position is exactly cost / costDen (E6) */
+  cost: bigint; costDen: bigint;
+  fills: number; openedAt: string | null; lastSlot: number | null;
+  /** the average is not known until the position is flat or turns round */
+  unsure: string | null;
+  /** there was such a doubt at some time */
+  everUnsure: string | null;
+  /** nothing after this is known */
+  broken: string | null;
+  realized: Map<FoldRow, bigint | null>; results: Map<FoldRow, RowResult>;
+}
 
-/** rows of ONE wallet, oldest first (slot, then ordinal); the fold per market */
-export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
-  const out = new Map<string, MarketFold>();
-  const groups = new Map<string, FoldRow[]>(); // per market, the rows of one slot: their order across transactions is not known
-  for (const r of rows) {
-    let m = out.get(r.market);
-    if (!m) out.set(r.market, (m = { pos: 0n, cost: 0n, fills: 0, openedAt: null, lastSlot: null, unsure: null, everUnsure: null, broken: null, realized: new Map() }));
-    if (m.broken) { m.realized.set(r, null); continue; }
-    // a leg cleared or claimed after the market resolved: the position is gone whole, at a settlement the fills do not carry
-    if (r.kind === "settlement") { if (m.pos !== 0n) { m.fills++; m.lastSlot = r.slot ?? m.lastSlot; } m.pos = 0n; m.cost = 0n; m.openedAt = null; m.unsure = null; m.realized.set(r, null); continue; }
-    const d = signed(r), p = px(r);
-    if (d === null) { m.broken = "a fill without a usable side or size"; m.realized.set(r, null); continue; }
-    const q = abs(d);
-    // a liquidation closes at the mark: the size is exact, the price is not a fill price (the average entry does not depend on it)
-    if (r.liquidation || r.kind !== "trade") {
-      if (m.pos === 0n || (m.pos > 0n) === (d > 0n)) { m.broken = "a liquidation or close that the fills before it do not explain"; m.realized.set(r, null); continue; }
-      if (q > abs(m.pos)) { m.broken = "a liquidation larger than the position the fills explain"; m.realized.set(r, null); continue; }
-      m.cost -= (m.cost * q) / abs(m.pos); m.pos += d; m.fills++; m.lastSlot = r.slot ?? m.lastSlot; m.realized.set(r, null);
-      if (m.pos === 0n) { m.cost = 0n; m.openedAt = null; }
-      continue;
+/** the rows of ONE portfolio in ONE market, oldest first */
+export function foldOne(rows: readonly FoldRow[], taint: Taint | null = null): MarketFold {
+  const m: MarketFold = { pos: 0n, cost: 0n, costDen: 1n, fills: 0, openedAt: null, lastSlot: null, unsure: null, everUnsure: null, broken: null, realized: new Map(), results: new Map() };
+  const put = (r: FoldRow, x: Partial<RowResult>) => { const v = { real: null, rounded: false, closed: null, reason: null, ...x }; m.results.set(r, v); m.realized.set(r, v.real); };
+  const doubt = (why: string) => { m.unsure = why; m.everUnsure = why; };
+  const flat = () => { m.pos = 0n; m.cost = 0n; m.costDen = 1n; m.openedAt = null; m.unsure = null; };
+  /** the average stays, `q` of the contracts go */
+  const reduce = (q: bigint) => {
+    const held = abs(m.pos), rest = held - q;
+    m.pos = m.pos > 0n ? rest : -rest;
+    if (rest === 0n) return flat();
+    m.cost *= rest;
+    if (m.cost % held === 0n) { m.cost /= held; return; }
+    m.costDen *= held;
+    if (m.costDen > MAX_DEN) { const g = gcd(m.cost, m.costDen); m.cost /= g; m.costDen /= g; if (m.costDen > MAX_DEN) doubt("the exact average entry has too many digits"); }
+  };
+  const apply = (r: FoldRow) => {
+    if (r.kind === "settlement") { if (m.pos !== 0n) m.fills++; flat(); return put(r, { reason: "a leg cleared at resolution" }); }
+    const q = contracts(r)!, d = delta(r, q), held = abs(m.pos), adds = m.pos === 0n || (m.pos > 0n) === (d > 0n);
+    if (closeOnly(r)) {
+      if (adds || q > held) { m.broken = "a liquidation or close that the fills before it do not explain"; return put(r, { reason: m.broken }); }
+      m.fills++; reduce(q);
+      return put(r, { closed: q, reason: r.liquidation ? "a liquidation or takeover closes at a mark the history does not carry exactly, with a fee that is not in it" : "a close at wind-down carries no price" });
     }
-    if (p === null) { m.broken = "a fill without a price"; m.realized.set(r, null); continue; }
-    const key = `${r.market}|${r.slot ?? "?"}`, g = groups.get(key) ?? [];
-    if (!r.slot) m.unsure = "a fill whose slot is not known";
-    if (g.length && g.some((x) => x.sig !== r.sig && (x.side !== r.side))) m.unsure = "fills of different transactions in one slot with opposite sides: their order is not known";
-    g.push(r); groups.set(key, g);
-    const before = m.pos;
-    let real: bigint | null = null;
-    if (m.pos === 0n || (m.pos > 0n) === (d > 0n)) { // opens or adds
+    const p = px(r)!;
+    m.fills++;
+    if (adds) {
       if (m.pos === 0n) m.openedAt = r.at;
-      m.cost += q * p; real = 0n;
-    } else if (q <= abs(m.pos)) { // reduces: the average stays
-      const closedCost = (m.cost * q) / abs(m.pos);
-      real = ((q * p - closedCost) * (m.pos > 0n ? 1n : -1n)) / E6; m.cost -= closedCost;
-    } else { // turns round: the old position closes whole, the rest opens at this price
-      const closedCost = m.cost;
-      real = ((abs(m.pos) * p - closedCost) * (m.pos > 0n ? 1n : -1n)) / E6;
-      m.cost = (q - abs(m.pos)) * p; m.openedAt = r.at;
-      if (g.length > 1) m.unsure = "a position turned round inside one slot";
+      m.pos += d; m.cost += q * p * m.costDen;
+      return put(r, m.unsure ? { closed: 0n, reason: m.unsure } : { real: 0n, closed: 0n });
     }
-    m.pos += d; m.fills++; m.lastSlot = r.slot ?? m.lastSlot;
-    if (m.pos === 0n) { m.cost = 0n; m.openedAt = null; if (m.unsure) m.everUnsure = m.unsure; m.unsure = null; }
-    if (m.unsure) m.everUnsure = m.unsure;
-    m.realized.set(r, real);
+    const closed = q < held ? q : held, num = (closed * p * m.costDen * held - m.cost * closed) * (m.pos > 0n ? 1n : -1n), den = m.costDen * held * E6;
+    put(r, m.unsure ? { closed, reason: m.unsure } : { real: floorDiv(num, den), rounded: num % den !== 0n, closed });
+    reduce(closed);
+    if (q > held) { m.pos = d > 0n ? q - held : held - q; m.cost = (q - held) * p; m.openedAt = r.at; } // turned round: the rest opens at this price, whatever was not known before
+  };
+  if (rows.some((r) => !r.slot)) m.broken = WHY.slot;
+  for (let i = 0, j = 0; i < rows.length; i = j) {
+    const slot = rows[i].slot;
+    while (j < rows.length && rows[j].slot === slot) j++;
+    const g = rows.slice(i, j), moves = g.filter((r) => r.kind !== "settlement");
+    if (!m.broken && taint && slot! >= taint.slot) m.broken = taint.reason;
+    if (!m.broken && moves.some((r) => contracts(r) === null)) m.broken = "a fill without a usable side or size";
+    if (!m.broken && moves.some((r) => !closeOnly(r) && px(r) === null)) m.broken = "a fill without a price";
+    if (m.broken) { for (const r of g) put(r, { reason: m.broken }); continue; }
+    m.lastSlot = slot;
+    const inOrder = g.length === 1 || !moves.length || (g.every((r) => r.sig === g[0].sig) && !g.some(closeOnly));
+    if (!inOrder) {
+      // the order does not matter when every fill adds, or when every fill reduces and none can close more than is there
+      const ds = moves.map((r) => delta(r, contracts(r)!)), up = ds[0] > 0n, sum = ds.reduce((a, b) => a + b, 0n);
+      const free = moves.length === g.length && ds.every((d) => d > 0n === up) && (m.pos === 0n || m.pos > 0n === up || abs(sum) <= abs(m.pos));
+      if (!free) {
+        for (const r of g) put(r, { reason: WHY.order });
+        doubt(WHY.order);
+        if (g.some(closeOnly)) { m.broken = WHY.order; continue; }
+        if (m.pos === 0n) m.openedAt = g[0].at;
+        m.fills += g.length; m.pos += sum; m.cost = 0n; m.costDen = 1n; // the size is known all the same
+        if (m.pos === 0n) flat();
+        continue;
+      }
+    }
+    for (const r of g) { if (m.broken) put(r, { reason: m.broken }); else apply(r); }
   }
-  return out;
+  if (!m.broken && taint) m.broken = taint.reason;
+  return m;
 }
 
-const feeOnce = (size: bigint, priceE6: bigint, bps: bigint): bigint => ((((size * priceE6 + E6 - 1n) / E6) * bps) + 9_999n) / 10_000n;
-
-export interface Positions { trader: string; positions: PositionOut[]; throughSlot: number; complete: boolean; funding: { known: false; reason: string } }
-
-export function loadFills(store: LocalLeanStore, trader: string, limit = 2000): FoldRow[] {
-  const rows = store.db.prepare(`SELECT t.slab_address market, t.side side, t.size size, t.price price, t.is_liquidation liq, COALESCE(t.kind,'trade') kind, t.tx_signature sig, t.leg_index ord, s.slot slot, t.created_at at
-    FROM trades t LEFT JOIN seen s ON s.signature=t.tx_signature WHERE t.trader=? ORDER BY COALESCE(s.slot, 0) DESC, t.created_at DESC, t.leg_index DESC LIMIT ?`).all(trader, limit + 1) as { market: string; side: string | null; size: string | null; price: number | null; liq: number; kind: string; sig: string; ord: number; slot: number | null; at: string | null }[];
-  const cut = rows.length > limit;
-  const list = rows.slice(0, limit).reverse().map((r) => ({ market: r.market, side: r.side === "long" || r.side === "short" ? r.side : null, size: r.size, price: r.price, liquidation: !!r.liq, kind: r.kind, sig: r.sig, ordinal: r.ord, slot: r.slot, at: r.at }) as FoldRow);
-  // legs cleared or claimed at resolution leave no trade row (a wind-down clear does, and is then already in the list)
-  const have = new Set(list.map((r) => `${r.sig}|${r.market}`));
-  const settled = store.db.prepare(`SELECT e.signature sig, e.slab_address market, e.slot slot, e.block_time at FROM lean_events e WHERE e.actor=? AND e.kind IN ('dead_leg_cleared','resolved_claim') AND e.slab_address IS NOT NULL`).all(trader) as { sig: string; market: string; slot: number; at: string | null }[];
-  for (const e of settled) if (!have.has(`${e.sig}|${e.market}`)) list.push({ market: e.market, side: null, size: null, price: null, liquidation: false, kind: "settlement", sig: e.sig, ordinal: 0, slot: e.slot, at: e.at });
-  list.sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0) || (a.at ?? "").localeCompare(b.at ?? "") || a.ordinal - b.ordinal);
-  (list as FoldRow[] & { cut?: boolean }).cut = cut;
-  return list;
+/** several markets (and portfolios) at once, keyed by market, or by `portfolio|market` for rows that name their portfolio */
+export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
+  const by = new Map<string, FoldRow[]>();
+  for (const r of rows) { const k = r.portfolio ? `${r.portfolio}|${r.market}` : r.market, l = by.get(k); if (l) l.push(r); else by.set(k, [r]); }
+  return new Map([...by].map(([k, l]) => [k, foldOne(l)]));
 }
 
-/** the portfolio read the indexer holds for `trader` (any of its fills names it), and its leg sizes by market */
-function chainView(store: LocalLeanStore, data: MarketData | null, trader: string): { slot: number; legs: Map<string, bigint> } | null {
-  if (!data) return null;
-  const e = store.db.prepare("SELECT subject FROM lean_events WHERE actor=? AND kind IN ('fill','liquidation') AND subject IS NOT NULL ORDER BY slot DESC LIMIT 1").get(trader) as { subject: string } | undefined;
-  const snap = e && data.snapshot(e.subject);
-  const p = snap ? readRwPortfolio(snap.data) : null;
+/** Core's `shareOfValue`: the fee of one trader for `size` contracts at the mark */
+const feeAt = (size: bigint, markE6: bigint, bps: bigint): bigint => ((size * markE6 + E6 - 1n) / E6 * bps + 9_999n) / 10_000n;
+
+export interface Status { slot?: number; complete: boolean }
+export interface Positions { trader: string; positions: PositionOut[]; throughSlot: number; complete: boolean; reason: string | null; funding: { known: false; reason: string } }
+export interface Fills { trader: string; fills: FillOut[]; complete: boolean; realizedBasis: string }
+
+/** why the recorded history as a whole may lack a fill. A transaction that was given up on stays missing for good (IndexerView.complete forgets it after a day: that is enough for 24 h volumes only). */
+function gapOf(store: LocalLeanStore, status: Status): string | null {
+  if (store.skipped() > 0) return "a transaction could not be read and was given up on: a fill may be missing";
+  return status.complete ? null : "the indexer is still catching up: fills may be missing";
+}
+
+/** the newest rows of the wallet (at most `limit`), oldest first; `cut` = there are more */
+export function loadFills(store: LocalLeanStore, trader: string, market?: string, limit = MAX_FOLD): { rows: FoldRow[]; cut: boolean } {
+  const rows = store.db.prepare(`SELECT t.slab_address market, t.side side, t.size size, t.price price, t.is_liquidation liq, COALESCE(t.kind,'trade') kind, t.tx_signature sig, t.leg_index ord, t.created_at at, (SELECT slot FROM seen s WHERE s.signature=t.tx_signature) slot
+    FROM trades t WHERE t.trader=?${market ? " AND t.slab_address=?" : ""} ORDER BY t.created_at DESC, t.tx_signature DESC, t.leg_index DESC LIMIT ?`).all(...(market ? [trader, market] : [trader]), limit + 1) as { market: string; side: string | null; size: string | null; price: number | null; liq: number; kind: string; sig: string; ord: number; slot: number | null; at: string | null }[];
+  const list = rows.slice(0, limit).map((r) => ({ market: r.market, side: r.side === "long" || r.side === "short" ? r.side : null, size: r.size, price: r.price, liquidation: !!r.liq, kind: r.kind, sig: r.sig, ordinal: r.ord, slot: r.slot, at: r.at }) as FoldRow);
+  // a row whose slot is not known yet is the newest there is
+  const at = (r: FoldRow) => r.slot || Number.MAX_SAFE_INTEGER;
+  list.sort((a, b) => at(a) - at(b) || (a.at ?? "").localeCompare(b.at ?? "") || a.sig.localeCompare(b.sig) || a.ordinal - b.ordinal);
+  return { rows: list, cut: rows.length > limit };
+}
+
+/** the portfolio, the measured fee and the mark of each row, from the event the decoder wrote with it (none, or not exactly one: the portfolio stays unknown) */
+function attach(store: LocalLeanStore, rows: readonly FoldRow[]): void {
+  type Ev = { sig: string; market: string; kind: string; ix: number; n: number; subject: string | null; row: string };
+  const by = new Map<string, Ev[]>(); // one read for all rows: a query per row cost four times as much
+  for (const e of store.db.prepare("SELECT signature sig, slab_address market, kind, ix_index ix, inner_index n, subject, row FROM lean_events WHERE signature IN (SELECT value FROM json_each(?)) AND kind IN ('fill','liquidation','dead_leg_cleared')").all(JSON.stringify([...new Set(rows.map((r) => r.sig))])) as Ev[]) {
+    const k = `${e.sig}|${e.market}`, l = by.get(k); if (l) l.push(e); else by.set(k, [e]);
+  }
+  for (const r of rows) {
+    const e = (by.get(`${r.sig}|${r.market}`) ?? []).map((x) => ({ ...x, d: (JSON.parse(x.row).detail ?? {}) as { fill_ordinal?: number; fee_atoms?: string | null; mark_price_e6?: string; at_mark?: boolean } })).filter((x) =>
+      r.liquidation ? x.kind === "liquidation" && LIQ_LEG_BASE + x.ix * 100 + x.n - FILL_INNER_BASE === r.ordinal
+      : r.kind === "trade" ? x.kind === "fill" && x.d.fill_ordinal === r.ordinal
+      : x.kind === "dead_leg_cleared" && WIND_DOWN_LEG_BASE + x.ix === r.ordinal);
+    if (e.length !== 1) continue;
+    r.portfolio = e[0].subject;
+    if (r.kind !== "trade" || r.liquidation) continue;
+    const { d } = e[0];
+    r.feeAtoms = d.fee_atoms ?? null;
+    r.markE6 = d.mark_price_e6 ?? (d.at_mark ? px(r)?.toString() ?? null : null);
+  }
+}
+
+/** one portfolio in one market: its rows, and what else touched it */
+interface Book {
+  portfolio: string; market: string; rows: FoldRow[]; taint: Taint | null;
+  /** the last slot in which something is known to have moved it (a chain read must not be older) */
+  last: number;
+  /** its units may not be contracts any more */
+  cutSide: boolean;
+  /** the leg was cleared, and nothing touched it after that */
+  gone: boolean;
+}
+
+/** every (portfolio, market) that the recorded history touches, for these portfolios */
+function booksOf(store: LocalLeanStore, rows: readonly FoldRow[], portfolios: Iterable<string>, whole: boolean): Map<string, Book> {
+  const { db } = store, books = new Map<string, Book>(), cleared = new Map<Book, number>(), moved = new Map<Book, number>();
+  const book = (portfolio: string, market: string) => { const k = `${portfolio}|${market}`; let b = books.get(k); if (!b) books.set(k, (b = { portfolio, market, rows: [], taint: null, last: -1, cutSide: false, gone: false })); return b; };
+  const taint = (b: Book, slot: number, reason: string) => { if (!b.taint || slot < b.taint.slot) b.taint = { slot, reason }; };
+  const move = (b: Book, slot: number) => { b.last = Math.max(b.last, slot); moved.set(b, Math.max(moved.get(b) ?? -1, slot)); };
+  for (const r of rows) if (r.portfolio) { const b = book(r.portfolio, r.market); b.rows.push(r); if (r.kind === "trade") move(b, r.slot ?? Number.MAX_SAFE_INTEGER); else b.last = Math.max(b.last, r.slot ?? 0); }
+  type Span = { m: string | null; lo: number; hi: number };
+  // INDEXED BY: when one portfolio is most of the table (a maker) the planner would rather read it all
+  // the other side of a fill has no row of its own (decodeRewrite.ts: one row per fill, the buyer's or the taker's)
+  const seller = db.prepare("SELECT slab_address m, MIN(slot) lo, MAX(slot) hi FROM lean_events INDEXED BY ev_short_pfl WHERE kind='fill' AND json_extract(row,'$.detail.short_portfolio')=? AND subject IS NOT ? GROUP BY slab_address");
+  const maker = db.prepare("SELECT slab_address m, MIN(slot) lo, MAX(slot) hi FROM lean_events INDEXED BY ev_lp_pfl WHERE kind IN ('fill','rc_split','rc_drain') AND json_extract(row,'$.detail.lp_portfolio')=? GROUP BY slab_address");
+  const taker = db.prepare("SELECT slab_address m, MIN(slot) lo, MAX(slot) hi FROM lean_events INDEXED BY ev_takeover_pfl WHERE kind='liquidation' AND json_extract(row,'$.detail.takeover_portfolio')=? GROUP BY slab_address");
+  const own = db.prepare("SELECT kind k, slab_address m, slot s, signature sig, block_time at FROM lean_events INDEXED BY ev_leg_moves WHERE subject=? AND kind IN ('dead_leg_cleared','resolved_claim','rc_split','rc_drain') AND slab_address IS NOT NULL");
+  const count = db.prepare("SELECT slab_address m, COUNT(*) c FROM lean_events WHERE subject=? AND kind='fill' GROUP BY slab_address");
+  const adl = db.prepare("SELECT MIN(slot) lo FROM lean_events WHERE kind='liquidation' AND slab_address=? AND json_extract(row,'$.detail.mode') IS NOT 'takeover'");
+  // the same rule as LocalLeanStore.positionContext().netPosition, except a clear: its own event says the leg is gone
+  const unread = db.prepare(`SELECT MIN(slot) lo, MAX(slot) hi, MAX(json_extract(row,'$.detail.op') LIKE 'Liquidate%') liq FROM lean_events WHERE kind='unresolved_fill' AND (slab_address IS NULL OR slab_address=?) AND json_extract(row,'$.detail.op') IS NOT 'ClearDeadLeg'
+    AND (json_extract(row,'$.detail.op') LIKE 'Liquidate%' OR json_extract(row,'$.detail.portfolios') IS NULL OR EXISTS (SELECT 1 FROM json_each(json_extract(row,'$.detail.portfolios')) WHERE value=?))`);
+  for (const p of portfolios) {
+    for (const [q, args, why] of [[seller, [p, p], WHY.other], [maker, [p], WHY.other], [taker, [p], WHY.takeover]] as const) for (const x of q.all(...args) as Span[]) if (x.m) { const b = book(p, x.m); taint(b, x.lo, why); move(b, x.hi); }
+    for (const e of own.all(p) as { k: string; m: string; s: number; sig: string; at: string | null }[]) {
+      const b = book(p, e.m);
+      if (e.k.startsWith("rc_")) { taint(b, e.s, WHY.rc); move(b, e.s); continue; }
+      b.last = Math.max(b.last, e.s); cleared.set(b, Math.max(cleared.get(b) ?? -1, e.s));
+      if (!b.rows.some((r) => r.sig === e.sig && r.kind !== "trade")) b.rows.push({ market: e.m, side: null, size: null, price: null, liquidation: false, kind: "settlement", sig: e.sig, ordinal: 0, slot: e.s, at: e.at, portfolio: p });
+    }
+    if (whole) for (const x of count.all(p) as { m: string; c: number }[]) if (x.m) { const b = book(p, x.m); if (x.c !== b.rows.filter((r) => r.kind === "trade" && !r.liquidation).length) taint(b, 0, WHY.orphan); }
+  }
+  const orphans = new Set(rows.filter((r) => !r.portfolio).map((r) => r.market));
+  for (const b of books.values()) {
+    if (orphans.has(b.market)) taint(b, 0, WHY.orphan);
+    const a = adl.get(b.market) as { lo: number | null }, u = unread.get(b.market, b.portfolio) as { lo: number | null; hi: number | null; liq: number | null };
+    if (a.lo !== null) { taint(b, a.lo, WHY.adl); b.cutSide = true; }
+    if (u.lo !== null) { taint(b, u.lo, WHY.unresolved); move(b, u.hi!); if (u.liq) b.cutSide = true; }
+    b.gone = cleared.has(b) && cleared.get(b)! > (moved.get(b) ?? -1);
+    b.rows.sort((x, y) => (x.slot || Number.MAX_SAFE_INTEGER) - (y.slot || Number.MAX_SAFE_INTEGER)); // stable: the order of loadFills inside a slot
+  }
+  return books;
+}
+
+/** the portfolios the history names as this wallet's */
+function portfoliosOf(store: LocalLeanStore, trader: string): string[] {
+  return (store.db.prepare(`SELECT subject p FROM lean_events INDEXED BY ev_open_owner WHERE kind='portfolio_open' AND actor=?1 UNION SELECT json_extract(row,'$.detail.short_portfolio') p FROM lean_events INDEXED BY ev_short_owner WHERE kind='fill' AND json_extract(row,'$.detail.short_owner')=?1
+    UNION SELECT json_extract(row,'$.detail.takeover_portfolio') p FROM lean_events INDEXED BY ev_takeover_owner WHERE kind='liquidation' AND json_extract(row,'$.detail.takeover_owner')=?1 LIMIT ${MAX_PORTFOLIOS + 1}`).all(trader) as { p: string | null }[]).map((r) => r.p).filter((p): p is string => !!p);
+}
+
+/** the read of the portfolio the indexer holds, when it is this wallet's: signed units by market */
+function chainView(data: MarketData | null, portfolio: string, trader: string): { slot: number; legs: Map<string, bigint> } | null {
+  const snap = data?.snapshot(portfolio), p = snap ? readRwPortfolio(snap.data) : null;
   if (!snap || !p || p.owner !== trader) return null;
-  return { slot: snap.slot, legs: new Map(p.legs.filter((l) => l.side !== SIDE.FLAT).map((l) => [l.market, l.side === SIDE.LONG ? l.rawBasis : -l.rawBasis])) };
+  return { slot: snap.slot, legs: new Map(p.legs.filter((l) => l.side !== SIDE.FLAT && l.rawBasis > 0n).map((l) => [l.market, l.side === SIDE.LONG ? l.rawBasis : -l.rawBasis])) };
 }
 
-export function positionsOf(store: LocalLeanStore, data: MarketData | null, trader: string, status: { slot: number; complete: boolean }): Positions {
-  const rows = loadFills(store, trader), cut = (rows as FoldRow[] & { cut?: boolean }).cut === true;
-  const folds = foldFills(rows), chain = chainView(store, data, trader);
-  const positions: PositionOut[] = [];
-  for (const [market, m] of folds) {
-    const held = chain?.legs.get(market) ?? 0n;
-    if (m.pos === 0n && held === 0n) continue;
-    const side = (m.pos !== 0n ? m.pos : held) > 0n ? "long" : "short";
-    const base = { market, side: side as "long" | "short", size: abs(m.pos !== 0n ? m.pos : held).toString(), fills: m.fills, openedAt: m.openedAt, lastFillSlot: m.lastSlot };
-    const chainSize = chain ? { size: held.toString(), slot: chain.slot } : null;
-    const bad = cut ? "more fills than the indexer folds at once" : m.broken ?? m.unsure ?? (!status.complete ? "the indexer is still catching up: fills may be missing" : null);
-    if (bad) { positions.push({ ...base, entryPriceE6: null, proof: "unknown", reason: bad, chain: chainSize }); continue; }
-    const covers = chain && m.lastSlot !== null && chain.slot >= m.lastSlot;
-    if (covers && held !== m.pos) { positions.push({ ...base, entryPriceE6: null, proof: "unknown", reason: "the fills do not add up to the position on chain (a takeover, an ADL or a fill the indexer has not read)", chain: chainSize }); continue; }
-    if (m.pos === 0n) continue; // flat in the fold and on chain (or the chain read is older: the fold says flat)
-    positions.push({ ...base, entryPriceE6: (m.cost / abs(m.pos)).toString(), proof: covers ? "chain-matched" : "fold-only", reason: covers ? null : "the size was not checked against a chain read taken after the last fill", chain: chainSize });
+export function positionsOf(store: LocalLeanStore, data: MarketData | null, trader: string, status: Status): Positions {
+  const { rows, cut } = loadFills(store, trader);
+  attach(store, rows);
+  const portfolios = new Set([...portfoliosOf(store, trader), ...rows.map((r) => r.portfolio).filter((p): p is string => !!p)]);
+  const positions: PositionOut[] = [], tooMany = portfolios.size > MAX_PORTFOLIOS ? "more portfolios than the indexer folds at once" : null;
+  const missing = gapOf(store, status), gap = missing ?? (cut ? WHY.cut : null) ?? tooMany;
+  const out = (): Positions => ({ trader, positions, throughSlot: status.slot ?? 0, complete: gap === null, reason: gap, funding: { known: false, reason: FUNDING_REASON } });
+  if (tooMany) return out();
+  const books = booksOf(store, rows, portfolios, !cut), chains = new Map([...portfolios].map((p) => [p, chainView(data, p, trader)]));
+  // a leg the chain holds that no recorded transaction touches
+  for (const [p, c] of chains) for (const market of c?.legs.keys() ?? []) if (!books.has(`${p}|${market}`)) books.set(`${p}|${market}`, { portfolio: p, market, rows: [], taint: null, last: -1, cutSide: (store.db.prepare("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? LIMIT 1").get(market)) !== undefined, gone: false });
+  for (const b of books.values()) {
+    const c = chains.get(b.portfolio) ?? null, held = c?.legs.get(b.market) ?? 0n, covers = c !== null && c.slot >= b.last;
+    const f = foldOne(b.rows, b.taint), units = !missing && !b.cutSide; // units are contracts only while no side was cut, and that needs the whole history
+    const chain = c && units ? { size: held.toString(), slot: c.slot } : null;
+    const unknown = (reason: string) => positions.push({ portfolio: b.portfolio, market: b.market, side: covers ? (held > 0n ? "long" : "short") : null, size: covers && units ? abs(held).toString() : null, entryPriceE6: null, entryRounded: null, entryExact: null, fills: null, openedAt: null, lastFillSlot: f.lastSlot, proof: "unknown", reason, chain });
+    if (covers ? held === 0n : b.gone) continue; // no position: read from the chain, or cleared
+    const bad = gap ?? f.broken ?? f.unsure;
+    if (bad) { unknown(bad); continue; }
+    if (covers && held !== f.pos) { unknown(WHY.chain); continue; }
+    if (f.pos === 0n) continue;
+    const size = abs(f.pos), den = size * f.costDen, g = gcd(f.cost, den);
+    positions.push({ portfolio: b.portfolio, market: b.market, side: f.pos > 0n ? "long" : "short", size: size.toString(), entryPriceE6: (f.cost / den).toString(), entryRounded: f.cost % den !== 0n, entryExact: { num: (f.cost / g).toString(), den: (den / g).toString() },
+      fills: f.fills, openedAt: f.openedAt, lastFillSlot: f.lastSlot, proof: covers ? "chain-matched" : "fold-only", reason: covers ? null : "the size was not checked against a chain read taken after the last fill", chain });
   }
-  // a position the chain holds that no fill explains (a takeover, a transfer): listed, without an entry price
-  if (chain) for (const [market, held] of chain.legs) if (held !== 0n && !positions.some((x) => x.market === market) && (folds.get(market)?.pos ?? 0n) === 0n) positions.push({ market, side: held > 0n ? "long" : "short", size: abs(held).toString(), entryPriceE6: null, fills: 0, openedAt: null, lastFillSlot: null, proof: "unknown", reason: "no fill of this wallet explains this position (a takeover or a transfer)", chain: { size: held.toString(), slot: chain.slot } });
-  return { trader, positions, throughSlot: status.slot, complete: status.complete, funding: { known: false, reason: FUNDING_REASON } };
+  return out();
 }
 
-export function fillsOf(store: LocalLeanStore, trader: string, market: string | undefined, limit: number, status: { complete: boolean }): { trader: string; fills: FillOut[]; complete: boolean } {
-  const rows = loadFills(store, trader), cut = (rows as FoldRow[] & { cut?: boolean }).cut === true;
-  const folds = foldFills(rows);
-  const fees = new Map<string, { atoms: string | null }>();
-  for (const e of store.db.prepare("SELECT signature s, json_extract(row,'$.detail.fill_ordinal') o, json_extract(row,'$.detail.fee_atoms') f FROM lean_events WHERE actor=? AND kind='fill'").all(trader) as { s: string; o: number | null; f: string | null }[]) fees.set(`${e.s}|${e.o}`, { atoms: e.f === null ? null : String(e.f) });
-  const bps = new Map<string, bigint | null>();
-  const bpsOf = (m: string): bigint | null => {
+/** `data`: with it, a chain read that contradicts the fold takes the proof away here too */
+export function fillsOf(store: LocalLeanStore, trader: string, market: string | undefined, limit: number, status: Status, data: MarketData | null = null): Fills {
+  const { rows, cut } = loadFills(store, trader, market), shown = rows.slice(-limit), gap = gapOf(store, status) ?? (cut ? WHY.cut : null);
+  attach(store, gap ? shown : rows);
+  const results = new Map<FoldRow, RowResult>();
+  if (!gap) for (const b of booksOf(store, rows, new Set(rows.map((r) => r.portfolio).filter((p): p is string => !!p)), true).values()) {
+    const f = foldOne(b.rows, b.taint), c = chainView(data, b.portfolio, trader);
+    const wrong = !f.broken && c !== null && c.slot >= b.last && (c.legs.get(b.market) ?? 0n) !== f.pos;
+    for (const [r, x] of f.results) results.set(r, wrong ? { real: null, rounded: false, closed: null, reason: WHY.chain } : x);
+  }
+  const bps = new Map<string, bigint | null>(), bpsOf = (m: string): bigint | null => {
     if (!bps.has(m)) { const r = store.db.prepare("SELECT json_extract(row,'$.trading_fee_bps') b FROM markets WHERE slab_address=?").get(m) as { b: number | null } | undefined; bps.set(m, r?.b === null || r?.b === undefined ? null : BigInt(r.b)); }
     return bps.get(m)!;
   };
-  const out: FillOut[] = [];
-  for (let i = rows.length - 1; i >= 0 && out.length < limit; i--) {
-    const r = rows[i];
-    if (market && r.market !== market) continue;
-    if (r.kind === "settlement") continue;
-    const f = folds.get(r.market)!, real = f.realized.get(r) ?? null;
-    const proven = !cut && !f.broken && !f.everUnsure && status.complete;
-    const realizedReason = r.liquidation || r.kind !== "trade" ? "a liquidation closes at the mark, with a liquidation fee the history does not carry" : cut ? "more fills than the indexer folds at once" : f.broken ?? f.everUnsure ?? (!status.complete ? "the indexer is still catching up" : null);
-    const fee = !r.liquidation && r.kind === "trade" ? fees.get(`${r.sig}|${r.ordinal}`) : undefined;
-    let feeTaker: string | null = null, feeReason: string | null = null;
-    if (r.liquidation || r.kind !== "trade") feeReason = "a liquidation's fee is not carried by the history";
-    else if (!fee || fee.atoms === null) feeReason = "the market's fee credit could not be attributed to this fill alone";
-    else {
-      const p = px(r), b = bpsOf(r.market), q = r.size && /^\d+$/.test(r.size) ? BigInt(r.size) : null;
-      if (fee.atoms === "0") feeTaker = "0";
-      else if (p !== null && b !== null && q !== null && BigInt(fee.atoms) === 2n * feeOnce(q, p, b)) feeTaker = feeOnce(q, p, b).toString();
-      else feeReason = "the measured fee is not exactly two fees of the Core's rule: the taker's share is not provable";
-    }
-    out.push({
-      sig: r.sig, ordinal: r.ordinal, market: r.market, side: r.side, size: r.size, priceE6: px(r)?.toString() ?? null, slot: r.slot, at: r.at, liquidation: r.liquidation,
-      realizedPnlAtoms: proven && real !== null && !r.liquidation && r.kind === "trade" ? real.toString() : null, realizedReason: proven && real !== null && !r.liquidation && r.kind === "trade" ? null : realizedReason,
-      feeAtoms: fee?.atoms ?? null, feeTakerAtoms: feeTaker, feeReason, fundingAtoms: null, fundingReason: FUNDING_REASON,
-    });
-  }
-  return { trader, fills: out, complete: status.complete };
+  /** the taker's part of the measured fee, or why it is not provable */
+  const takerFee = (r: FoldRow, closed: bigint | null): { fee: string | null; why: string | null } => {
+    if (closeOnly(r)) return { fee: null, why: "the fee of a liquidation or close is not carried by the history" };
+    if (r.feeAtoms === null || r.feeAtoms === undefined) return { fee: null, why: "the market's fee credit could not be attributed to this fill alone" };
+    if (r.feeAtoms === "0") return { fee: "0", why: null };
+    const no = (why: string) => ({ fee: null, why: `the taker's share is not provable: ${why}` });
+    const q = contracts(r), b = bpsOf(r.market), total = BigInt(r.feeAtoms);
+    if (q === null || closed === null) return no("how much of the fill closed a position is not known");
+    const charged = q - closed;
+    if (charged > 0n && (!r.markE6 || b === null)) return no("the mark or the fee rate at the fill is not known");
+    const fee = charged === 0n ? 0n : feeAt(charged, BigInt(r.markE6!), b!);
+    // the rest is the other side's: never negative, never more than one fee for the whole fill
+    if (fee > total || (r.markE6 && b !== null && total - fee > feeAt(q, BigInt(r.markE6), b))) return no("the measured fee does not fit Core's rule");
+    return { fee: fee.toString(), why: null };
+  };
+  const fills = shown.reverse().map((r): FillOut => {
+    const x = results.get(r), t = takerFee(r, x?.closed ?? null), real = x?.real ?? null;
+    return {
+      sig: r.sig, ordinal: r.ordinal, portfolio: r.portfolio ?? null, market: r.market, side: r.side, size: r.size, priceE6: px(r)?.toString() ?? null, slot: r.slot, at: r.at, liquidation: r.liquidation,
+      realizedPnlAtoms: real === null ? null : real.toString(), realizedRounded: real === null ? null : x!.rounded, realizedReason: real === null ? gap ?? x?.reason ?? WHY.orphan : null,
+      feeAtoms: closeOnly(r) ? null : r.feeAtoms ?? null, feeTakerAtoms: t.fee, feeReason: t.why, fundingAtoms: null, fundingReason: FUNDING_REASON,
+    };
+  });
+  return { trader, fills, complete: gap === null, realizedBasis: REALIZED_BASIS };
 }

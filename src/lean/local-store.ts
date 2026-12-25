@@ -49,6 +49,14 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_slab_v2 ON lean_events (slab_address, slot DESC, ix_index DESC, inner_index DESC);
       CREATE INDEX IF NOT EXISTS ev_kind_v2 ON lean_events (kind, slot DESC, ix_index DESC, inner_index DESC);
       CREATE INDEX IF NOT EXISTS ev_kind_slab ON lean_events (kind, slab_address, slot DESC);
+      CREATE INDEX IF NOT EXISTS trades_trader_slab ON trades (trader, slab_address, created_at DESC, tx_signature DESC, leg_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_open_owner ON lean_events (actor, subject) WHERE kind='portfolio_open';
+      CREATE INDEX IF NOT EXISTS ev_leg_moves ON lean_events (subject) WHERE kind IN ('dead_leg_cleared','resolved_claim','rc_split','rc_drain');
+      CREATE INDEX IF NOT EXISTS ev_short_owner ON lean_events (json_extract(row,'$.detail.short_owner'), json_extract(row,'$.detail.short_portfolio')) WHERE kind='fill';
+      CREATE INDEX IF NOT EXISTS ev_short_pfl ON lean_events (json_extract(row,'$.detail.short_portfolio'), slab_address, slot, subject) WHERE kind='fill';
+      CREATE INDEX IF NOT EXISTS ev_lp_pfl ON lean_events (json_extract(row,'$.detail.lp_portfolio'), slab_address, slot) WHERE kind IN ('fill','rc_split','rc_drain');
+      CREATE INDEX IF NOT EXISTS ev_takeover_pfl ON lean_events (json_extract(row,'$.detail.takeover_portfolio'), slab_address, slot) WHERE kind='liquidation';
+      CREATE INDEX IF NOT EXISTS ev_takeover_owner ON lean_events (json_extract(row,'$.detail.takeover_owner')) WHERE kind='liquidation';
       DROP INDEX IF EXISTS trades_trader; DROP INDEX IF EXISTS trades_slab; DROP INDEX IF EXISTS ev_actor; DROP INDEX IF EXISTS ev_slab;`);
     this.db.exec("ANALYZE");
   }
