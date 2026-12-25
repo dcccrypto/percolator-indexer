@@ -23,8 +23,8 @@ export async function dump(store: LocalLeanStore, data: MarketData | null, index
   tables.markets = (all("SELECT slab_address, status, row FROM markets ORDER BY slab_address"));
   tables.lp = all("SELECT signature, ix_index, row FROM lp_vault_events ORDER BY signature, ix_index");
   tables.seen = all("SELECT signature, slot FROM seen ORDER BY signature");
-  tables.meta = all("SELECT k, v FROM meta WHERE k NOT IN ('backfilled','catchup','winddown_close_v2','lastSkip') ORDER BY k");
-  if (data) { tables.candles = all("SELECT * FROM candles_1m ORDER BY market, t"); tables.market_state = all("SELECT * FROM market_state ORDER BY market"); }
+  tables.meta = all("SELECT k, v FROM meta WHERE k NOT IN ('backfilled','catchup','winddown_close_v2','liquidation_scope_v3','lastSkip') ORDER BY k");
+  if (data) { tables.candles = all("SELECT * FROM candles_1m ORDER BY market, t"); tables.market_state = all("SELECT market, json_remove(state,'$.activeSlot') state FROM market_state ORDER BY market"); }
   const api = createApi({ store, data, indexer, coreRules: data ? "rewrite-v1" : "portfolio-v1", corsOrigins: ["*"], ...({ now: () => now } as object) } as never);
   const srv = http.createServer(api); await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
   const port = (srv.address() as { port: number }).port;
