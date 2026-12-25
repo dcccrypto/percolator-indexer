@@ -20,6 +20,7 @@ describe("ordering doubt is not forgotten when the position goes flat", () => {
     const store = new LocalLeanStore(":memory:"), deps = store.deps();
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
     store.markSeen("a", 500); store.markSeen("b", 500);
+    await deps.insertLeanEvents([fillEvent("a", 0, 500, null), fillEvent("b", 0, 500, null)]); // the decoder writes the event with every row
     const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
     expect(f.every((x) => x.realizedPnlAtoms === null && /order is not known/.test(x.realizedReason ?? ""))).toBe(true);
   });
@@ -27,12 +28,13 @@ describe("ordering doubt is not forgotten when the position goes flat", () => {
     const store = new LocalLeanStore(":memory:"), deps = store.deps();
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
     store.markSeen("b", 0); // no slot (a given-up transaction)
+    await deps.insertLeanEvents([fillEvent("a", 0, 100, null), fillEvent("b", 0, 101, null)]);
     const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
     expect(f.every((x) => x.realizedPnlAtoms === null)).toBe(true);
   });
   it("a flat fold with a chain leg that no fill explains lists the chain size, without an entry", async () => {
     const { store, data } = await world({ slot: 150, side: SIDE.SHORT, raw: 700_000n });
-    await store.deps().insertTradeRows([trade("d", 3, "short", 1_500_000, 130)]); store.markSeen("d", 120);
+    await store.deps().insertTradeRows([trade("d", 3, "short", 1_500_000, 130)]); store.markSeen("d", 120); await store.deps().insertLeanEvents([fillEvent("d", 0, 120, null)]);
     const p = positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions[0];
     expect(p.entryPriceE6).toBeNull(); expect(p.size).toBe("700000");
   });
@@ -56,7 +58,7 @@ describe("fold", () => {
   });
   it("a liquidation that the fills do not explain breaks the fold; one that they do keeps the average and has no realised figure", () => {
     reset();
-    const open = row("long", 2_000_000, 100), liq = row("short", 1_000_000, 90, { liquidation: true, ordinal: 1000 });
+    const open = row("long", 2_000_000, 100), liq = row("long", 1_000_000, 90, { liquidation: true, ordinal: 1000 }); // the decoder writes the VICTIM's side
     const ok = foldFills([open, liq]).get(M.b58)!;
     expect(ok.broken).toBeNull(); expect(ok.pos).toBe(1_000_000n); expect(ok.cost / 1_000_000n).toBe(100_000_000n); expect(ok.realized.get(liq)).toBeNull();
     reset();
@@ -87,7 +89,7 @@ function pfl(side: number, raw: bigint, owner = alice.bytes) {
   return b;
 }
 const trade = (sig: string, ord: number, side: string, size: number, price: number) => ({ tx_signature: sig, leg_index: 0, slab_address: M.b58, trader: alice.b58, side, size: String(size), price, fee: 0, is_liquidation: false, created_at: new Date(1_700_000_000_000 + ord * 1000).toISOString() }) as never;
-const fillEvent = (sig: string, ord: number, slot: number, fee: string | null) => ({ signature: sig, ix_index: 0, inner_index: 1_000_000 + ord, kind: "fill", slab_address: M.b58, actor: alice.b58, subject: pflA.b58, amount: "1", slot, block_time: null, detail: { fill_ordinal: ord, fee_atoms: fee } }) as never;
+const fillEvent = (sig: string, ord: number, slot: number, fee: string | null, mark?: string) => ({ signature: sig, ix_index: 0, inner_index: 1_000_000 + ord, kind: "fill", slab_address: M.b58, actor: alice.b58, subject: pflA.b58, amount: "1", slot, block_time: null, detail: { fill_ordinal: ord, fee_atoms: fee, ...(mark ? { mark_price_e6: mark } : {}) } }) as never;
 
 async function world(snapshot?: { slot: number; side: number; raw: bigint }) {
   const store = new LocalLeanStore(":memory:"), deps = store.deps(), data = new MarketData(store.db, {}, [], () => 1_700_000_000_000);
@@ -127,7 +129,7 @@ describe("positions", () => {
   });
   it("a position that was closed is not listed", async () => {
     const { store, data } = await world();
-    await store.deps().insertTradeRows([trade("d", 3, "short", 1_500_000, 130)]); store.markSeen("d", 103);
+    await store.deps().insertTradeRows([trade("d", 3, "short", 1_500_000, 130)]); store.markSeen("d", 103); await store.deps().insertLeanEvents([fillEvent("d", 0, 103, null)]);
     expect(positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions).toEqual([]);
   });
 });
@@ -147,7 +149,7 @@ describe("fills", () => {
     const store = new LocalLeanStore(":memory:"), deps = store.deps();
     await deps.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never);
     await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100)]); store.markSeen("a", 100);
-    await deps.insertLeanEvents([fillEvent("a", 0, 100, "200000")]);
+    await deps.insertLeanEvents([fillEvent("a", 0, 100, "200000", "100000000")]);
     const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills[0];
     expect(f.feeAtoms).toBe("200000"); expect(f.feeTakerAtoms).toBe("100000");
   });
