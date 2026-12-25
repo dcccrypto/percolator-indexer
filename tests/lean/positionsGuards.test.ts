@@ -8,6 +8,7 @@ import { begun } from "./begun.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { MAX_FOLD, MAX_PORTFOLIOS, REALIZED_BASIS, fillsOf, foldFills, foldOne, positionsOf, type FoldRow } from "../../src/lean/positions.js";
+import { exactPrice } from "../../src/lean/proof.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
 const key = (n: number) => { const b = new Uint8Array(32); b[0] = n; b[31] = n; return { bytes: b, b58: encodeBase58(b) }; };
@@ -250,6 +251,40 @@ describe("the whole history", () => {
     expect(best(() => fillsOf(w.store, alice.b58, undefined, 1000, ok))).toBeLessThan(250); expect(best(() => positionsOf(w.store, w.data, alice.b58, ok))).toBeLessThan(250);
   }, 60_000);
   it("rows without a portfolio are keyed by market", () => expect([...foldFills([row("a", 1, "long", "1", 1), row("b", 2, "long", "1", 1, { portfolio: "p" })]).keys()]).toEqual(["m", "p|m"]));
+});
+
+/** proof.ts, one requirement at a time, on a store written by hand (each case is one that a mutation of the gate survived before) */
+describe("the gate, one requirement at a time", () => {
+  const at = (w: World, st: { slot: number; complete: boolean; unread?: number | null }) => ({ p: positionsOf(w.store, w.data, alice.b58, st), f: fillsOf(w.store, alice.b58, undefined, 99, st, w.data) });
+  /** a store without the creation of M, or without the opening of P */
+  const bare = async (o: { market?: boolean; open?: number }) => { const w = new World(); for (const m of [M, N]) w.data.apply(m.b58, market(), LATER); await begun(w.store, o.market ? [M.b58] : [], [], alice.b58); if (o.open) await w.event("open", o.open, "portfolio_open", { slab_address: null, subject: P.b58, actor: alice.b58 }); return w; };
+  it("a move after the slot that is read: nothing from it on", async () => {
+    const w = await World.make(); await w.fill("a", 5, "long", "1000000", 100); await w.fill("b", 9, "long", "1000000", 200); w.snap(20, SIDE.LONG, 2_000_000n);
+    const r = at(w, { slot: 7, complete: true, unread: null }); expect(r.p.positions[0]).toMatchObject({ entryPriceE6: null, size: null }); expect(r.p.positions[0].reason).toMatch(/not read everything up to/); expect(r.f.fills.map((x) => x.realizedPnlAtoms)).toEqual([null, "0"]);
+    await w.close("l", 10, "broke", "long", "500000"); expect(at(w, { slot: 7, complete: true, unread: null }).f.fills[0].size).toBeNull(); expect(at(w, { slot: 10, complete: true, unread: null }).f.fills[0].size).toBe("500000");
+  });
+  it("a known transaction that is not read may have cut a side: no units as contracts after it", async () => {
+    const w = await World.make(); await w.fill("a", 5, "long", "1000000", 100); w.snap(50, SIDE.LONG, 1_000_000n); expect(at(w, { slot: 60, complete: true, unread: 20 }).p.positions[0]).toMatchObject({ entryPriceE6: null, size: null }); expect(at(w, { slot: 60, complete: true, unread: null }).p.positions[0]).toMatchObject({ entryPriceE6: "100000000", size: "1000000", exactAt: 60 });
+  });
+  it("the creation of the market is not recorded: no figure, and the list is not complete", async () => {
+    const w = await bare({ open: 1 }); await w.fill("a", 5, "long", "1000000", 100); w.snap(50, SIDE.LONG, 1_000_000n); const r = at(w, ok); expect(r.p.positions[0]).toMatchObject({ entryPriceE6: null, size: null }); expect(r.f).toMatchObject({ complete: false }); expect(r.f.reason).toMatch(/creation/); expect(r.f.fills[0].realizedPnlAtoms).toBeNull();
+  });
+  it("the opening of the portfolio is not recorded, or came after the row: no entry, and the list is not complete; the size of the read stays", async () => {
+    for (const open of [undefined, 9]) { const w = await bare({ market: true, open }); await w.fill("a", 5, "long", "1000000", 100); w.snap(50, SIDE.LONG, 1_000_000n); const r = at(w, ok); expect(r.p.positions[0]).toMatchObject({ entryPriceE6: null, size: "1000000" }); expect(r.f.complete).toBe(false); expect(r.f.reason).toMatch(/opening/); expect(r.f.fills[0].realizedPnlAtoms).toBeNull(); }
+  });
+  it("two liquidations in one slot: each may have cut the other's side, whichever was written first", async () => {
+    for (const mineFirst of [true, false]) { const w = await World.make(); await w.fill("a", 5, "long", "1000000", 100); const other = () => w.event("o", 9, "liquidation", { actor: bob.b58, subject: P2.b58 }, { mode: "broke" }); if (!mineFirst) await other(); await w.close("l", 9, "broke", "long", "1000000"); expect(w.fills().l.size).toBe(mineFirst ? "1000000" : null); if (mineFirst) await other(); expect(w.fills().l.size).toBeNull(); }
+  });
+  it("a stored read from before a transaction that could not be read is not the position after it", async () => {
+    const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 1_000_000n); await w.event("u", 8, "unresolved_fill", {}, { op: "Trade", portfolios: [P.b58] }); expect(w.pos()[0]).toMatchObject({ entryPriceE6: null, size: null, source: null, readSlot: null });
+  });
+  it("a read that contradicts the fills: its own size at its own slot, no entry; neither list is complete, also when the read shows nothing", async () => {
+    const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 700_000n); let r = at(w, ok); expect(r.p.positions[0]).toMatchObject({ entryPriceE6: null, size: "700000", exactAt: 5 }); expect(r.f).toMatchObject({ complete: false }); expect(r.f.reason).toMatch(/do not add up/);
+    w.snap(6, SIDE.LONG, 0n); r = at(w, ok); expect(r.p).toMatchObject({ positions: [], complete: false }); expect(r.p.reason).toMatch(/do not add up/);
+  });
+  it("a price that only the floating-point row has is not given where it cannot be exact", async () => {
+    expect(exactPrice(row("a", 1, "long", "1", 100.000001))).toBe(100_000_001n); expect(exactPrice(row("a", 1, "long", "1", 2 ** 51 / 1e6))).toBeNull(); expect(exactPrice(row("a", 1, "long", "1", null, { priceE6: "9007199254740993" }))).toBe(9_007_199_254_740_993n);
+  });
 });
 
 describe("routes", () => {

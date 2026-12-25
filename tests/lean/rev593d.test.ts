@@ -151,6 +151,11 @@ describe("rev593d, neighbours", () => {
     const w = await long(); w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.w.prunedTo = 25; w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.x.ix = w.make(); await step(w, 20);
     expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false); expect(w.fills(alice.b58).fills.find((x) => x.slot === 30)!.realizedPnlAtoms).toBeNull(); expect(w.fills(alice.b58).fills.find((x) => x.slot === 10)!.realizedPnlAtoms).toBe("0"); // before the gap: proven
   });
+  it("1 a pushed transaction that no listing shows: missing after five seconds; forgotten only when the listing has passed it and the RPC does not know it either", async () => {
+    const w = await long(), ix = w.x.ix as any; ix.pending.set("X", { source: dex.b58, slot: 20, at: ix.now(), next: 0, tries: 0, asked: ix.now() }); w.w.noTx.add("X"); await w.run(2); expect(w.x.ix.status()).toMatchObject({ slot: 11, unread: null }); expect(entry(w)).toBe("100000000"); // as of slot 11
+    await w.run(60); expect(w.x.ix.status().unread).toBe(20); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);
+    w.trade(30, B.b58, PB.b58, bob.b58, PV.b58, vic.b58, M1, usd(100)); await step(w, 60); expect(w.x.ix.status()).toMatchObject({ slot: 31, unread: null }); expect(entry(w)).toBe("100000000");
+  });
   it("2 an instruction of Core this code does not know ends every proof at its slot; one that is known to move nothing does not", async () => {
     const w = await long(); w.raw(20, [dex.b58, PO.b58, oth.b58], le(60)); await step(w); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);
     const v = await long(); v.raw(20, [dex.b58, PB.b58, bob.b58], le(5)); await step(v); expect(entry(v)).toBe("100000000");
