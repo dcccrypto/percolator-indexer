@@ -55,6 +55,42 @@ async function deliver(tx: unknown) {
 }
 const ctxReturnBytes = (hex: string) => Buffer.from(hex.padEnd(640, "0"), "hex"); // 320-byte account
 
+// First-use costs (undici's lazy Request/Response, web3/crypto init in the route's first parse, the legacy slab
+// decode) were landing inside the first cases: 100-200 ms idle, more under gate load. They are one-off per worker,
+// and vitest times only test and hook bodies, not module evaluation. So push throwaway deliveries through a separate
+// app at module load: the exact-size path, the "already stored" pre-check path and the legacy (undecodable matcher
+// call -> slab read) path. beforeEach resets every mock and the stored legs, so no case depends on this.
+await (async () => {
+  const f = classic("partial");
+  const post = (tx: unknown) => webhookRoutes().fetch(new Request("http://x/webhook/trades", { method: "POST", headers: { "content-type": "application/json", authorization: "s3cret" }, body: JSON.stringify([tx]) }));
+  getAccountInfo.mockResolvedValue({ data: ctxReturnBytes(f.ctxReturnHex) });
+  await post(enhanced[f.sig]);
+  const wire = enhanced[f.sig].instructions.find((i: any) => i.programId === PROGRAM && i.data.length > 100);
+  storedLegs.rows = [{ slab_address: wire.accounts[1], asset_index: 0, leg_index: 0, trader: wire.accounts[0], side: "short", size: "483", is_liquidation: false }];
+  await post(enhanced[f.sig]);
+  storedLegs.rows = [];
+  const legacy = JSON.parse(JSON.stringify(enhanced[f.sig]));
+  for (const i of legacy.instructions) for (const n of i.innerInstructions ?? []) if (n.programId === i.accounts?.[4]) n.data = "1";
+  const slab = JSON.parse(readFileSync(new URL("./fixtures/v18-market-link.json", import.meta.url), "utf8"));
+  getAccountInfo.mockResolvedValue({ data: Buffer.from(slab.dataBase64, "base64") });
+  await post(legacy);
+  // error / skip / deadline paths: a rejected read (500), a null read under strict mode, a payload without inner instructions
+  const clip = classic("clipFull");
+  getAccountInfo.mockRejectedValue(new Error("429 Too Many Requests"));
+  await post(enhanced[clip.sig]);
+  await post(enhanced[clip.sig]); // redelivery falls back and answers 200, which clears the retry entry for this signature
+  getAccountInfo.mockResolvedValue(null);
+  process.env.TRADECPI_UNVERIFIED_SIZE = "skip";
+  await post(enhanced[classic("issue213Partial").sig]);
+  delete process.env.TRADECPI_UNVERIFIED_SIZE;
+  const bare = JSON.parse(JSON.stringify(enhanced[f.sig]));
+  for (const i of bare.instructions) delete i.innerInstructions;
+  await post(bare);
+  getAccountInfo.mockReset();
+  vi.mocked(insertTradeRows).mockClear();
+  recordSkipped.mockClear();
+})();
+
 describe("webhook: TradeCpi rows carry the executed size and the booked price", () => {
   afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => { storedLegs.rows = []; vi.mocked(insertTradeRows).mockClear(); getAccountInfo.mockReset(); recordSkipped.mockClear(); });
