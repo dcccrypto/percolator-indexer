@@ -63,8 +63,10 @@ describe("Launcher Activate / Unverify", () => {
   it("UnverifyMark (Op 9) and Unverify (Op 7) take the listing back", () => {
     const mark: SynthIx = { program: LAUNCHER, depth: 1, accounts: [cfg, record, market], data: Uint8Array.from([9]), logs: [log64(98, 7, 255, 1, 30_000_000)] };
     const un: SynthIx = { program: LAUNCHER, depth: 1, accounts: [cfg, record, key("OracleCfg"), key("Registry"), key("Feed")], data: Uint8Array.from([7, 0, 0]), logs: [log64(98, 7, 0, 0, 0)] };
-    const d = decodeLeanTransaction(synthTx([mark, un]), programs, noState);
-    expect(d.marketStatus.map((c) => [c.slab_address, c.record, c.status])).toEqual([[market, record, "unverified"], [null, record, "unverified"]]);
+    // a plain Unverify names only the record: the recorder's own history says which market it was made for (#577; before, its slab was null and the recorder skipped it)
+    const ctx = { marketOfLauncherRecord: (r: string) => (r === record ? market : null) } as never;
+    const d = decodeLeanTransaction(synthTx([mark, un]), programs, noState, ctx);
+    expect(d.marketStatus.map((c) => [c.slab_address, c.record, c.status])).toEqual([[market, record, "unverified"], [market, record, "unverified"]]);
     const ev = d.events.filter((e) => e.kind === "launcher_event");
     expect(ev.map((e) => (e.detail as any).event)).toEqual(["EVT_UNVERIFY", "EVT_UNVERIFY"]);
   });

@@ -1,0 +1,176 @@
+{
+ "classic-journey": {
+  "tables": {
+   "trades": {
+    "rows": 7,
+    "sha": "648b44ceac2b9617"
+   },
+   "events": {
+    "rows": 84,
+    "sha": "96830c96ae0e8cf6"
+   },
+   "markets": {
+    "rows": 1,
+    "sha": "f3a20967d4fbe2cf"
+   },
+   "lp": {
+    "rows": 0,
+    "sha": "4f53cda18c2baa0c"
+   },
+   "seen": {
+    "rows": 0,
+    "sha": "4f53cda18c2baa0c"
+   },
+   "meta": {
+    "rows": 0,
+    "sha": "4f53cda18c2baa0c"
+   }
+  },
+  "answers": {
+   "/lean/trades": "ca894169d6571e0a",
+   "/lean/trades?limit=3": "a3ed6066940f074b",
+   "/lean/markets": "4578e5736f6404ba",
+   "/lean/markets?limit=1": "4578e5736f6404ba",
+   "/lean/markets?since=0": "4578e5736f6404ba",
+   "/lean/events": "8e3f74a773a964cd",
+   "/lean/events?limit=5": "905eaf2341669e25",
+   "/nope": "cb22d739e957eadd",
+   "/lean/candles?market=x&secs=7": "cb22d739e957eadd",
+   "/lean/trades?trader=86GmKA1uppFtcrxKwCKeiu3jN4aHzTemFc5ZWxLdSno8": "68c7312b08fa5817",
+   "/lean/trades?trader=4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj": "950e0fb0833b6bd1",
+   "/lean/trades?market=D9uKopampi2XJJz58wHSWgdPsm9xAAbjcXsm9JpYhvhH&limit=50": "ca894169d6571e0a",
+   "/lean/events?kind=risk_controller_event&limit=1000": "3dd69829b328be0a",
+   "/lean/events?kind=fill&limit=1000": "209f452c2d7e775c",
+   "/lean/events?kind=collateral_withdraw&limit=1000": "ea0a212f01832367",
+   "/lean/events?kind=relay_crank&limit=1000": "f703d0b0cbdd54b1",
+   "/lean/events?kind=portfolio_open&limit=1000": "04b3bf65f07a5d26",
+   "/lean/events?kind=ins_module_event&limit=1000": "ae7bf63056a48355",
+   "/lean/events?kind=collateral_deposit&limit=1000": "9429244062d13614",
+   "/lean/events?kind=launcher_event&limit=1000": "950e7b23eac13b7b",
+   "/lean/events?kind=market_created&limit=1000": "4aaf6e75664b7010",
+   "/lean/events?kind=market_activated&limit=1000": "c6053c2a7938f5cf",
+   "/lean/events?actor=86GmKA1uppFtcrxKwCKeiu3jN4aHzTemFc5ZWxLdSno8&limit=1000": "2c6454485ebc387f",
+   "/lean/events?actor=GSU8XjqqWHPNbokVFeyJMt4Kt3Vjd4RP7XMFnKBGpsZU&limit=1000": "2c6454485ebc387f",
+   "/lean/events?actor=4FK6awpiaeGMU64VuaShYR2MmRiJEtMa9AwnTr1479oj&limit=1000": "08e88b7c52a32446",
+   "/lean/events?actor=42WJ6u5xSGs5yV7XXRGvgXhwUjoCqTcaVRkTK3DQSwhU&limit=1000": "08e88b7c52a32446",
+   "/lean/events?actor=Cfx5ef9wjQ8dmDEoLVCPbQDaARVTfqTxCkzU2nyynz59&limit=1000": "1e416f7d436aae2d",
+   "/lean/events?actor=3CANBwi2NChjHxGpALsPgci9VxKcCco57gR2uGU1qT2e&limit=1000": "a2dc1b0266002d74",
+   "/lean/events?actor=5rbRtcXCx1yLXf5C8SFQfaDPp3YJ722L6r3QrFPsQDhy&limit=1000": "b722d383d6576ea8",
+   "/lean/events?actor=2mSdDukiaRRFP5rHcNbBBssPQPiBN62CqGUxte5vTsUZ&limit=1000": "f703d0b0cbdd54b1",
+   "/lean/events?actor=DRzcRRX1NxJQfHAJmXKSso5RchdbpKzjqFSHUBLK6Qp&limit=1000": "82d57a62d97523fd",
+   "/lean/events?actor=H5JvBZgDwv6P8NSEWscCCrkugLwtj3RCiTjAL4ZbHjsK&limit=1000": "077130919f14fd13",
+   "/lean/events?actor=3RgW2764pQjANbFKkkY2WGCmycV6ErnrCMKXRurC3zNR&limit=1000": "4aaf6e75664b7010",
+   "/lean/events?actor=4mAB8UB2Qh4xg4CcR5UfCWr6nJfyBs3mcZP4dsHWFRec&limit=1000": "4aaf6e75664b7010",
+   "/lean/events?actor=AxVpAfuzyd3Dn73PfYXbQcw8jUKx6FzxDkVxkTUWJLxa&limit=1000": "b9bd44391750df03",
+   "/lean/events?actor=HbMFgLHw2RdM2GJW8Cg5EGbMDrzQddE215N7fR1QJFZQ&limit=1000": "c6053c2a7938f5cf",
+   "/lean/events?market=D9uKopampi2XJJz58wHSWgdPsm9xAAbjcXsm9JpYhvhH": "95d0868a3587ab4e"
+  }
+ },
+ "rewrite-world": {
+  "tables": {
+   "trades": {
+    "rows": 10,
+    "sha": "ff0fc3450c92faac"
+   },
+   "events": {
+    "rows": 41,
+    "sha": "291b90066bf1c6f5"
+   },
+   "markets": {
+    "rows": 3,
+    "sha": "d960664d6225a5a5"
+   },
+   "lp": {
+    "rows": 0,
+    "sha": "4f53cda18c2baa0c"
+   },
+   "seen": {
+    "rows": 92,
+    "sha": "cb7a935172533f78"
+   },
+   "meta": {
+    "rows": 2,
+    "sha": "8a4dab6feccb304f"
+   },
+   "candles": {
+    "rows": 5,
+    "sha": "c7d83b3f37af3d97"
+   },
+   "market_state": {
+    "rows": 3,
+    "sha": "c7b9d56e9368f04b"
+   }
+  },
+  "answers": {
+   "/lean/trades": "5389c937b86e6707",
+   "/lean/trades?limit=3": "78dff8ea56143265",
+   "/lean/markets": "8b8264983a78667c",
+   "/lean/markets?limit=1": "928dca0d840a442f",
+   "/lean/markets?since=0": "8b8264983a78667c",
+   "/lean/events": "8fa12298701b0d23",
+   "/lean/events?limit=5": "6ef06458d94fc042",
+   "/nope": "cb22d739e957eadd",
+   "/lean/candles?market=x&secs=7": "9de69ceb4aaa5325",
+   "/lean/trades?trader=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ": "972b20597a2dca96",
+   "/lean/trades?trader=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW": "5d4927e2a32e44c1",
+   "/lean/trades?trader=99jSRAFgRt9AVQUV1Xhc75HXo5H5SE145SpPX1KUzieE": "57f208fb8592eeb3",
+   "/lean/trades?trader=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd": "9591be8bc5dba9d8",
+   "/lean/trades?trader=7BGky1JcjEzUQu4u1wzzj5bB4i1tmSTNeiyDNFg8pRxp": "7f1f32a5d12cea00",
+   "/lean/trades?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&limit=50": "6d06de0b963ec473",
+   "/lean/trades?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&limit=50": "c51bf1a62025b6e2",
+   "/lean/trades?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&limit=50": "7f1f32a5d12cea00",
+   "/lean/events?kind=collateral_deposit&limit=1000": "eb4fa1656b8ffd74",
+   "/lean/events?kind=fill&limit=1000": "1551bebd4f7d026e",
+   "/lean/events?kind=market_created&limit=1000": "93e6d3db74e6d71e",
+   "/lean/events?kind=dex_init&limit=1000": "fdb9f37c3576985d",
+   "/lean/events?kind=unresolved_fill&limit=1000": "e7720637c009abd2",
+   "/lean/events?kind=insurance_withdraw&limit=1000": "682ccf3848d92933",
+   "/lean/events?kind=reward_claim&limit=1000": "9280f83c1429c985",
+   "/lean/events?kind=portfolio_open&limit=1000": "1eb1dc13586fa2ca",
+   "/lean/events?kind=ins_module_event&limit=1000": "c70556176ac0b876",
+   "/lean/events?kind=insurance_deposit&limit=1000": "540e158f7d82f08e",
+   "/lean/events?kind=buffer_deposit&limit=1000": "ebd52041a9e08776",
+   "/lean/events?kind=liquidation&limit=1000": "e83b638b48cece97",
+   "/lean/events?kind=buffer_withdraw&limit=1000": "87e61e7e2e2e6cd3",
+   "/lean/events?kind=collateral_withdraw&limit=1000": "86aaef156b2d474c",
+   "/lean/events?actor=EPz8FtGeDPNkm1muFqwJKNAfu2Dogv6va9GwZEAxA85w&limit=1000": "657271492978413d",
+   "/lean/events?actor=AfMifRWCMwTm69EmwSLrFiS3Y4WNWkzhisLySXaWFCLe&limit=1000": "657271492978413d",
+   "/lean/events?actor=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ&limit=1000": "078765fdcd13e3d0",
+   "/lean/events?actor=793Hxib4eGM8pUwrMmM9cJ31mpSCoSjJTxc7Xg27Qepc&limit=1000": "078765fdcd13e3d0",
+   "/lean/events?actor=HzNiat4TBfzAzAQhQ2vMN7sXgJgmExTrmhS67svwbTGV&limit=1000": "02518b628f8b654d",
+   "/lean/events?actor=BhcwkJPSi8qGoP3HFEvzVZag4Da1U2wmbK28XBPTzj5A&limit=1000": "02518b628f8b654d",
+   "/lean/events?actor=HDNkpSnDzsAy4UxwzDsvhwnFnuCvSc6QnuaCGS9LaqWz&limit=1000": "b5469f4104a88976",
+   "/lean/events?actor=4CaQ5M6pzMHerWKdRDR1g1w6dQZUNFJpnFKpgqRUC8HL&limit=1000": "b5469f4104a88976",
+   "/lean/events?actor=99jSRAFgRt9AVQUV1Xhc75HXo5H5SE145SpPX1KUzieE&limit=1000": "d60728ce554fc773",
+   "/lean/events?actor=14mSfC5fm2mJf1xR1EMJ1EyvbmckovjWZp2XH4RkDhG5&limit=1000": "d60728ce554fc773",
+   "/lean/events?actor=4GsUchq2M2CFvSqzdm3PwrJxGRAV5JuwQC7PtW1Kw3gN&limit=1000": "d4f42dd50b87c990",
+   "/lean/events?actor=ERz4oJpWAQko3X2XimszbrosyRVBez4zyEchmcq9znEc&limit=1000": "1378d8179d9225fa",
+   "/lean/events?actor=8L5Px6r42XtEE9VTvmkfzH4FLsQS4GsC8CKkfTg5osZz&limit=1000": "9bdb95614b1aacf9",
+   "/lean/events?actor=EzgtZbKyg5EcyaorzgnMkDqPgfXhy5yS9zvEeeSn7zw7&limit=1000": "9bdb95614b1aacf9",
+   "/lean/events?actor=7BGky1JcjEzUQu4u1wzzj5bB4i1tmSTNeiyDNFg8pRxp&limit=1000": "4e33ff95ae2956a0",
+   "/lean/events?actor=9HK1RjHoBpJMFL5tUYLSZjKbWN88Y7YwtzMw9W9UCxnV&limit=1000": "4e33ff95ae2956a0",
+   "/lean/events?actor=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd&limit=1000": "851e7d3ac027b058",
+   "/lean/events?actor=GSvogNJSdo995suieMqmVvJd9CymYvjwj1X8ZQckbTT1&limit=1000": "851e7d3ac027b058",
+   "/lean/events?actor=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW&limit=1000": "3824fa650b4db768",
+   "/lean/events?actor=HpTPb38nFr2bd8nDctYrCZPbEfQQHjxnHd8erunNJrGn&limit=1000": "3824fa650b4db768",
+   "/lean/events?actor=GJATLLn7GAThbph9oUiNFZjpWamfizFUcUvzyGxAkkzD&limit=1000": "03381b6d4f721d13",
+   "/lean/events?actor=C61MTh9Qz81B9qN3FtmL89SYTB8SGe8VH3nQqdDYivF3&limit=1000": "03381b6d4f721d13",
+   "/lean/events?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze": "83853f0980b5ec96",
+   "/lean/events?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg": "b8105ae70b021b90",
+   "/lean/events?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd": "d1a51a951efb00fd",
+   "/lean/market-stats": "b01d96e9f4622c5b",
+   "/lean/candles?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&secs=60": "0822422ca363d68d",
+   "/lean/candles?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&secs=300": "3df36cb3133e0108",
+   "/lean/candles?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&secs=3600": "69299a6c34e3a91d",
+   "/lean/candles?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&secs=86400": "973cfa2afd1f6cc9",
+   "/lean/candles?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&secs=60": "8ffeefd8ac91d15d",
+   "/lean/candles?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&secs=300": "86d4010204941c51",
+   "/lean/candles?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&secs=3600": "eed3a63849f35914",
+   "/lean/candles?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&secs=86400": "6dc462c1e6defaed",
+   "/lean/candles?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&secs=60": "2b9c64078836b11a",
+   "/lean/candles?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&secs=300": "9e6c6edc7495845c",
+   "/lean/candles?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&secs=3600": "c3ac68d4dcd82fb7",
+   "/lean/candles?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&secs=86400": "18ab6fbd80e8acba"
+  }
+ }
+}

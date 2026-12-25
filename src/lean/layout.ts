@@ -262,6 +262,8 @@ export function readPvReceipt(b: Uint8Array | null | undefined): { vault: string
  * The rewritten Core (percolator-lean `rw/devnet-core`: `Percolator/Records.lean`, `Layout.lean`), manifest `coreRules: "rewrite-v1"`.
  * Every size and offset moved; the magics are the same. Op numbers are the old ones plus 15 Takeover and 26 CloseMarket.
  */
+/** Core instructions that can change a portfolio's open size; a refresh, deposit, withdraw or matcher bind cannot. A close is attributed to one call only when none of these (besides it) names the portfolio. */
+export const POSITION_CHANGING_OPS: ReadonlySet<number> = new Set([11, 12, 13, 15, 17, 23]);
 export const RW_CORE_OP = { ...CORE_OP, Takeover: 15, CloseMarket: 26 } as const;
 /** the insurance module of the rewrite adds the buffer pool (7 InitBufferPool, 8 WithdrawBuffer) */
 export const RW_INS_OP = { ...INS_OP, InitBufferPool: 7, WithdrawBuffer: 8 } as const;

@@ -91,3 +91,37 @@ every 10 s. With it up, a full pass runs every 60 s and the accounts are read ev
 Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
 A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
 catching up may stay unresolved.
+
+### The read path (data-path-1224)
+What the API sends, how fresh it is, and what to set.
+
+**Answers carry their age.** Every JSON answer has `x-data-age-ms` (time since it was built) and `x-indexer-pass-age-ms` (time since the indexer last finished a pass; -1 = never).
+`/lean/market-stats` rows have `markAgeMs` (age of the newest price sample of that market, null = never sampled): a page that shows a mark as current looks at it.
+Lists are `cache-control: public, max-age=1` (an edge cache then costs the origin one request a second per URL), stats `max-age=1`, `/health` `no-store`.
+The answers are built once and shared: valid while the store has not changed (`LocalLeanStore.version`) and for 250 ms after it did, never older than 5 s;
+`/lean/market-stats` is served stale while it is rebuilt (its 24 h and 8 h figures are reused 5 s, its marks, open interest and status come from memory on every build).
+Nothing here is a source for a signature: positions, margin and order limits are read from the chain.
+
+**One stream instead of polling.** `GET /lean/stream[?trader=][&market=]` is Server-Sent Events:
+`hello` (first, with the current id), `trade` (a new trade row: the row of `/lean/trades`), `market` (a market newly listed), `marks` (`{"asOf","m":[[market,markE6,markAgeMs],...]}`, changed marks, at most once a second, no id),
+`reset` (the client is more than 1,000 rows behind or its id is from another database: read the lists again). `trade` and `market` carry an id `<trade>.<market>` (the row numbers reached);
+a browser's `EventSource` resends it as `Last-Event-ID` after a drop and gets exactly the rows it missed, once, in order, also after an indexer restart. 5,000 connections at most (503 then).
+
+**Market accounts by one subscription.** The websocket holds 4 subscriptions (slot, logs of the Dex, logs of the Launcher, ONE `programSubscribe` on Core filtered to this Dex and the market size)
+whatever the number of markets; before, it held one `accountSubscribe` per market, oracle config and price source (3 per market: the public endpoint's 250 cap was reached at about 80 markets).
+Markets of other stacks under the same Core are filtered by the server (memcmp on the dex) and again by the indexer. `LEAN_WS_STREAM=accounts` brings the old way back.
+
+**Settings** (environment; defaults are for the free endpoint):
+
+| variable | default | with a keyed endpoint | what it does |
+|---|---|---|---|
+| `LEAN_FAST` | off | `1` | a pushed signature is read at the next 250 ms tick (gate 250 ms, retry 500 ms) instead of after the 1 s / 2 s gate; about 3 requests per transaction |
+| `LEAN_PUSH_GATE_MS`, `LEAN_PUSH_GATE_LAUNCHER_MS`, `LEAN_PUSH_RETRY_MS` | 2000, 1000, 2000 | | the single values behind `LEAN_FAST` |
+| `LEAN_SAFETY_PASS_MS` | 60000 | 120000 | full listing pass while the websocket is up (it only catches a push that never came) |
+| `LEAN_SAMPLE_MS` | 30000 | 60000 | read of markets, oracle configs and price sources while the websocket is up |
+| `LEAN_FETCH_AHEAD` | 8 | 32 | `getTransaction` calls in flight while catching up |
+| `LEAN_WS_URL` | the RPC url | the keyed `wss://` url | one websocket, subscriptions only |
+| `LEAN_WS_STREAM` | program | | `accounts` = one subscription per account |
+
+**Database.** SQLite (WAL, `synchronous=NORMAL`), one writer, one database transaction per decoded transaction, market samples written behind (quarter second) in one transaction,
+statements prepared once, an index for every read (newest first, so a request reads `limit` index entries). Indexes are created at start, in place, on an existing file.

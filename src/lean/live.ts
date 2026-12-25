@@ -3,8 +3,9 @@
  * liquidation needs. Older rules run the plain loop (one full pass every `pollMs`) as before.
  *
  * rewrite-v1 keeps the RPC budget small:
- *   - websocket up (logsSubscribe on the Launcher and the Dex, accountSubscribe on the markets and their oracles, slotSubscribe as heartbeat):
- *     pushes cost no request; a full pass every 60 s and one getMultipleAccounts every 30 s catch up whatever a push did not bring.
+ *   - websocket up (logsSubscribe on the Launcher and the Dex, ONE programSubscribe for every market of the stack (or accountSubscribe per market, oracle config and price source
+ *     when LEAN_WS_STREAM=accounts), slotSubscribe as heartbeat): pushes cost no request; a full pass every LEAN_SAFETY_PASS_MS (60 s) and one read of the accounts every
+ *     LEAN_SAMPLE_MS (30 s) catch up whatever a push did not bring. With a keyed endpoint 120 s and 60 s are enough and cost half of the idle requests.
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
@@ -28,6 +29,9 @@ export interface SocketLike {
 
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 
+/** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
+export interface ProgramWatch { program: string; filters: ({ dataSize: number } | { memcmp: { offset: number; bytes: string } })[] }
+
 /** One websocket with its subscriptions; reconnects by itself and says whether it is worth trusting. */
 export class LiveSocket {
   private ws: SocketLike | null = null;
@@ -36,14 +40,14 @@ export class LiveSocket {
   private nextTry = 0;
   private backoff = 1000;
   private id = 0;
-  private readonly asked = new Map<number, { kind: "logs" | "account"; key: string }>();
-  private readonly subs = new Map<number, { kind: "logs" | "account"; key: string }>();
+  private readonly asked = new Map<number, { kind: "logs" | "account" | "program"; key: string }>();
+  private readonly subs = new Map<number, { kind: "logs" | "account" | "program"; key: string }>();
   private readonly accounts = new Set<string>();
   reconnects = 0;
 
   constructor(private readonly make: () => SocketLike, private readonly logs: readonly string[], private readonly on: {
-    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number) => void;
-  }, private readonly now: () => number = Date.now) {}
+    open: () => void; signature: (source: string, signature: string) => void; account: (key: string, account: Account | null, slot: number, viaProgram: boolean) => void; refused?: (what: string) => void;
+  }, private readonly now: () => number = Date.now, private readonly programs: readonly ProgramWatch[] = []) {}
 
   healthy(): boolean { return this.open && this.now() - this.lastMessage < SILENT_MS; }
 
@@ -59,6 +63,7 @@ export class LiveSocket {
         this.open = true; this.backoff = 1000; this.lastMessage = this.now(); this.reconnects++;
         this.send("slotSubscribe", []);
         for (const k of this.logs) this.subscribe("logs", k);
+        for (const [i, p] of this.programs.entries()) this.subscribe("program", String(i), p);
         for (const k of this.accounts) this.subscribe("account", k);
         this.on.open();
       };
@@ -81,9 +86,10 @@ export class LiveSocket {
   private send(method: string, params: unknown[]): void {
     try { this.ws?.send(JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params })); } catch { this.drop(); }
   }
-  private subscribe(kind: "logs" | "account", key: string): void {
+  private subscribe(kind: "logs" | "account" | "program", key: string, program?: ProgramWatch): void {
     this.asked.set(this.id + 1, { kind, key }); // before the send: the answer names this id
     if (kind === "logs") this.send("logsSubscribe", [{ mentions: [key] }, { commitment: COMMITMENT }]);
+    else if (kind === "program" && program) this.send("programSubscribe", [program.program, { encoding: "base64", commitment: COMMITMENT, filters: program.filters }]);
     else this.send("accountSubscribe", [key, { encoding: "base64", commitment: COMMITMENT }]);
   }
   private message(text: string): void {
@@ -93,12 +99,15 @@ export class LiveSocket {
     if (typeof m.id === "number") {
       const what = this.asked.get(m.id);
       if (what && typeof m.result === "number") this.subs.set(m.result, what);
+      else if (what?.kind === "program" && m.error) this.on.refused?.(String(m.error?.message ?? "refused").slice(0, 120)); // the provider does not serve programSubscribe: the caller falls back to one subscription per account
       return;
     }
     const sub = this.subs.get(m.params?.subscription), result = m.params?.result;
     if (!sub || !result) return;
     if (m.method === "logsNotification" && sub.kind === "logs" && typeof result.value?.signature === "string" && !result.value.err) this.on.signature(sub.key, result.value.signature);
-    if (m.method === "accountNotification" && sub.kind === "account") this.on.account(sub.key, accountOf(result.value), Number(result.context?.slot ?? 0));
+    if (m.method === "accountNotification" && sub.kind === "account") this.on.account(sub.key, accountOf(result.value), Number(result.context?.slot ?? 0), false);
+    // ONE subscription for every account of a program that matches the filters (all the markets of the stack), whatever their number: the public endpoint allows 250 per connection
+    if (m.method === "programNotification" && sub.kind === "program" && typeof result.value?.pubkey === "string") this.on.account(result.value.pubkey, accountOf(result.value.account), Number(result.context?.slot ?? 0), true);
   }
 }
 
@@ -121,7 +130,9 @@ export interface IndexerOptions {
   sources: string[];
   pollMs: number;
   /** rewrite-v1: present = keep market data */
-  market?: { data: MarketData; launcher?: string; dex: string; socket?: () => SocketLike };
+  market?: { data: MarketData; launcher?: string; dex: string; socket?: () => SocketLike;
+    /** push the markets with ONE programSubscribe on Core (filtered to this dex) instead of one accountSubscribe per market, oracle config and price source: the subscriptions then stay at 4 for any number of markets */
+    stream?: ProgramWatch };
   env?: Readonly<Record<string, string | undefined>>;
   log?: (line: string) => void;
   now?: () => number;
@@ -132,9 +143,17 @@ export class Indexer {
   lastSlot = 0;
   passes = 0;
   lastErr = "";
+  /** signatures listed that were already known (a catch-up over a restored database reads many and decodes none: that is progress too) */
+  scanned = 0;
+  /** a transaction cannot be fetched at the moment (until it is read or given up on) */
+  get failing(): boolean { return this.failures.size > 0; }
   behind: boolean;
   private rereadPending: boolean;
   private lastFull = 0;
+  /** a full pass this often while the socket is up, and an account sample this often (LEAN_SAFETY_PASS_MS, LEAN_SAMPLE_MS) */
+  private safetyMs = 60_000; private sampleMs = 30_000;
+  /** the history counts as read up to now while the last pass is younger than this: longer than the safety pass, never under 5 minutes */
+  get staleMs(): number { return Math.max(300_000, Math.round(this.safetyMs * 2.5)); }
   private lastAny = 0;
   private lastPeek = 0;
   private lastSample = 0;
@@ -149,6 +168,13 @@ export class Indexer {
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
+  private streamed: boolean;
+  /**
+   * How soon a pushed signature is read: at most one listing pass per `launcher` / `dex` ms after the last one, the next look at a signature the listing did not show yet after `retry` ms (then doubling).
+   * Defaults suit the free endpoint (1.9 requests/s shared: a pass is 1 listing + 1 transaction request). LEAN_FAST=1 (a keyed endpoint) reads a push at the next 250 ms tick: the row is in the database one
+   * listing round trip plus one transaction round trip after the push. Single values: LEAN_PUSH_GATE_LAUNCHER_MS, LEAN_PUSH_GATE_MS, LEAN_PUSH_RETRY_MS.
+   */
+  private readonly gate: { launcher: number; dex: number; retry: number };
   private readonly now: () => number;
   private readonly log: (l: string) => void;
   private readonly env: Readonly<Record<string, string | undefined>>;
@@ -161,12 +187,17 @@ export class Indexer {
     this.behind = o.store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     const m = o.market;
+    this.streamed = !!m?.stream;
+    const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };
+    this.safetyMs = num("LEAN_SAFETY_PASS_MS", 60_000); this.sampleMs = num("LEAN_SAMPLE_MS", 30_000);
+    this.gate = { launcher: num("LEAN_PUSH_GATE_LAUNCHER_MS", fast ? 250 : 1000), dex: num("LEAN_PUSH_GATE_MS", fast ? 250 : 2000), retry: num("LEAN_PUSH_RETRY_MS", fast ? 500 : 2000) };
     if (m?.socket) {
       this.socket = new LiveSocket(m.socket, [m.dex, ...(m.launcher ? [m.launcher] : [])], {
         open: () => { this.lastFull = 0; this.sampleNow = true; }, // whatever was missed while the socket was down
+        refused: (why) => { if (!this.streamed) return; this.streamed = false; this.log(`programSubscribe refused (${why}): one subscription per account from now on`); this.sampleNow = true; },
         signature: (source, signature) => { if (!o.store.seen(signature)) this.pending.set(signature, { source, at: this.now(), next: 0, tries: 0 }); },
-        account: (key, account, slot) => m.data.apply(key, account, slot),
-      }, this.now);
+        account: (key, account, slot, viaProgram) => { if (!viaProgram || m.data.owns(key)) m.data.apply(key, account, slot); }, // a program stream also carries markets of other stacks that share the Core: only the listed ones count
+      }, this.now, m.stream ? [m.stream] : []);
     }
   }
 
@@ -174,7 +205,7 @@ export class Indexer {
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < 300_000 && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
@@ -188,7 +219,7 @@ export class Indexer {
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
-        skip: (s) => store.seen(s) || (peek && this.peeked.has(s)),
+        skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
           if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
@@ -251,7 +282,8 @@ export class Indexer {
         keys.forEach((k) => seen.add(k));
         if (!keys.length) break;
       }
-      this.socket?.watch(data.wanted());
+      // streamed: the markets come by the program subscription and oracle configs and price sources are read here; the matcher accounts are not Core accounts, so they are watched by key
+      this.socket?.watch(this.streamed ? data.matcherAccounts() : data.wanted());
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
@@ -360,18 +392,19 @@ export class Indexer {
     for (const [sig, p] of this.pending) if (this.o.store.seen(sig) || now - p.at > 60_000) this.pending.delete(sig);
     if (this.behind || this.o.store.getMeta("backfilled") === null) {
       if (now - this.lastAny >= 1000) { this.lastFull = now; await this.pass(); }
-    } else if (now - this.lastFull >= (up ? 60_000 : this.o.pollMs)) {
-      this.lastFull = now; await this.pass();
-    } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? 1000 : 2000))) {
+    } else if (now - this.lastFull >= (up ? this.safetyMs : this.o.pollMs)) {
+      this.lastFull = now;
+      if (!(await this.pass())) this.lastFull = Math.min(now, now - this.safetyMs + this.o.pollMs); // a failed listing is tried again at the poll interval, not after a whole safety interval
+    } else if (this.duePushes(now).some((p) => now - this.lastAny >= (p.source === m.launcher ? this.gate.launcher : this.gate.dex))) {
       const due = this.duePushes(now), named = new Set(due.map((p) => p.source));
       // a listing may lag behind the push: ask again, but ever more rarely
-      for (const p of due) p.next = now + 2000 * 2 ** p.tries++;
+      for (const p of due) p.next = now + this.gate.retry * 2 ** p.tries++;
       // the Dex listing is always read with it: a signature is never marked seen over older unread ones of the Dex
       await this.pass(this.o.sources.filter((s) => s === m.dex || named.has(s)));
     } else if (!up && m.launcher && now - this.lastPeek >= 2000) {
       this.lastPeek = now; await this.pass([m.launcher], true);
     }
-    if (this.sampleNow || this.now() - this.lastSample >= (up ? 30_000 : 10_000)) {
+    if (this.sampleNow || this.now() - this.lastSample >= (up ? this.sampleMs : 10_000)) {
       if (m.data.wanted().length) await this.sample(); else this.sampleNow = false;
     }
   }

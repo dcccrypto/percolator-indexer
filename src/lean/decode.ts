@@ -42,6 +42,7 @@ import {
   u32,
   u64,
   readersOf,
+  POSITION_CHANGING_OPS,
   RW_CORE_OP,
   RW_INS_OP,
 } from "./layout.js";
@@ -184,6 +185,8 @@ export interface Loc {
   parent: LeanIx | null;
   /** position in the transaction's pre-order instruction list = the n-th `invoke [d]` line of the logs */
   seq: number;
+  /** position among the instructions that LOG an `invoke` line (a signature precompile logs none, so it has -1 and shifts nothing): the index into `byFrame` */
+  fseq: number;
 }
 
 /** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). */
@@ -214,7 +217,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   // ---- flatten (top-level, then its CPIs) ----
   const locs: Loc[] = [];
   tx.instructions.forEach((top, i) => {
-    locs.push({ ixIndex: i, innerIndex: -1, ix: top, after: top.inner, parent: null, seq: locs.length });
+    locs.push({ ixIndex: i, innerIndex: -1, ix: top, after: top.inner, parent: null, seq: locs.length, fseq: 0 });
     top.inner.forEach((ix, j) => {
       // parent = the closest earlier instruction of the group one level up (stackHeight 2 = a CPI of the top-level ix); without
       // stack heights the only safe statement is "somewhere under the top-level ix", so the top-level ix is returned
@@ -227,9 +230,16 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
           }
         }
       }
-      locs.push({ ixIndex: i, innerIndex: j, ix, after: top.inner.slice(j + 1), parent, seq: locs.length });
+      locs.push({ ixIndex: i, innerIndex: j, ix, after: top.inner.slice(j + 1), parent, seq: locs.length, fseq: 0 });
     });
   });
+  // the precompiles (signature checks) print no invoke line: the n-th invoke line of the log belongs to the n-th OTHER instruction (audit #577)
+  const PRECOMPILES = new Set(["Ed25519SigVerify111111111111111111111111111", "KeccakSecp256k11111111111111111111111111111", "Secp256r1SigVerify1111111111111111111111111"]);
+  let nextFrame = 0;
+  for (const x of locs) x.fseq = PRECOMPILES.has(x.ix.programId) ? -1 : nextFrame++;
+  const byFrame = locs.filter((x) => x.fseq >= 0);
+  /** the log is whole and lines up with the instruction list: the ABSENCE of an expected line then means something (a truncated log, or one that does not line up, proves nothing) */
+  const logsReliable = Array.isArray(tx.logs) && !tx.logs.some((x) => typeof x === "string" && x.startsWith("Log truncated")) && tx.logs.filter((x) => typeof x === "string" && /^Program \S+ invoke \[\d+\]$/.test(x)).length === byFrame.length;
   // the companion modules' log events, attributed to the instruction frame that emitted them (see events.ts `invokeSeq`)
   const companionModules = new Map<string, CompanionModule>();
   for (const [mod, ids] of [["vault", programs.vault], ["reward", programs.reward], ["insurance", programs.insurance], ["riskController", programs.riskController], ["longTailVault", programs.longTailVault], ["launcher", programs.launcher], ["feedRelay", programs.feedRelay]] as const)
@@ -238,11 +248,11 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const coreLog = rw ? decodeCompanionLog64(tx.logs, new Map([...programs.core].map((id) => [id, "core" as const]))) : [];
   /** the words of the Core's own log line of exactly this instruction (rewrite-v1), or null */
   const coreWords = (l: Loc): bigint[] | null => {
-    const e = coreLog.find((x) => x.invokeSeq === l.seq && x.program === l.ix.programId && x.tag === l.ix.data[0]);
+    const e = coreLog.find((x) => x.invokeSeq === l.fseq && x.program === l.ix.programId && x.tag === l.ix.data[0]);
     return e ? [e.fields.arg1, e.fields.arg2, e.fields.arg3, e.fields.arg4] : null;
   };
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
-  const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.seq && locs[e.invokeSeq]?.ix.programId === e.program);
+  const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.fseq && byFrame[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
 
   // ---- dex scope (audit I-1): which Core instructions belong to the stack's Dex ----
@@ -413,6 +423,10 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     }
     return out;
   };
+  /** `x` is `l` or one of the instructions `l` called */
+  const within = (x: Loc, l: Loc): boolean => x === l || (x.ixIndex === l.ixIndex && descendants(l).includes(x.ix));
+  /** Any instruction of this transaction OUTSIDE `l` that names `account`: a balance change or a position change of that account is then not `l`'s alone (audit #576). */
+  const namedOutside = (l: Loc, account: string | undefined): boolean => !!account && locs.some((x) => !within(x, l) && x.ix.accounts.includes(account));
   /** The SPL token transfer `l` itself made (source -> destination), read from its own CPI subtree: the amount of THIS call, not a
    *  transaction-wide balance change (several Core calls through one staging token account net to 0, e.g. Launcher `distribute`).
    *  `tokenProgram` = the Core instruction's own token-program account. null = no such CPI in the transaction's meta. */
@@ -713,6 +727,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const mode = d.length >= 2 ? d[1] : 0;
     const reqQty = d.length >= 10 ? u64(d, 2) : 0n;
     const [dex, market, victimPfl, liqTok] = a;
+    // the victim's PRE / POST are those of the whole transaction: when another Core instruction names the same portfolio (a second Liquidate, a Trade), the close is not this call's alone (audit #576)
+    if (locs.some((x) => x !== l && programs.core.has(x.ix.programId) && !outOfScope.has(x.ix) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(victimPfl))) return void unresolved(l, name, "another Core instruction of this transaction names the same portfolio: the closed size is not attributable to this call");
     const vPre = readPortfolio(snap(victimPfl).pre);
     const vPost = readPortfolio(snap(victimPfl).post);
     const mk = readMarket(snap(market).post) ?? readMarket(snap(market).pre);
@@ -722,7 +738,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const legPost = vPost.legs.find((x) => x.market === market && x.side !== SIDE.FLAT);
     const closed = legPre.rawBasis - (legPost ? legPost.rawBasis : 0n);
     if (closed <= 0n) return void unresolved(l, name, "victim leg did not shrink");
-    const fee = tokenChange(liqTok);
+    const fee = namedOutside(l, liqTok) ? null : tokenChange(liqTok); // an unrelated transfer into the same token account would inflate it: unknown, not guessed
     const row: IndexerTradeRow = {
       slab_address: market,
       trader: vPre.owner,
@@ -739,7 +755,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     };
     liqOrdinal++;
     out.trades.push(row);
-    if (fee === null) unresolved(l, name, "liquidator token balance change not in the transaction meta; fee written as 0", true);
+    if (fee === null) unresolved(l, name, "liquidator token balance change not in the transaction meta, or the token account is named by another instruction; fee written as 0", true);
     event(l, "liquidation", {
       slab_address: market,
       actor: vPre.owner,
@@ -1052,7 +1068,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         if (!shape(l, name, 9, 4)) return;
         const burn = u64(d, 1);
         // [.., destToken @3, .., dexVault @8, tokenProgram @9]: this call's own payout, else the tx-wide change when no other vault op shares the destination
-        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 ? tokenChange(a[3]) : null);
+        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 && !namedOutside(l, a[3]) ? tokenChange(a[3]) : null);
         if (got === null || got < 0n) return void unresolved(l, name, "payout (dest token balance change) not in the transaction meta");
         mk("execute_redeem", a[2], got, burn);
         break;
@@ -1061,7 +1077,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         // permissionless: the accounts of Op 3 with an owner who does not sign; data is [9], the burn is the receipt's whole queued request
         if (!shape(l, name, 1, 11)) return;
         const pre = readPvReceipt(snap(a[1]).pre);
-        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 ? tokenChange(a[3]) : null);
+        const got = childTransfer(l, a[8], a[3], a[9]) ?? (vaultOpsNaming(a[3]) === 1 && !namedOutside(l, a[3]) ? tokenChange(a[3]) : null);
         if (got === null || got < 0n) return void unresolved(l, name, "payout (dest token balance change) not in the transaction meta");
         mk("execute_redeem", a[2], got, pre ? pre.pendingWithdrawShares : null); // no receipt state: burn unknown, never guessed
         break;
@@ -1100,7 +1116,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     for (const e of logEvents) {
       // read by decodeRelay (halt / register / retire / holdNotActive; crank + live hold are ignored here), except a tag it does not know
       if (e.module === "feedRelay" && e.name !== UNKNOWN_EVENT) continue;
-      const frame = locs[e.invokeSeq]?.ix.programId === e.program ? locs[e.invokeSeq].ix : null;
+      const frame = byFrame[e.invokeSeq]?.ix.programId === e.program ? byFrame[e.invokeSeq].ix : null;
       if (e.module === "vault" && frame && outOfScope.has(frame)) continue; // another Dex's vault
       // the withdraw-queue events name nobody: the receipt and its owner are accounts of the emitting instruction
       const queue = frame && e.module === "vault" ? { receipt: frame.accounts[1], owner: frame.accounts[2] }
@@ -1316,11 +1332,18 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (!shape(l, name, 1, op === LAUNCHER_OP.UnverifyMark ? 3 : op === LAUNCHER_OP.Activate ? 5 : 2)) continue;
     const wantTag = op === LAUNCHER_OP.Activate ? 93 : 98;
     const logged = frameEvents(l).some((e) => e.tag === wantTag);
-    if (tx.logs !== null && !logged) {
+    if (tx.logs !== null && !logged && logsReliable) {
       unresolved(l, name, `Launcher ${name} succeeded but its frame has no EVT_${wantTag === 93 ? "ACTIVATE" : "UNVERIFY"} (${wantTag}) log: listing change not recorded`);
       continue;
     }
-    const slab = op === LAUNCHER_OP.Activate ? a[2] : op === LAUNCHER_OP.UnverifyMark ? a[2] : null;
+    // a plain Unverify names the Launcher record only: the market is the one that record was made for (audit #577)
+    const slab = op === LAUNCHER_OP.Activate ? a[2] : op === LAUNCHER_OP.UnverifyMark ? a[2] : ctx?.marketOfLauncherRecord?.(a[1]) ?? null;
+    if (!slab) {
+      // the event itself happened (as before): it stays, without a market; only the status change, which needs the market, is not recorded
+      unresolved(l, name, "the market of this Launcher record is not known to the recorder: listing change not recorded");
+      event(l, op === LAUNCHER_OP.Activate ? "market_activated" : "market_unverified", { actor: tx.feePayer, subject: a[1], detail: { launcher_record: a[1], op: name, evidence: logged ? "log" : "ix" } });
+      continue;
+    }
     const status = op === LAUNCHER_OP.Activate ? "active" : "unverified";
     out.marketStatus.push({ slab_address: slab, record: a[1], status, signature: tx.signature, slot: tx.slot, evidence: logged ? "log" : "ix" });
     event(l, status === "active" ? "market_activated" : "market_unverified", {

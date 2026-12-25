@@ -189,6 +189,8 @@ export interface PositionContext {
    * or another event of it sits in the same slot. The decoder then writes no row.
    */
   netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;
+  /** the market a Launcher record was made for (from the `market_created` event that names it), or null: a plain Unverify names only the record */
+  marketOfLauncherRecord?(record: string): string | null;
   /**
    * True when this store recorded the account as the stack's own (a market from its `market_created`, a portfolio from its `portfolio_open`;
    * both are written only for the stack's dex). Used for the Core ops that carry no dex account (UpdateOracle, StartWindDown, CloseAccount,

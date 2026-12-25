@@ -249,10 +249,13 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       opts.onDecoded?.(d, { signature, slot: tx.slot });
     } else {
       const { recordLeanTransaction } = await import("../services/leanRecorder.js");
-      const r = await recordLeanTransaction(tx, programs, states, opts.deps);
-      report.written.push(r);
-      accumulate(report, r.decoded);
-      opts.onDecoded?.(r.decoded, { signature, slot: tx.slot });
+      const record = async () => {
+        const r = await recordLeanTransaction(tx, programs, states, opts.deps!);
+        report.written.push(r);
+        accumulate(report, r.decoded);
+        opts.onDecoded?.(r.decoded, { signature, slot: tx.slot }); // marks the signature seen: inside the same database transaction as its rows
+      };
+      await (opts.deps.transaction ? opts.deps.transaction(record) : record());
     }
   }
   report.truncated = truncated;
