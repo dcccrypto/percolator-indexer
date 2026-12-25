@@ -39,7 +39,7 @@ export const FUNDING_REASON = "funding is settled inside the portfolio and is no
 const px = (r: FoldRow): bigint | null => (r.price !== null && r.price > 0 ? BigInt(Math.round(r.price * 1e6)) : null);
 const signed = (r: FoldRow): bigint | null => (r.side === null || r.size === null || !/^\d+$/.test(r.size) ? null : r.side === "long" ? BigInt(r.size) : -BigInt(r.size));
 
-interface MarketFold { pos: bigint; cost: bigint; fills: number; openedAt: string | null; lastSlot: number | null; unsure: string | null; broken: string | null; realized: Map<FoldRow, bigint | null> }
+interface MarketFold { pos: bigint; cost: bigint; fills: number; openedAt: string | null; lastSlot: number | null; unsure: string | null; /** sticky: an ordering doubt at any time makes this market's realised figures unproven, also after the position went flat */ everUnsure: string | null; broken: string | null; realized: Map<FoldRow, bigint | null> }
 
 /** rows of ONE wallet, oldest first (slot, then ordinal); the fold per market */
 export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
@@ -47,7 +47,7 @@ export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
   const groups = new Map<string, FoldRow[]>(); // per market, the rows of one slot: their order across transactions is not known
   for (const r of rows) {
     let m = out.get(r.market);
-    if (!m) out.set(r.market, (m = { pos: 0n, cost: 0n, fills: 0, openedAt: null, lastSlot: null, unsure: null, broken: null, realized: new Map() }));
+    if (!m) out.set(r.market, (m = { pos: 0n, cost: 0n, fills: 0, openedAt: null, lastSlot: null, unsure: null, everUnsure: null, broken: null, realized: new Map() }));
     if (m.broken) { m.realized.set(r, null); continue; }
     // a leg cleared or claimed after the market resolved: the position is gone whole, at a settlement the fills do not carry
     if (r.kind === "settlement") { if (m.pos !== 0n) { m.fills++; m.lastSlot = r.slot ?? m.lastSlot; } m.pos = 0n; m.cost = 0n; m.openedAt = null; m.unsure = null; m.realized.set(r, null); continue; }
@@ -64,7 +64,7 @@ export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
     }
     if (p === null) { m.broken = "a fill without a price"; m.realized.set(r, null); continue; }
     const key = `${r.market}|${r.slot ?? "?"}`, g = groups.get(key) ?? [];
-    if (r.slot === null) m.unsure = "a fill whose slot is not known";
+    if (!r.slot) m.unsure = "a fill whose slot is not known";
     if (g.length && g.some((x) => x.sig !== r.sig && (x.side !== r.side))) m.unsure = "fills of different transactions in one slot with opposite sides: their order is not known";
     g.push(r); groups.set(key, g);
     const before = m.pos;
@@ -82,7 +82,8 @@ export function foldFills(rows: readonly FoldRow[]): Map<string, MarketFold> {
       if (g.length > 1) m.unsure = "a position turned round inside one slot";
     }
     m.pos += d; m.fills++; m.lastSlot = r.slot ?? m.lastSlot;
-    if (m.pos === 0n) { m.cost = 0n; m.openedAt = null; m.unsure = m.unsure && g.length > 1 && before !== 0n ? m.unsure : null; }
+    if (m.pos === 0n) { m.cost = 0n; m.openedAt = null; if (m.unsure) m.everUnsure = m.unsure; m.unsure = null; }
+    if (m.unsure) m.everUnsure = m.unsure;
     m.realized.set(r, real);
   }
   return out;
@@ -124,7 +125,7 @@ export function positionsOf(store: LocalLeanStore, data: MarketData | null, trad
     const held = chain?.legs.get(market) ?? 0n;
     if (m.pos === 0n && held === 0n) continue;
     const side = (m.pos !== 0n ? m.pos : held) > 0n ? "long" : "short";
-    const base = { market, side: side as "long" | "short", size: abs(m.pos).toString(), fills: m.fills, openedAt: m.openedAt, lastFillSlot: m.lastSlot };
+    const base = { market, side: side as "long" | "short", size: abs(m.pos !== 0n ? m.pos : held).toString(), fills: m.fills, openedAt: m.openedAt, lastFillSlot: m.lastSlot };
     const chainSize = chain ? { size: held.toString(), slot: chain.slot } : null;
     const bad = cut ? "more fills than the indexer folds at once" : m.broken ?? m.unsure ?? (!status.complete ? "the indexer is still catching up: fills may be missing" : null);
     if (bad) { positions.push({ ...base, entryPriceE6: null, proof: "unknown", reason: bad, chain: chainSize }); continue; }
@@ -154,8 +155,8 @@ export function fillsOf(store: LocalLeanStore, trader: string, market: string | 
     if (market && r.market !== market) continue;
     if (r.kind === "settlement") continue;
     const f = folds.get(r.market)!, real = f.realized.get(r) ?? null;
-    const proven = !cut && !f.broken && !f.unsure && status.complete;
-    const realizedReason = r.liquidation || r.kind !== "trade" ? "a liquidation closes at the mark, with a liquidation fee the history does not carry" : cut ? "more fills than the indexer folds at once" : f.broken ?? f.unsure ?? (!status.complete ? "the indexer is still catching up" : null);
+    const proven = !cut && !f.broken && !f.everUnsure && status.complete;
+    const realizedReason = r.liquidation || r.kind !== "trade" ? "a liquidation closes at the mark, with a liquidation fee the history does not carry" : cut ? "more fills than the indexer folds at once" : f.broken ?? f.everUnsure ?? (!status.complete ? "the indexer is still catching up" : null);
     const fee = !r.liquidation && r.kind === "trade" ? fees.get(`${r.sig}|${r.ordinal}`) : undefined;
     let feeTaker: string | null = null, feeReason: string | null = null;
     if (r.liquidation || r.kind !== "trade") feeReason = "a liquidation's fee is not carried by the history";

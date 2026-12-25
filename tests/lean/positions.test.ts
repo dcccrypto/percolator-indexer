@@ -14,6 +14,30 @@ let n = 0;
 const row = (side: "long" | "short", size: number, price: number, o: Partial<FoldRow> = {}): FoldRow => ({ market: M.b58, side, size: String(size), price, liquidation: false, kind: "trade", sig: `s${++n}`, ordinal: 0, slot: 100 + n, at: new Date(1_700_000_000_000 + n * 60_000).toISOString(), ...o });
 const reset = () => { n = 0; };
 
+describe("ordering doubt is not forgotten when the position goes flat", () => {
+  it("same-slot opposite fills of two transactions, then a close: no realised figure is proven", async () => {
+    reset();
+    const store = new LocalLeanStore(":memory:"), deps = store.deps();
+    await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
+    store.markSeen("a", 500); store.markSeen("b", 500);
+    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
+    expect(f.every((x) => x.realizedPnlAtoms === null && /order is not known/.test(x.realizedReason ?? ""))).toBe(true);
+  });
+  it("a fill with no known slot is not ordered silently", async () => {
+    const store = new LocalLeanStore(":memory:"), deps = store.deps();
+    await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "short", 1_000_000, 120)]);
+    store.markSeen("b", 0); // no slot (a given-up transaction)
+    const f = fillsOf(store, alice.b58, undefined, 10, { complete: true }).fills;
+    expect(f.every((x) => x.realizedPnlAtoms === null)).toBe(true);
+  });
+  it("a flat fold with a chain leg that no fill explains lists the chain size, without an entry", async () => {
+    const { store, data } = await world({ slot: 150, side: SIDE.SHORT, raw: 700_000n });
+    await store.deps().insertTradeRows([trade("d", 3, "short", 1_500_000, 130)]); store.markSeen("d", 120);
+    const p = positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions[0];
+    expect(p.entryPriceE6).toBeNull(); expect(p.size).toBe("700000");
+  });
+});
+
 describe("fold", () => {
   it("opens, adds, reduces, turns round: average entry and realised profit follow the rules", () => {
     reset();
@@ -42,7 +66,7 @@ describe("fold", () => {
   it("opposite fills of different transactions in one slot cannot be ordered", () => {
     reset();
     const a = row("long", 1_000_000, 100, { slot: 500 }), b = row("short", 1_000_000, 101, { slot: 500 });
-    expect(foldFills([a, b]).get(M.b58)!.unsure).toMatch(/order is not known/);
+    expect(foldFills([a, b]).get(M.b58)!.everUnsure).toMatch(/order is not known/);
   });
   it("two fills of ONE transaction on the same side are fine", () => {
     reset();
