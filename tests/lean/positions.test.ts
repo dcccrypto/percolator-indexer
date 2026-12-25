@@ -5,11 +5,14 @@ import { createApi } from "../../src/lean/api.js";
 import { foldFills, positionsOf, fillsOf, FUNDING_REASON, type FoldRow } from "../../src/lean/positions.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
-import { MAGIC, RW_PORTFOLIO_SIZE, RwLegOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
+import { MAGIC, RW_MARKET_SIZE, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
 import { encodeBase58 } from "../../src/lib/base58.js";
 
 const key = (n: number) => { const b = new Uint8Array(32); b[0] = n; b[31] = n; return { bytes: b, b58: encodeBase58(b) }; };
 const alice = key(1), pflA = key(2), M = key(3), N = key(4);
+/** an RW market account with this status byte (0 active, 1 winding down, 2 resolved); no mark, so no price sample */
+const market = (status = 0) => { const b = new Uint8Array(RW_MARKET_SIZE); new DataView(b.buffer).setUint32(0, MAGIC.MARKET, true); b[RwMktOff.status] = status; return { data: b, owner: "core" }; };
+const LATER = 1_000_000_000; // the slot of the market read: after everything in the test
 let n = 0;
 const row = (side: "long" | "short", size: number, price: number, o: Partial<FoldRow> = {}): FoldRow => ({ market: M.b58, side, size: String(size), price, liquidation: false, kind: "trade", sig: `s${++n}`, ordinal: 0, slot: 100 + n, at: new Date(1_700_000_000_000 + n * 60_000).toISOString(), ...o });
 const reset = () => { n = 0; };
@@ -97,6 +100,7 @@ async function world(snapshot?: { slot: number; side: number; raw: bigint }) {
   await deps.insertTradeRows([trade("a", 0, "long", 1_000_000, 100), trade("b", 1, "long", 1_000_000, 110), trade("c", 2, "short", 500_000, 120)]);
   [["a", 100], ["b", 101], ["c", 102]].forEach(([s, sl]) => store.markSeen(s as string, sl as number));
   await deps.insertLeanEvents([fillEvent("a", 0, 100, "100000"), fillEvent("b", 0, 101, null), fillEvent("c", 0, 102, "0")] as never);
+  data.apply(M.b58, market(), LATER);
   if (snapshot) data.saveSnapshot(pflA.b58, snapshot.slot, pfl(snapshot.side, snapshot.raw));
   return { store, data };
 }
@@ -106,12 +110,12 @@ describe("positions", () => {
     const { store, data } = await world();
     const p = positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions;
     expect(p).toHaveLength(1);
-    expect(p[0]).toMatchObject({ market: M.b58, side: "long", size: "1500000", entryPriceE6: "105000000", proof: "fold-only", chain: null });
+    expect(p[0]).toMatchObject({ market: M.b58, side: "long", size: "1500000", entryPriceE6: "105000000", proof: "fold-only", source: "fills", readSlot: null, readAgeMs: null });
   });
-  it("chain-matched when a read taken after the last fill agrees", async () => {
+  it("a read taken after the last fill that agrees is named as what it is: a stored read, its slot and its age", async () => {
     const { store, data } = await world({ slot: 150, side: SIDE.LONG, raw: 1_500_000n });
     const p = positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions[0];
-    expect(p).toMatchObject({ proof: "chain-matched", entryPriceE6: "105000000", chain: { size: "1500000", slot: 150 } });
+    expect(p).toMatchObject({ proof: "fold-only", size: "1500000", entryPriceE6: "105000000", source: "stored-read", readSlot: 150, readAgeMs: 0, reason: null });
   });
   it("no entry price when the chain holds another size (a takeover, an ADL, a missed fill)", async () => {
     const { store, data } = await world({ slot: 150, side: SIDE.LONG, raw: 900_000n });
@@ -120,7 +124,7 @@ describe("positions", () => {
   });
   it("a chain read older than the last fill proves nothing and contradicts nothing", async () => {
     const { store, data } = await world({ slot: 90, side: SIDE.LONG, raw: 1_000_000n });
-    expect(positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions[0].proof).toBe("fold-only");
+    expect(positionsOf(store, data, alice.b58, { slot: 200, complete: true }).positions[0]).toMatchObject({ proof: "fold-only", source: "fills", readSlot: null });
   });
   it("while the indexer is catching up there is no entry price", async () => {
     const { store, data } = await world();

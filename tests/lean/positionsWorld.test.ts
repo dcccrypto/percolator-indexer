@@ -64,13 +64,13 @@ describe("the recorded world", () => {
     const lastPfl = new Map<string, Uint8Array>();
     for (const t of W.txs) for (const [k, s] of Object.entries<any>(t.states)) if (s.post && Buffer.from(s.post, "base64").length === 1) void 0;
     for (const t of W.txs) for (const [k, s] of Object.entries<any>(t.states)) { const p = s.post && readRwPortfolio(new Uint8Array(Buffer.from(s.post, "base64"))); if (p) lastPfl.set(p.owner, new Uint8Array(Buffer.from(s.post, "base64"))); }
-    let checked = 0, unknown = 0; const proofs: string[] = [];
+    let checked = 0, unknown = 0; const sources: string[] = [];
     for (const trader of traders) {
       const res = positionsOf(store, data, trader, { slot: 1, complete: true });
       const chain = lastPfl.get(trader) ? readRwPortfolio(lastPfl.get(trader)!) : null;
       const held = new Map((chain?.legs ?? []).filter((l) => l.side !== SIDE.FLAT).map((l) => [l.market, l.side === SIDE.LONG ? l.rawBasis : -l.rawBasis]));
       for (const p of res.positions) {
-        proofs.push(`${p.proof}${p.entryPriceE6 === null ? ":none" : ""}`);
+        sources.push(`${p.source}${p.entryPriceE6 === null ? ":none" : ""}`);
         if (p.entryPriceE6 !== null) { expect(`${trader} ${p.market} ${p.side === "long" ? "" : "-"}${p.size}`).toBe(`${trader} ${p.market} ${held.get(p.market)}`); checked++; }
         else { expect(p.reason).toBeTruthy(); unknown++; }
       }
@@ -79,7 +79,7 @@ describe("the recorded world", () => {
       for (const x of f.fills) { expect(x.fundingAtoms).toBeNull(); if (x.realizedPnlAtoms === null) expect(x.realizedReason).toBeTruthy(); }
     }
     expect(checked + unknown).toBeGreaterThan(0);
-    expect(proofs).toContain("chain-matched"); // the entry price of a position the chain confirms
-    expect(proofs).toContain("unknown:none"); // and positions the fills do not explain (cleared at resolution, taken over) are not given an entry price
+    expect(sources).toContain("stored-read"); // the entry price of a position that a stored read holds too
+    expect(sources.some((s) => s.endsWith(":none"))).toBe(true); // and positions the fills do not explain (cleared at resolution, taken over) are not given an entry price
   });
 });

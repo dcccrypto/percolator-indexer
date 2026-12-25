@@ -131,16 +131,28 @@ A number is given only when it is exactly what Core's rules give for the recorde
 
 `GET /lean/positions?trader=<wallet>`: one row per open position, per **portfolio** and market (an owner may have several portfolios, so two rows can name the same market).
 - `entryPriceE6`: volume-weighted average of the fills since the position was last flat, rounded down; `entryRounded` says whether it was, `entryExact` `{num, den}` is the exact fraction.
-- `proof`: `"chain-matched"` = a portfolio read taken at or after the last thing that moved it holds the same size; `"fold-only"` = no such read yet (compare the size with the chain before showing it);
-  `"unknown"` = no entry price, see `reason`. `size` and `side` are then those of the chain read, or `null` (no current read, or a side may have been cut: the chain holds units, not contracts).
+- `proof`: `"fold-only"` = the entry is exact for the recorded fills; `"unknown"` = no entry price, see `reason`. There is no `"chain-matched"`: the indexer never reads the chain while it answers.
+- `source`, `readSlot`, `readAgeMs`: where `size` and `side` come from. `"stored-read"` = the portfolio as the indexer read it at slot `readSlot`, `readAgeMs` before the answer was built (add the header `x-data-age-ms`; `null` = not recorded);
+  with an entry price it also means that this read and the fills agree. `"fills"` = no read since the last fill. `null` = nothing is known. `size` is `null` where units may not be contracts (ADL) or a position can end unseen (wind-down).
+
+**The contract with the app.** An answer describes the past: `readSlot`, `throughSlot`. The app reads the portfolio from the chain anyway. It shows `entryPriceE6` only when `entryPriceE6 !== null` and the portfolio address, market, `side` and `size`
+equal what that chain read holds (units, and only while the market's `rawLong = oiLong` and `rawShort = oiShort`); otherwise it shows its own size and no entry. A match proves the size, not that nothing happened in between:
+a position closed and opened again at the same size since the last pass looks the same until the next one, so the app also hides the entry when `x-indexer-pass-age-ms` is old, and after a trade of its own until a fill of that trade is listed.
 
 `GET /lean/fills?trader=<wallet>[&market=<address>][&limit=]`: the fills, newest first.
 - `realizedPnlAtoms`: **gross, from the fills alone**: (price - exact average entry) x closed size, without fees, funding and the rounding of Core's settlements, rounded down once (a loss up, as Core does); `realizedRounded` says whether it was.
   Core has no such number (it settles the whole position at every price move): the sum of these is not what the portfolio gained.
 - `side` of a liquidation is the side of the position that was closed.
-- `feeAtoms`: the market's measured fee credit for the fill (both traders). `feeTakerAtoms`: Core's rate at the mark on the contracts the taker opened, 0 for a close, given only when it fits the measured fee.
+- `feeAtoms`: the market's measured fee credit for the fill (both traders); `null` on a live RPC, which gives no state from before a transaction. `feeTakerAtoms`: Core's rule, its rate at the mark on the contracts the taker opened, 0 for a pure close; a measured fee has to fit it.
+  Known for matcher fills (the mark is in the request) and for Op 11 at the mark. `null`: Op 11 at another price that opens contracts (the mark is not in the transaction), a RiskController fill (it carries the controller's own fee too), a fill whose closed part is not known.
+- `readSlot`: the stored portfolio read that agreed with the fills; `null` = the figures were not checked against any.
+- `complete`: `true` = no fill, liquidation or close of this wallet is missing (older ones than `limit` are cut off without a word). `false` + `reason`: fills as the Op 11 seller or as a maker (never listed), a takeover by the wallet, a RiskController split or drain,
+  a transaction that could not be read, a cleared position, a market that winds down with a position in it.
 - `fundingAtoms`: always `null` (settled inside the portfolio, not in the history).
 
 What ends the proof of a portfolio's market, from that slot on (figures of earlier slots stay): any liquidation in the market that is not a takeover (it may cut the other side, ADL), a transaction that could not be read,
 a fill where the portfolio was the Op 11 seller or the maker, a takeover by it, a RiskController split or drain. Fills of different transactions in one slot whose order would change the result: until the position is flat again.
+A market that is not active: Core's Op 13 closes anybody's position there and names no dex, so the default sources never list it. Figures up to the last slot in which the market was READ as active stay; later ones are `null`, and so are sizes. A resolved market holds no position.
+What was traded in a market that had already ended when this database was made has no figures.
+A Liquidate (Op 12) closes positions in several markets at once: a market whose outcome is not known gets an `unresolved_fill` of its own. The size of a liquidation or takeover is written only when the portfolio's own listing shows that nothing else moved it between the two states.
 What leaves nothing proven: a transaction that was given up on (for good, `/health` `skippedSignatures`), an indexer still catching up, more than 2,000 fills of the wallet (use `market=`). `complete` is then `false`.

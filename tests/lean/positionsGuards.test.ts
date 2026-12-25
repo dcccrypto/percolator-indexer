@@ -3,7 +3,7 @@ import http from "node:http";
 import { describe, expect, it } from "vitest";
 import { createApi } from "../../src/lean/api.js";
 import { Indexer } from "../../src/lean/live.js";
-import { MAGIC, RW_PORTFOLIO_SIZE, RwLegOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
+import { MAGIC, RW_MARKET_SIZE, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE } from "../../src/lean/layout.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { MAX_FOLD, MAX_PORTFOLIOS, REALIZED_BASIS, fillsOf, foldFills, foldOne, positionsOf, type FoldRow } from "../../src/lean/positions.js";
@@ -14,9 +14,13 @@ const alice = key(1), P = key(2), M = key(3), N = key(4), P2 = key(5), bob = key
 const ok = { slot: 999, complete: true };
 const pfl = (side: number, raw: bigint, owner = alice.bytes) => { const b = new Uint8Array(RW_PORTFOLIO_SIZE), v = new DataView(b.buffer), a = RwPflOff.headerSize; v.setUint32(0, MAGIC.PORTFOLIO, true); b.set(owner, RwPflOff.owner); if (raw) { b[a + RwLegOff.active] = 1; b[a + RwLegOff.side] = side; b.set(M.bytes, a + RwLegOff.market); v.setBigUint64(a + RwLegOff.rawBasis, raw, true); } return b; };
 
+/** an RW market account with this status byte (0 active, 1 winding down, 2 resolved); no mark, so no price sample */
+const market = (status = 0) => { const b = new Uint8Array(RW_MARKET_SIZE); new DataView(b.buffer).setUint32(0, MAGIC.MARKET, true); b[RwMktOff.status] = status; return { data: b, owner: "core" }; };
+const LATER = 1_000_000_000; // the slot of the market read: after everything in the test
+
 class World {
   store = new LocalLeanStore(":memory:"); d = this.store.deps(); data = new MarketData(this.store.db, {}, [], () => 1.7e12);
-  static async make() { const w = new World(); await w.d.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never); return w; }
+  static async make() { const w = new World(); await w.d.insertMarketRow({ slab_address: M.b58, status: "active", trading_fee_bps: 10 } as never); for (const m of [M, N]) w.data.apply(m.b58, market(), LATER); return w; }
   async event(sig: string, slot: number, kind: string, o: Record<string, unknown> = {}, detail: Record<string, unknown> = {}) { await this.d.insertLeanEvents([{ signature: sig, ix_index: 0, inner_index: kind === "fill" || kind === "liquidation" ? 1_000_000 : -1, kind, slab_address: M.b58, actor: null, subject: null, amount: null, slot, block_time: null, detail, ...o } as never]); }
   async row(sig: string, slot: number | null, side: string, size: string | null, price: number | null, o: Record<string, unknown> = {}) { await this.d.insertTradeRows([{ tx_signature: sig, leg_index: 0, slab_address: M.b58, trader: alice.b58, side, size, price, fee: 0, is_liquidation: false, created_at: new Date(1.7e12 + (slot ?? 9999) * 400).toISOString(), ...o } as never]); if (slot !== null) this.store.markSeen(sig, slot); }
   async fill(sig: string, slot: number, side: string, size: string | null, price: number | null, detail: Record<string, unknown> = {}, pf = P.b58, market = M.b58) {
@@ -129,19 +133,19 @@ describe("what ends the proof", () => {
   it("nothing in the way: proven", async () => { const w = await opened(); await w.fill("c", 200, "short", "500000", 120); expect(w.pnl("c")).toBe("10000000"); expect(w.pos()[0].entryPriceE6).toBe("100000000"); });
   it("a liquidation of anybody in the market (ADL): also the size of the chain's units is not shown", async () => {
     const w = await opened(); await w.event("l", 150, "liquidation", { actor: bob.b58, subject: P2.b58 }, { mode: "broke" }); w.snap(300, SIDE.LONG, 500_000n);
-    expect(await after(w, /ADL/)).toMatchObject({ side: "long", size: null, chain: null });
+    expect(await after(w, /ADL/)).toMatchObject({ side: "long", size: null, source: "stored-read", readSlot: 300 });
   });
   it("a takeover between two others cuts nobody; one BY this portfolio adds a position the fills do not have", async () => {
     const w = await opened(); await w.event("t", 150, "liquidation", { actor: bob.b58, subject: P2.b58 }, { mode: "takeover", takeover_portfolio: key(9).b58 });
     await w.fill("c", 200, "short", "500000", 120); expect(w.pnl("c")).toBe("10000000");
     const v = await opened(); await v.event("t", 150, "liquidation", { actor: bob.b58, subject: P2.b58 }, { mode: "takeover", takeover_portfolio: P.b58, takeover_owner: alice.b58 }); v.snap(300, SIDE.LONG, 900_000n);
-    expect(await after(v, /took over/)).toMatchObject({ size: "900000", chain: { size: "900000", slot: 300 } }); // no side was cut: the chain's size is good
+    expect(await after(v, /took over/)).toMatchObject({ size: "900000", source: "stored-read", readSlot: 300 }); // no side was cut: the chain's size is good
   });
   it("part of this position taken over by somebody: the average stays, the takeover itself has no figure", async () => {
     const w = await opened(); await w.close("t", 150, "takeover", "long", "400000", { takeover_portfolio: P2.b58 });
     expect(w.fills().t).toMatchObject({ realizedPnlAtoms: null, feeAtoms: null, feeTakerAtoms: null, side: "long" }); expect(w.fills().t.realizedReason).toMatch(/takeover/);
-    expect(w.pos()[0]).toMatchObject({ size: "600000", entryPriceE6: "100000000", proof: "fold-only" });
-    w.snap(150, SIDE.LONG, 600_000n); expect(w.pos()[0].proof).toBe("chain-matched");
+    expect(w.pos()[0]).toMatchObject({ size: "600000", entryPriceE6: "100000000", source: "fills" });
+    w.snap(150, SIDE.LONG, 600_000n); expect(w.pos()[0]).toMatchObject({ size: "600000", source: "stored-read", readSlot: 150 });
   });
   it("this portfolio's own liquidation (mode broke) is an ADL for the market", async () => { const w = await opened(); await w.close("l", 150, "broke", "long", "400000"); await after(w, /ADL/); });
   it.each([
@@ -190,15 +194,15 @@ describe("the edges of the guards", () => {
     expect(w.pos()).toHaveLength(1); w.snap(6, SIDE.LONG, 9n); expect(w.pos()[0]).toMatchObject({ side: "long", size: "9", entryPriceE6: null });
   });
   it("the chain's units are not shown as contracts after a liquidation that could not be read, nor for a leg without any history in a market that had one", async () => {
-    const w = await World.make(); await w.fill("a", 1, "long", "1000", 1); await w.event("u", 2, "unresolved_fill", {}, { op: "Liquidate", portfolios: [P2.b58] }); w.snap(9, SIDE.LONG, 1000n); expect(w.pos()[0]).toMatchObject({ side: "long", size: null, chain: null });
+    const w = await World.make(); await w.fill("a", 1, "long", "1000", 1); await w.event("u", 2, "unresolved_fill", {}, { op: "Liquidate", portfolios: [P2.b58] }); w.snap(9, SIDE.LONG, 1000n); expect(w.pos()[0]).toMatchObject({ side: "long", size: null });
     const none = async (kind: string, detail: Record<string, unknown>) => { const v = await World.make(); await v.event("o", 1, "portfolio_open", { slab_address: null, actor: alice.b58, subject: P.b58 }); await v.event("l", 2, kind, { actor: bob.b58, subject: P2.b58 }, detail); v.snap(9, SIDE.LONG, 1000n); return v.pos()[0]; };
-    expect(await none("liquidation", { mode: "broke" })).toMatchObject({ size: null, chain: null }); expect(await none("unresolved_fill", { op: "Liquidate", portfolios: [P2.b58] })).toMatchObject({ size: null, chain: null });
+    expect(await none("liquidation", { mode: "broke" })).toMatchObject({ side: "long", size: null }); expect(await none("unresolved_fill", { op: "Liquidate", portfolios: [P2.b58] })).toMatchObject({ side: "long", size: null });
   });
 });
 
 describe("the chain read", () => {
-  it("of another owner proves nothing", async () => { const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 1_000_000n, bob.bytes); expect(w.pos()[0]).toMatchObject({ proof: "fold-only", chain: null }); });
-  it("that is older than the last thing that moved the portfolio is not a match", async () => { const w = await World.make(); await w.fill("a", 10, "long", "1000000", 100); w.snap(9, SIDE.LONG, 1_000_000n); expect(w.pos()[0].proof).toBe("fold-only"); w.snap(10, SIDE.LONG, 1_000_000n); expect(w.pos()[0].proof).toBe("chain-matched"); });
+  it("of another owner proves nothing", async () => { const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 1_000_000n, bob.bytes); expect(w.pos()[0]).toMatchObject({ proof: "fold-only", source: "fills", readSlot: null }); });
+  it("that is older than the last thing that moved the portfolio does not count", async () => { const w = await World.make(); await w.fill("a", 10, "long", "1000000", 100); w.snap(9, SIDE.LONG, 1_000_000n); expect(w.pos()[0]).toMatchObject({ source: "fills", readSlot: null }); w.snap(10, SIDE.LONG, 1_000_000n); expect(w.pos()[0]).toMatchObject({ source: "stored-read", readSlot: 10 }); });
   it("that disagrees takes the proof away from the fills as well; a flat one lists nothing", async () => {
     const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); await w.fill("b", 2, "short", "400000", 110); w.snap(5, SIDE.SHORT, 600_000n);
     expect(w.pos()[0]).toMatchObject({ side: "short", size: "600000", entryPriceE6: null }); expect(w.fills(ok, w.data).b.realizedPnlAtoms).toBeNull(); expect(w.fills(ok, w.data).b.realizedReason).toMatch(/do not add up/);
@@ -229,7 +233,7 @@ describe("the taker's fee: Core's rate at the mark on what is opened, nothing on
 describe("the whole history", () => {
   it("a transaction that was given up on takes every figure away, for good", async () => {
     const w = await World.make(); await w.fill("a", 1, "long", "1000000", 100); w.snap(5, SIDE.LONG, 1_000_000n); w.store.setMeta("skipped:x", "gone");
-    const r = positionsOf(w.store, w.data, alice.b58, ok); expect(r).toMatchObject({ complete: false }); expect(r.reason).toMatch(/given up on/); expect(r.positions[0]).toMatchObject({ entryPriceE6: null, size: null, chain: null, reason: r.reason }); expect(w.pnl("a")).toBeNull();
+    const r = positionsOf(w.store, w.data, alice.b58, ok); expect(r).toMatchObject({ complete: false }); expect(r.reason).toMatch(/given up on/); expect(r.positions[0]).toMatchObject({ entryPriceE6: null, size: null, reason: r.reason }); expect(w.pnl("a")).toBeNull();
   });
   it("more fills than are folded: every figure null, the list still served, complete false; the market filter reaches older fills", async () => {
     const w = await World.make(); w.store.db.exec("BEGIN"); await w.fill("n1", 1, "long", "1000000", 100, {}, P.b58, N.b58); await w.fill("n2", 2, "short", "1000000", 101, {}, P.b58, N.b58);
