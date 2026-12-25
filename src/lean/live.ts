@@ -28,6 +28,8 @@ export interface SocketLike {
 }
 
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
+/** events after which the portfolios they name hold something else */
+const MOVES: ReadonlySet<string> = new Set(["fill", "liquidation", "dead_leg_cleared", "rc_split", "rc_drain"]);
 
 /** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
 export interface ProgramWatch { program: string; filters: ({ dataSize: number } | { memcmp: { offset: number; bytes: string } })[] }
@@ -291,9 +293,9 @@ export class Indexer {
     // a fill that could not be read moved positions all the same
     for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
     for (const e of d.events) {
-      if (e.kind !== "fill" && e.kind !== "liquidation" && e.kind !== "dead_leg_cleared") continue;
+      if (!MOVES.has(e.kind)) continue;
       const x = e.detail as Record<string, unknown>;
-      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio]) if (typeof p === "string") { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
+      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio, x.takeover_portfolio]) if (typeof p === "string") { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
     }
   }
   private async readDirty(): Promise<void> {

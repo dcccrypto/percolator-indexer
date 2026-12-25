@@ -126,8 +126,21 @@ Markets of other stacks under the same Core are filtered by the server (memcmp o
 **Database.** SQLite (WAL, `synchronous=NORMAL`), one writer, one database transaction per decoded transaction, market samples written behind (quarter second) in one transaction,
 statements prepared once, an index for every read (newest first, so a request reads `limit` index entries). Indexes are created at start, in place, on an existing file.
 
-### Entry price and per-fill profit (data-path-1224, steer sta54118)
-`GET /lean/positions?trader=<wallet>`: one row per open position: `entryPriceE6` (volume-weighted average of the fills since the position was last flat), `size`, `fills`, `proof`, `reason`, `chain`.
-- `proof: "chain-matched"`: the indexer holds a portfolio read taken after the last fill and its size for this market equals the fold's. `"fold-only"`: no such read yet; the reader checks the size against the chain itself (the app does). `"unknown"` + `entryPriceE6: null`: the fills do not explain the position (takeover, ADL, a clear at resolution, a missed fill, two opposite fills of different transactions in one slot, or the indexer still catching up).
-`GET /lean/fills?trader=<wallet>[&market=][&limit=]`: the fills newest first, each with `realizedPnlAtoms` (gross, quote atoms; null with `realizedReason`), `feeAtoms` (the market's measured fee credit for that fill, null when it could not be attributed to one instruction), `feeTakerAtoms` (only when the measured fee is zero or exactly two fees of the Core's rule), `fundingAtoms` (always null: funding is settled inside the portfolio and is not in the history).
-Both are display data. Signing and order limits read the chain.
+### Entry price and per-fill profit (rewrite-v1 only)
+A number is given only when it is exactly what Core's rules give for the recorded transactions. Otherwise it is `null` with a reason. Display only: signing and order limits read the chain.
+
+`GET /lean/positions?trader=<wallet>`: one row per open position, per **portfolio** and market (an owner may have several portfolios, so two rows can name the same market).
+- `entryPriceE6`: volume-weighted average of the fills since the position was last flat, rounded down; `entryRounded` says whether it was, `entryExact` `{num, den}` is the exact fraction.
+- `proof`: `"chain-matched"` = a portfolio read taken at or after the last thing that moved it holds the same size; `"fold-only"` = no such read yet (compare the size with the chain before showing it);
+  `"unknown"` = no entry price, see `reason`. `size` and `side` are then those of the chain read, or `null` (no current read, or a side may have been cut: the chain holds units, not contracts).
+
+`GET /lean/fills?trader=<wallet>[&market=<address>][&limit=]`: the fills, newest first.
+- `realizedPnlAtoms`: **gross, from the fills alone**: (price - exact average entry) x closed size, without fees, funding and the rounding of Core's settlements, rounded down once (a loss up, as Core does); `realizedRounded` says whether it was.
+  Core has no such number (it settles the whole position at every price move): the sum of these is not what the portfolio gained.
+- `side` of a liquidation is the side of the position that was closed.
+- `feeAtoms`: the market's measured fee credit for the fill (both traders). `feeTakerAtoms`: Core's rate at the mark on the contracts the taker opened, 0 for a close, given only when it fits the measured fee.
+- `fundingAtoms`: always `null` (settled inside the portfolio, not in the history).
+
+What ends the proof of a portfolio's market, from that slot on (figures of earlier slots stay): any liquidation in the market that is not a takeover (it may cut the other side, ADL), a transaction that could not be read,
+a fill where the portfolio was the Op 11 seller or the maker, a takeover by it, a RiskController split or drain. Fills of different transactions in one slot whose order would change the result: until the position is flat again.
+What leaves nothing proven: a transaction that was given up on (for good, `/health` `skippedSignatures`), an indexer still catching up, more than 2,000 fills of the wallet (use `market=`). `complete` is then `false`.
