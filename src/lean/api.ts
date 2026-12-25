@@ -42,7 +42,7 @@ interface Entry { at: number; version: number; code: number; body: string; cache
 export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): number; cacheBytes(): number; hub: StreamHub; warm(): void } {
   const { store, data, indexer, coreRules, corsOrigins } = o, now = o.now ?? Date.now, maxBytes = o.maxBytes ?? MAX_BYTES;
   const cache = new Map<string, Entry>();
-  const hub = new StreamHub(store, data, now, (origin) => corsHeader(corsOrigins, origin));
+  const hub = new StreamHub(store, data, now, (origin) => corsHeader(corsOrigins, origin), () => ({ slot: indexer.lastSlot || null, passAgeMs: indexer.lastPass ? Math.max(0, now() - indexer.lastPass) : null, ws: indexer.socket ? (indexer.socket.healthy() ? "up" as const : "down" as const) : "off" as const }));
   let bytes = 0;
   const drop = (k: string) => { const e = cache.get(k); if (e) { bytes -= e.body.length; cache.delete(k); } };
   /** bounded by entries and by bytes (the oldest go first; a body over MAX_BODY is answered but not kept): one reader asking for many different limits cannot fill the memory */

@@ -106,6 +106,7 @@ Nothing here is a source for a signature: positions, margin and order limits are
 `hello` (first, with the current id), `trade` (a new trade row: the row of `/lean/trades`), `market` (a market newly listed), `marks` (`{"asOf","m":[[market,markE6,markAgeMs],...]}`, changed marks, at most once a second, no id),
 `reset` (the client is more than 1,000 rows behind or its id is from another database: read the lists again). `trade` and `market` carry an id `<trade>.<market>` (the row numbers reached);
 a browser's `EventSource` resends it as `Last-Event-ID` after a drop and gets exactly the rows it missed, once, in order, also after an indexer restart. 5,000 connections at most (503 then).
+`beat` (`{"asOf","slot","passAgeMs","ws"}`, every 5 s to everybody and once on connect, no id): this server is alive, its websocket is `up|down|off`, its last chain pass is `passAgeMs` old. An SSE comment is invisible to a browser's `EventSource`, so without `beat` a page cannot tell a quiet market from a dead feed. `?trader=A,B` and `?market=X,Y` take up to 8 comma-separated values (a wallet and its seat accounts).
 
 **Market accounts by one subscription.** The websocket holds 4 subscriptions (slot, logs of the Dex, logs of the Launcher, ONE `programSubscribe` on Core filtered to this Dex and the market size)
 whatever the number of markets; before, it held one `accountSubscribe` per market, oracle config and price source (3 per market: the public endpoint's 250 cap was reached at about 80 markets).
