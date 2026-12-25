@@ -184,8 +184,10 @@ export class Indexer {
     this.log = o.log ?? (() => {});
     this.env = o.env ?? {};
     this.rpc = (method, params) => { this.calls.push(this.now()); if (this.calls.length > 5000) this.calls.splice(0, 1000); return o.rpc(method, params); };
-    this.behind = o.store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
+    const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
+    if (fills) this.log(`${fills} FastFill transaction(s) recorded by an older decoder are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
+    this.behind = o.store.getMeta("catchup") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
     const m = o.market;
     this.streamed = !!m?.stream;
     const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };

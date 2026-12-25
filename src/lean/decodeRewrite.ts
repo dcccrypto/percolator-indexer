@@ -12,6 +12,7 @@
  */
 import { POSITION_CHANGING_OPS, RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { classifyRcFill, type SolLog64Event } from "./events.js";
+import { RC_FAST_FILL, signedOrder } from "./seats.js";
 import type { Loc } from "./decode.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx } from "./types.js";
 
@@ -30,13 +31,17 @@ export interface RewriteContext {
   out: LeanDecoded;
   snap: (key: string | undefined) => AccountSnap;
   shape: (l: Loc, name: string, minData: number, minAccounts: number) => boolean;
-  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher">) => void;
+  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat">) => void;
   event: (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex?: number) => void;
   feeOf: (market: string) => { atoms: bigint | null; why: string | null };
   coreWords: (l: Loc) => bigint[] | null;
   isRc: (ix: LeanIx | null | undefined) => boolean;
   /** the log events of exactly this instruction's frame */
   frameEvents: (l: Loc) => SolLog64Event[];
+  /** the log is whole: a line that is not there was not logged */
+  logsReliable: boolean;
+  /** the proven wallet of a RiskController seat, or null; `signer` = who signed the order, the wallet or a trading key */
+  seatWallet: (seat: string, rcProgram: string, rcCfg: string, signer: string) => string | null;
   blockTime: string | null;
   nextFill: () => number;
   nextLiq: () => number;
@@ -53,6 +58,9 @@ interface Fill {
   priceE6: bigint;
   detail: Record<string, unknown>;
 }
+
+/** one market of a Core Trade's data; `a` / `b`: the buyer / seller only reduces */
+interface TradeRow { market: string; a: number; b: number; qty: bigint; price: bigint }
 
 /** Returns a function that decodes `l` and answers true, or answers false for the ops decode.ts reads itself. */
 export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
@@ -110,7 +118,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const [dex, buyerPfl, sellerPfl, buyer, seller] = a;
     const traded = rows.filter((r) => r.qty > 0n);
     const scope = { slab: traded.length === 1 ? traded[0].market : null, portfolios: [buyerPfl, sellerPfl] };
-    if (l.parent && c.isRc(l.parent)) return void riskControllerTrade(l, l.parent, rows, scope);
+    if (l.parent && c.isRc(l.parent)) return void (l.parent.data[0] === RC_FAST_FILL.op ? fastFill : riskControllerTrade)(l, l.parent, rows, scope);
     if (l.parent && !programs.core.has(l.parent.programId)) {
       return void c.unresolved(l, "Trade", `Core Trade reached by CPI from ${l.parent.programId}: trader not attributable`, false, { scope });
     }
@@ -136,7 +144,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
    * RiskController v9 Op 1 Trade -> Core Op 11. RC accounts [rcfg, core, dex, market, lpPortfolio, rcPda, takerPortfolio, takerOwner(S), takerRec, sys, ..others],
    * data [1, takerBuys, pos, flags, 0 x4, qty u64 @8, limitPx u64 @16]. One side of the Core trade is the RC's own portfolio, so the row is the TAKER's.
    */
-  function riskControllerTrade(l: Loc, rc: LeanIx, rows: { market: string; qty: bigint; price: bigint }[], scope: { slab: string | null; portfolios: string[] }): void {
+  function riskControllerTrade(l: Loc, rc: LeanIx, rows: TradeRow[], scope: { slab: string | null; portfolios: string[] }): void {
     const [dex, buyerPfl, sellerPfl, buyer, seller] = l.ix.accounts;
     const refuse = (why: string) => c.unresolved(l, "Trade", why, false, { scope });
     if (rc.data[0] !== RC_TRADE_OP || rc.data.length < 24 || rc.accounts.length < 10) return void refuse(`Core Trade under RiskController op ${rc.data[0]} with ${rc.data.length} data bytes / ${rc.accounts.length} accounts: not a known RC trade`);
@@ -166,6 +174,49 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       evt_fill_seen: logged.fill !== null, util_fee_bps: logged.fill ? logged.fill.utilFeeBps.toString() : null,
       evt_gate: gate ? { w_after: gate.wAfter.toString(), n_cap: gate.nCap.toString(), rc_long: gate.rcLong.toString(), rc_short: gate.rcShort.toString() } : null,
       covered_exit: route ? route.fields.coveredExit === 1n : null,
+    } });
+  }
+
+  /**
+   * RiskController Op 14 FastFill -> Core Op 11 (PoolOrders.lean `handleFastFill`; layout at RC_FAST_FILL). The FastFill itself says neither side, size nor price:
+   *   side, size, price   the Core call's own data: Core trades exactly that or fails
+   *   the order           the Ed25519 instruction at index 0: seat, number, side, reduce-only, the size asked for (a reduce-only order is cut to the position) and the worst price
+   *   check               EVT_ORDER, the last line that the FastFill logs: order number, price, size, covered exit
+   *   trader              the seat's wallet, which the FastFill does not name (decode.ts `seatWallet`)
+   * All of them must agree, or there is no row. No wallet, no row either: a seat is not a wallet.
+   */
+  function fastFill(l: Loc, rc: LeanIx, rows: TradeRow[], scope: { slab: string | null; portfolios: string[] }): void {
+    const [dex, buyerPfl, sellerPfl, buyer, seller] = l.ix.accounts;
+    const refuse = (why: string, extra: Pick<LeanDecoded["unresolved"][number], "seat"> = {}) => c.unresolved(l, "Trade", why, false, { scope, ...extra });
+    if (rc.data.length !== RC_FAST_FILL.dataLen || rc.accounts.length < RC_FAST_FILL.minAccounts) return void refuse(`RiskController FastFill with ${rc.data.length} data bytes / ${rc.accounts.length} accounts (need ${RC_FAST_FILL.dataLen} / ${RC_FAST_FILL.minAccounts}): not a known RC trade`);
+    const [rcCfg, , rcDex, market, lpPfl, rcPda, takerPfl, seat] = rc.accounts;
+    const takerBuys = buyerPfl === takerPfl;
+    const [r] = rows;
+    if (rows.length !== 1 || r.qty === 0n || r.price === 0n || rcDex !== dex || r.market !== market || (takerBuys ? sellerPfl : buyerPfl) !== lpPfl || (takerBuys ? buyerPfl : sellerPfl) !== takerPfl || (takerBuys ? buyer : seller) !== seat || (takerBuys ? seller : buyer) !== rcPda) {
+      return void refuse("the Core call does not match its FastFill (dex, market, portfolios, seat or rcPda disagree, or no size or price)");
+    }
+    const { qty, price } = r;
+    const order = signedOrder(tx);
+    if (!order) return void refuse("FastFill without a signed order at instruction 0");
+    if (order.seat !== seat) return void refuse(`the signed order is for seat ${order.seat}, the fill is seat ${seat}'s`);
+    if (order.buys !== takerBuys || r.a !== (takerBuys && order.reduceOnly ? 1 : 0) || r.b !== (!takerBuys && order.reduceOnly ? 1 : 0) || (order.reduceOnly ? qty > order.qty : qty !== order.qty) || (takerBuys ? price > order.worst : price < order.worst)) {
+      return void refuse(`signed order (buys ${order.buys}, reduce-only ${order.reduceOnly}, qty ${order.qty}, worst ${order.worst}) != Core Trade (buys ${takerBuys}, qty ${qty}, px ${price}, reduces ${r.a}/${r.b})`);
+    }
+    const frame = c.frameEvents(c.locs.find((x) => x.ix === rc)!);
+    const said = frame.filter((e) => e.tag === 170).map((e) => e.fields);
+    if (said.length > 1 || (said.length === 0 && c.logsReliable)) return void refuse(`FastFill logged ${said.length} EVT_ORDER lines, not 1`);
+    const evt = said.length ? said[0] : null;
+    if (evt && (evt.orderNumber !== order.number || evt.price !== price || evt.qty !== qty)) {
+      return void refuse(`EVT_ORDER (number ${evt.orderNumber}, px ${evt.price}, qty ${evt.qty}) != signed order ${order.number} and Core Trade (px ${price}, qty ${qty})`);
+    }
+    const wallet = c.seatWallet(seat, rc.programId, rcCfg, order.key);
+    if (!wallet) return void refuse(`the wallet of seat ${seat} is not known (a trading key signed, no recorded transaction names the wallet, and the seat account was not read or is closed)`, { seat: { address: seat, rcProgram: rc.programId } });
+    const { gate } = classifyRcFill(frame);
+    fill({ l, op: "Trade", market, trader: wallet, portfolio: takerPfl, buys: takerBuys, qty, priceE6: price, detail: {
+      dex, via: "FastFill", seat, rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: takerPfl, lp_portfolio: lpPfl, rc_pda: rcPda,
+      long_portfolio: buyerPfl, short_portfolio: sellerPfl, order_number: order.number.toString(), order_key: order.key, reduce_only: order.reduceOnly, requested_qty: order.qty.toString(), limit_px_e6: order.worst.toString(),
+      evt_fill_seen: evt !== null, evt_gate: gate ? { w_after: gate.wAfter.toString(), n_cap: gate.nCap.toString(), rc_long: gate.rcLong.toString(), rc_short: gate.rcShort.toString() } : null,
+      covered_exit: evt ? evt.coveredExit === 1n : null,
     } });
   }
 

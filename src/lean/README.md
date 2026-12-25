@@ -4,7 +4,7 @@ The Lean Core emits **no events** (percolator-lean `ARCHITECTURE.md` §2). Every
 transaction's token-balance changes and the pre/post bytes of the accounts the transaction names. Pinned to the DEPLOYED pair
 percolator-lean `d8dee78` + lean-svm `4adb202` (layouts: `layout.ts`, from percolator-cli `e522b980`, cross-checked with `Layout.lean`).
 
-Entry point: `decodeLeanTransaction(tx, programs, states)` in `decode.ts` (pure, no DB, no RPC). Writers: `services/leanRecorder.ts`.
+Entry point: `decodeLeanTransaction(tx, programs, states, ctx?, walletOfSeat?)` in `decode.ts` (pure, no DB, no RPC). Writers: `services/leanRecorder.ts`.
 Input adapters: `tx.ts` (`leanTxFromParsed` for a jsonParsed transaction, `stateReaderFromBase64`).
 
 ## Op -> table (`decode.ts` line numbers at this commit)
@@ -50,7 +50,7 @@ inner instruction is reconstructed from `stackHeight` (`Loc.parent`), and each c
 | program op | writes | notes |
 |---|---|---|
 | RC Op 1 Trade -> Core Op 11 mode 4 | `trades` (trader = RC account 9 takerOwner, side = takerBuys) + `fill` event | EVT_FILL (152) has two layouts: the gate line `[wAfter, nCap, rcLong, rcShort]` first, the fill `[qty, px, utilFeeBps, takerBuys]` last; the fill must equal the Core call or the row is refused |
-| RC Op 14 Drain / Op 13 Split | `rc_drain` / `rc_split` (+ `rc_topup` for the Split's Core deposit) | never a `trades` row; their Core calls go to `ignored` |
+| RC Op 14 Drain / Op 13 Split (older controller only; see "Trades through a seat") | `rc_drain` / `rc_split` (+ `rc_topup` for the Split's Core deposit) | never a `trades` row; their Core calls go to `ignored` |
 | Launcher Op 1 -> Core CreateMarket | `markets` (deployer = Op 1 account 2, status `unverified`) + `market_created` | a Core CreateMarket NOT through the Launcher is not listed once `programs.launcher` is configured |
 | Launcher Op 3 / 7 / 9 | `market_activated` / `market_unverified` + `LeanDecoded.marketStatus` (recorder -> `markets.status`) | needs EVT_ACTIVATE 93 / EVT_UNVERIFY 98 in the frame when logs exist |
 | Launcher logs 91-99 | `launcher_event` | fee splits are EVT_DISTRIBUTE 92 / EVT_LP_SHARE 95 |
@@ -76,6 +76,20 @@ Core, one Dex and one cluster; the service refuses to start on another's.
 4. Start slot: there is no setting. The first pass reads the whole history of the Dex, Launcher, RiskController and insurance program; start
    the instance when the stack is deployed. Price history starts when the instance does.
 5. Check `/health`: `status: "ok"`, `coreRules: "rewrite-v1"`, `websocket: "up"`.
+
+### Trades through a seat (RiskController op 14 FastFill, `seats.ts`)
+A FastFill names the trader's seat (PDA `["seat", rcCfg, wallet]`), not the wallet. What decides what:
+
+| field | from | checked against |
+|---|---|---|
+| side, size, price | the data and accounts of the Core Trade that the FastFill calls (Core trades exactly that or fails) | the signed order (seat, side, reduce-only, size, worst price) and the FastFill's own log line `EVT_ORDER` 170 (order number, price, size); any disagreement = no row |
+| trader | the seat's wallet: who signed the order, else an instruction that names seat and wallet (OpenSeat, SetKey, SeatWithdraw, CloseSeat, ..), here or in an earlier transaction (table `seats`), else the seat account, read once per seat and pass | the seat's address must derive from it, whatever the source |
+| fee | as for every fill (`trades.fee`) | the pool's spread and crowd fee are inside the price and not shown apart |
+
+`GET /lean/trades?trader=<wallet>` has these fills; `trader` is never a seat. The fill event's `detail` has `via: "FastFill"`, `seat`, `order_number`, `order_key`, `requested_qty`, `limit_px_e6`, `covered_exit`.
+When nothing names the wallet (a trading key signed, the seat was opened before this database's history and is closed now) there is no trade row but an `unresolved_fill` event with the reason, so volumes say unknown (`null`) and not less.
+A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`. At start the service reads again the FastFills that an older decoder recorded as unresolved or without `order_number`.
+Not decoded yet, `unresolved_fill` as before: the other ops that trade a seat's position, 16 SettleClose and 22 CloseUnder.
 
 ### Market data
 `GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).

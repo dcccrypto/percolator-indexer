@@ -12,7 +12,8 @@ import { insertTradeRows, type IndexerTradeRow } from "../db/insertTradeRow.js";
 import { insertLeanEvents } from "../db/insertLeanEvents.js";
 import { decodeLeanTransaction } from "../lean/decode.js";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
-import type { LeanDecoded, LeanEventRow, LeanPrograms, LeanTx, PositionContext, StateReader } from "../lean/types.js";
+import type { LeanDecoded, LeanEventRow, LeanPrograms, LeanTx, PositionContext, SeatLookup, StateReader } from "../lean/types.js";
+import type { SeatOwner } from "../lean/seats.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 import { CURRENT_NETWORK } from "../network.js";
 
@@ -28,6 +29,9 @@ export interface LeanRecorderDeps {
   transaction?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** lookups of rows recorded earlier, for what one transaction cannot show (the owner / size of a position closed by a wind-down ClearDeadLeg); without it such a close is an event only */
   positionContext?: PositionContext;
+  /** the wallet of a RiskController seat recorded earlier, and the writer that records one (the local store); without them only the seats of one ingest pass are known */
+  walletOfSeat?: SeatLookup;
+  rememberSeats?: (seats: readonly SeatOwner[]) => void;
 }
 
 export interface RecordLeanResult {
@@ -47,9 +51,10 @@ export async function recordLeanTransaction(
   programs: LeanPrograms,
   states: StateReader,
   deps: LeanRecorderDeps,
-  opts: { isKnownMarket?: (slab: string) => boolean } = {},
+  opts: { isKnownMarket?: (slab: string) => boolean; walletOfSeat?: SeatLookup } = {},
 ): Promise<RecordLeanResult> {
-  const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext);
+  const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext, opts.walletOfSeat ?? deps.walletOfSeat);
+  if (decoded.seats.length) deps.rememberSeats?.(decoded.seats);
   const known = new Set<string>();
   let marketsInserted = 0;
   for (const m of decoded.markets) {

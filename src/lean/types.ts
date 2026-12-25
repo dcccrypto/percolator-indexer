@@ -4,6 +4,7 @@
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
+import type { SeatOwner } from "./seats.js";
 
 /** One instruction (top-level or CPI) in the shape the decoder needs. */
 export interface LeanIx {
@@ -146,6 +147,8 @@ export interface LeanUnresolved {
   scope?: { slab: string | null; portfolios: string[] };
   /** a matcher trade that needs the matcher's account: the ingest may read it (see ingest.ts) */
   matcher?: { ctx: string; program: string; request: Uint8Array };
+  /** a RiskController FastFill whose seat's wallet is not known: the ingest may read the seat account (see ingest.ts) */
+  seat?: { address: string; rcProgram: string };
 }
 
 /** An instruction the decoder looked at and deliberately produces no row for. */
@@ -199,6 +202,9 @@ export interface PositionContext {
   ownsAccount?(account: string): boolean;
 }
 
+/** The wallet of a RiskController seat, from what was recorded or read earlier; null = not known. The decoder checks every answer against the seat's address (seats.ts). */
+export type SeatLookup = (seat: string) => string | null;
+
 export interface LeanDecoded {
   signature: string;
   trades: IndexerTradeRow[];
@@ -206,6 +212,8 @@ export interface LeanDecoded {
   marketStatus: LeanMarketStatusChange[];
   events: LeanEventRow[];
   lpVaultEvents: LpVaultEvent[];
+  /** seats whose wallet this transaction names, or one of its fills needed (each proven by its address): the recorder keeps them for later fills */
+  seats: SeatOwner[];
   unresolved: LeanUnresolved[];
   ignored: LeanIgnored[];
   /** instructions skipped because they belong to another Dex than `programs.dex` (a count, not rows: the ingest counts the transaction once) */
