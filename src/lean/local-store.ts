@@ -174,6 +174,7 @@ export class LocalLeanStore {
       netPosition: (pfl, slab, at) => {
         // the fills are only a position when they are all of it: history read from the start (a full backfill, nothing given up on), nothing that moved this portfolio without a row
         if (this.getMeta("backfilled") === null || this.skipped() > 0) return null;
+        if (this.readBefore && !this.readBefore(at.slot, at.signature)) return null; // a transaction that names no dex can be shown by another source before the Dex's own listing reaches its slot
         if (liquidated.get(slab, at.slot) || unresolvedFill.get(at.slot, slab, pfl) || rcMoved.get(slab, at.slot, pfl, pfl) || otherSide.get(slab, at.slot, pfl, pfl)) return null;
         if (oldFill.get(pfl, slab, this.exactAfter())) return null; // its size may be wrong
         const c = (lastClear.get(pfl, slab, at.slot, at.signature) as { s: number | null }).s ?? -1;
@@ -189,6 +190,10 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
+  /** the slot in which this portfolio was opened; null = not recorded */
+  openedAt(portfolio: string): number | null { return (this.st("SELECT MIN(slot) s FROM lean_events INDEXED BY ev_open_pfl WHERE kind='portfolio_open' AND subject=?").get(portfolio) as { s: number | null }).s; }
+  /** set by the indexing loop: is everything that names the Dex up to `slot`, apart from this transaction, listed and read? */
+  readBefore: ((slot: number, signature: string) => boolean) | null = null;
   /** read before, or listed before (missing, or waiting to be decoded again) */
   known(sig: string): boolean { return this.seen(sig) || !!this.st("SELECT 1 FROM unread WHERE signature=?1 UNION ALL SELECT 1 FROM reread WHERE signature=?1").get(sig); }
   markSeen(sig: string, slot: number): void {

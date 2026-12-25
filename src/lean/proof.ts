@@ -124,7 +124,7 @@ export function attach(store: LocalLeanStore, rows: readonly FoldRow[]): void {
     const k = `${e.sig}|${e.market}`, l = by.get(k); if (l) l.push(e); else by.set(k, [e]);
   }
   for (const r of rows) {
-    if (r.liquidation && old(r)) r.old = true;
+    if (closed(r) && old(r)) r.old = true;
     const e = (by.get(`${r.sig}|${r.market}`) ?? []).map((x) => ({ ...x, d: (JSON.parse(x.row).detail ?? {}) as { fill_ordinal?: number; exec_price_e6?: string; fee_atoms?: string | null; mark_price_e6?: string; at_mark?: boolean; via?: string; matcher_ctx?: string } })).filter((x) =>
       r.liquidation ? x.kind === "liquidation" && LIQ_LEG_BASE + x.ix * 100 + x.n - FILL_INNER_BASE === r.ordinal
       : r.kind === "trade" ? x.kind === "fill" && x.d.fill_ordinal === r.ordinal
@@ -144,6 +144,7 @@ export const exactPrice = (r: FoldRow): bigint | null => {
   return p > 0 && p < 2 ** 51 ? BigInt(p) : null;
 };
 
+const closed = (r: FoldRow) => r.liquidation || r.kind !== "trade";
 const least = (...xs: (number | null)[]): number | null => xs.reduce((a, x) => (x === null ? a : a === null ? x : Math.min(a, x)), null);
 
 /** the portfolios the history names as this wallet's */

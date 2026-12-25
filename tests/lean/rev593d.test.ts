@@ -61,7 +61,6 @@ function world(manifest: { market: string }[] = []) {
 }
 const step = async (w: ReturnType<typeof world>, n = 8) => { w.all(); await w.run(n); };
 
-describe("rev593d", () => {
   /** alice opens in A and in B with ONE Op 23 (two markets) */
   const both = (w: ReturnType<typeof world>, slot: number, buys: boolean, n: bigint) => {
     const req = new Uint8Array(112), r = new DataView(req.buffer); req[0] = 2; req[1] = 2; r.setBigUint64(8, n, true);
@@ -69,6 +68,7 @@ describe("rev593d", () => {
     const row = () => le(0, buys ? 1 : 0, M1, buys ? 1n << 50n : 1n);
     w.txs.push({ sig: `T${slot}`, slot, accounts: [dex.b58, PA.b58, alice.b58, PO.b58, amm.b58, ctxk.b58, key(122).b58, A.b58, B.b58], data: new Uint8Array([23, ...row(), ...row()]), inner: [{ programId: amm.b58, accounts: [ctxk.b58], data: encodeBase58(req), stackHeight: 2 }] });
   };
+describe("rev593d", () => {
   it("D1 a known transaction that cannot be fetched: the wallet closed and opened again, the old entry is shown with complete: true", async () => {
     const w = world(); w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); await step(w);
     const s = w.trade(20, A.b58, PO.b58, oth.b58, PA.b58, alice.b58, M1, usd(120)); w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.w.noTx.add(s); await step(w, 60); // 90 s of passes
@@ -133,5 +133,68 @@ describe("rev593d", () => {
     w.store.db.exec("COMMIT; ANALYZE"); const med = (f: () => void) => { const a = [0, 1, 2, 3, 4].map(() => { const t = performance.now(); f(); return performance.now() - t; }).sort((x, y) => x - y); return Math.round(a[2] * 10) / 10; };
     const t = { positions: med(() => w.pos(alice.b58)), fills: med(() => w.fills(alice.b58)), market: med(() => fillsOf(w.store, alice.b58, A.b58, 1000, w.st(), w.data)) }; show("D10 ms", t); for (const x of Object.values(t)) expect(x).toBeLessThan(300);
   }, 300_000);
+});
+/** the same mistakes next to the ones the review found (the property test has them at random; here each has a name) */
+describe("rev593d, neighbours", () => {
+  const long = async (o: { also?: (w: ReturnType<typeof world>) => void } = {}) => { const w = world(); w.trade(10, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); o.also?.(w); await step(w); return w; };
+  const entry = (w: ReturnType<typeof world>, o = alice.b58) => w.pos(o).positions[0]?.entryPriceE6;
+  it("the proven case: a read, the slot it is exact at, complete", async () => { const w = await long(), p = w.pos(alice.b58); expect(p).toMatchObject({ complete: true, reason: null, throughSlot: 11 }); expect(p.positions[0]).toMatchObject({ entryPriceE6: "100000000", source: "stored-read", exactAt: 11 }); });
+  it("1 a transaction that is known and not read stays known over a restart, also when the next listing lags; read at last, everything is there", async () => {
+    const w = await long(), s = w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)).sig; w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.w.noTx.add(s); await step(w); w.x.ix = w.make(); w.w.listTo = 15; await w.run(3);
+    expect(w.x.ix.status()).toMatchObject({ complete: true, unread: 20 }); expect(w.pos(alice.b58).complete).toBe(false); expect(entry(w)).toBeNull(); expect(w.x.ix.complete()).toBe(false);
+    w.w.listTo = Infinity; w.w.noTx.clear(); await w.run(20); expect(w.pos(alice.b58).complete).toBe(true); expect(entry(w)).toBe("140000000");
+  });
+  it("1 throughSlot never passes a transaction that is being read, and survives a restart", async () => {
+    const w = await long(); w.w.noTx.add(w.trade(20, B.b58, PB.b58, bob.b58, PO.b58, oth.b58, M1, usd(100))); await step(w, 2); expect(w.x.ix.status().slot).toBe(19); w.x.ix = w.make(); expect(w.x.ix.status()).toMatchObject({ slot: 19, unread: 20 });
+  });
+  it("1 the RPC keeps less than the time the indexer was down: what was known before ends there, for good, and complete is false", async () => {
+    const w = await long(); w.match(20, A.b58, PA.b58, alice.b58, false, M1, usd(120)); w.w.prunedTo = 25; w.trade(30, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(140)); w.x.ix = w.make(); await step(w, 20);
+    expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false); expect(w.fills(alice.b58).fills.find((x) => x.slot === 30)!.realizedPnlAtoms).toBeNull(); expect(w.fills(alice.b58).fills.find((x) => x.slot === 10)!.realizedPnlAtoms).toBe("0"); // before the gap: proven
+  });
+  it("2 an instruction of Core this code does not know ends every proof at its slot; one that is known to move nothing does not", async () => {
+    const w = await long(); w.raw(20, [dex.b58, PO.b58, oth.b58], le(60)); await step(w); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).complete).toBe(false);
+    const v = await long(); v.raw(20, [dex.b58, PB.b58, bob.b58], le(5)); await step(v); expect(entry(v)).toBe("100000000");
+  });
+  it("2 a two-market trade that could not be read ends the proof in both markets, and in no other wallet's", async () => {
+    const w = await long({ also: (x) => x.trade(11, B.b58, PB.b58, bob.b58, PV.b58, vic.b58, M1, usd(100)) }); both(w, 20, true, 1n); w.match(21, A.b58, PO.b58, oth.b58, true, M1, usd(100)); w.update(22, 500n); w.w.readAt = { slot: 19, acc: new Map(w.acc) }; w.w.lenient = true; await step(w); w.w.readAt = null; w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, 2n * M1], [B.bytes, M1]])); await w.run(20);
+    const p = w.pos(alice.b58); expect(w.fills(alice.b58).complete).toBe(false); expect(p.positions.map((x) => x.market).sort()).toEqual([A.b58, B.b58].sort()); expect(p.positions.every((x) => x.entryPriceE6 === null)).toBe(true); expect(entry(w, bob.b58)).toBe("100000000");
+  });
+  it("3 the size of a liquidation: given where no side was cut, not after a cut; two in one transaction of the same slot are not each other's proof", async () => {
+    const w = world(); w.trade(10, A.b58, PV.b58, vic.b58, PO.b58, oth.b58, M1, usd(100)); w.trade(11, B.b58, PV.b58, vic.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(PV.b58, pfl(vic.bytes, [[A.bytes, M1], [B.bytes, M1]])); await step(w);
+    w.raw(20, [dex.b58, PV.b58, A.b58, B.b58], le(12)); w.acc.set(PV.b58, pfl(vic.bytes, [])); await step(w); expect(w.fills(vic.b58).fills.filter((x) => x.liquidation).map((x) => x.size)).toEqual(["1000000", "1000000"]); // one in each market
+    w.trade(30, A.b58, PV.b58, vic.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(PV.b58, pfl(vic.bytes, [[A.bytes, M1]])); await step(w); w.raw(40, [dex.b58, PV.b58, A.b58], le(12)); w.acc.set(PV.b58, pfl(vic.bytes, [])); await step(w);
+    const f = w.fills(vic.b58).fills.find((x) => x.slot === 40)!; expect(f.size).toBeNull(); expect(f.priceReason).toMatch(/units/);
+  });
+  it("4 a listing without its beginning: a market created and a portfolio opened inside it are proven, the list is not complete", async () => {
+    const w = world(); w.w.prunedTo = 5; const C = key(30), P = key(31), carol = key(32); w.market(C.b58, 6); w.raw(7, [dex.b58, P.b58, carol.b58], le(5)); w.acc.set(C.b58, mkt(usd(100))); w.trade(10, C.b58, P.b58, carol.b58, PO.b58, oth.b58, M1, usd(100)); w.acc.set(P.b58, pfl(carol.bytes, [[C.bytes, M1]])); w.trade(11, C.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); await step(w, 20);
+    expect(entry(w, carol.b58)).toBe("100000000"); expect(w.pos(carol.b58)).toMatchObject({ complete: false }); expect(w.pos(carol.b58).reason).toMatch(/beginning/); expect(entry(w)).toBeNull(); expect(w.pos(alice.b58).positions[0].reason).toMatch(/opening/);
+  });
+  it("4 the opening of a portfolio at an address used before is not the opening of the first one's fills", async () => {
+    const w = world(); w.w.prunedTo = 5; const C = key(30); w.market(C.b58, 6); w.acc.set(C.b58, mkt(usd(100))); w.trade(10, C.b58, PO.b58, oth.b58, PA.b58, alice.b58, M1, usd(90)); w.trade(20, C.b58, PA.b58, alice.b58, PO.b58, oth.b58, M1, usd(100)); w.raw(30, [PA.b58, alice.b58], le(19)); w.raw(31, [dex.b58, PA.b58, alice.b58], le(5)); await step(w, 20);
+    expect(w.fills(alice.b58).fills.find((x) => x.slot === 20)!.realizedPnlAtoms).toBeNull();
+  });
+  it("5 what older code wrote is decoded again, whenever it wrote it: its rows carry no mark of these rules", async () => {
+    const w = world(); await step(w); const t = w.match(10, A.b58, PA.b58, alice.b58, true, M1, usd(100)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, M1]])); await step(w); expect(entry(w)).toBe("100000000");
+    // the older version: price and event from the maker's later settings; it does not know the column `rules`
+    w.store.db.exec(`UPDATE trades SET price=105 WHERE tx_signature='${t.sig}'; UPDATE lean_events SET row=json_set(row,'$.detail.exec_price_e6','105000000') WHERE signature='${t.sig}' AND kind='fill'; UPDATE seen SET rules=NULL WHERE signature='${t.sig}'`);
+    w.x.ix = w.make(); expect(entry(w)).toBeNull(); await w.run(20); expect([null, "100000000"]).toContain(entry(w)); expect(["105000000"]).not.toContain(w.fills(alice.b58).fills[0]?.priceE6);
+  });
+  it("a stored read newer than the listing says nothing about the slot of the answer, and what contradicts the fills takes the entry away", async () => {
+    const w = await long(); w.match(20, A.b58, PA.b58, alice.b58, false, 400_000n, usd(120)); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, 600_000n]])); w.w.listTo = 15; w.all(); w.data.saveSnapshot(PA.b58, 21, pfl(alice.bytes, [[A.bytes, 600_000n]])); const p = w.pos(alice.b58).positions[0]; expect(p).toMatchObject({ size: null, entryPriceE6: null, readSlot: null });
+    w.w.listTo = Infinity; await w.run(20); expect(w.pos(alice.b58).positions[0]).toMatchObject({ size: "600000", entryPriceE6: "100000000", source: "stored-read" });
+  });
+  it("a price that a floating-point number does not hold is given exactly", async () => {
+    const w = world(), px = (1n << 53n) + 1n; w.trade(10, A.b58, PA.b58, alice.b58, PO.b58, oth.b58, 1n, px); w.acc.set(PA.b58, pfl(alice.bytes, [[A.bytes, 1n]])); await step(w); expect(w.fills(alice.b58).fills[0].priceE6).toBe(px.toString()); expect(entry(w)).toBe(px.toString());
+  });
+  it("one empty answer for a market closes nothing: until the next read there is no figure, then they are back", async () => {
+    const w = await long(); w.data.apply(A.b58, null, 50); expect(w.pos(alice.b58).positions[0]).toMatchObject({ size: null, entryPriceE6: null }); w.data.apply(A.b58, { data: mkt(usd(100)), owner: core.b58 }, 60); expect(entry(w)).toBe("100000000");
+  });
+  it("a takeover that could not be read ends the proof of the two portfolios it names, of nobody else", async () => {
+    const w = await long(); w.trade(11, A.b58, PB.b58, bob.b58, PV.b58, vic.b58, M1, usd(100)); await step(w); w.raw(30, [dex.b58, PB.b58, PO.b58, oth.b58, A.b58], le(15, M1)); await step(w, 20); expect(w.store.db.prepare("SELECT COUNT(*) c FROM lean_events WHERE kind='unresolved_fill' AND slot=30").get()).toEqual({ c: 1 });
+    expect(entry(w)).toBe("100000000"); expect(entry(w, bob.b58)).toBeNull();
+  });
+  it("fills: throughSlot is not later than the last read that showed the market active, while a position is open: a clear is in no listing", async () => {
+    const w = await long(); w.trade(20, B.b58, PB.b58, bob.b58, PV.b58, vic.b58, M1, usd(100)); w.all(); w.w.readAt = { slot: 12, acc: new Map(w.acc) }; await w.run(3); expect(w.x.ix.status().slot).toBe(20); const f = w.fills(alice.b58); expect(f.complete).toBe(true); expect(f.throughSlot).toBe(w.data.activity(A.b58).activeSlot); expect(f.throughSlot).toBeLessThan(20);
+  });
 });
 const rndSide = (i: number) => ((i * 2654435761) % 7 < 4 ? "long" : "short");

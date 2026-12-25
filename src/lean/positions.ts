@@ -224,9 +224,10 @@ export function positionsOf(store: LocalLeanStore, data: MarketData | null, trad
 export function fillsOf(store: LocalLeanStore, trader: string, market: string | undefined, limit: number, status: Status, data: MarketData | null = null): Fills {
   const { rows, histories, gap } = walletOf(store, data, trader, status, market), shown = rows.slice(-limit);
   const results = new Map<FoldRow, RowResult>(), proofs = new Map<FoldRow, Proof>(), checked = new Map<FoldRow, number>();
-  let missing = gap ?? (rows.some((r) => !r.portfolio) ? WHY.orphan : null);
+  let missing = gap ?? (rows.some((r) => !r.portfolio) ? WHY.orphan : null), through = status.slot;
   for (const { b, f, c, covers, wrong } of histories) {
     for (const [r, x] of f.results) { results.set(r, wrong ? { real: null, rounded: false, closed: null, reason: WHY.chain } : x); proofs.set(r, b); if (!wrong && !f.broken && covers && c !== null && c.slot <= b.at) checked.set(r, c.slot); }
+    if (f.broken || f.pos !== 0n) through = Math.min(through, b.at); // a clear (Op 13) is in no listing: a position may have got one as soon as the market was not read as active any more
     missing ??= b.missing ?? (wrong ? WHY.chain : null) ?? (b.state !== "active" && !flatBefore(b, f) ? (b.state === "unread" ? WHY.unreadMarket : WHY.windDown) : null);
   }
   const lives = new Map<string, boolean>(), reused = (m: string): boolean => { if (!lives.has(m)) lives.set(m, lifeOf(store, data, m).reused); return lives.get(m)!; };
@@ -260,5 +261,5 @@ export function fillsOf(store: LocalLeanStore, trader: string, market: string | 
       feeAtoms: closeOnly(r) || reused(r.market) ? null : r.feeAtoms ?? null, feeTakerAtoms: t.fee, feeReason: t.why, fundingAtoms: null, fundingReason: FUNDING_REASON, readSlot: checked.get(r) ?? null,
     };
   });
-  return { trader, fills, throughSlot: status.slot, complete: missing === null, reason: missing, realizedBasis: REALIZED_BASIS };
+  return { trader, fills, throughSlot: through, complete: missing === null, reason: missing, realizedBasis: REALIZED_BASIS };
 }

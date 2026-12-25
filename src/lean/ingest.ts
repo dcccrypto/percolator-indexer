@@ -113,6 +113,8 @@ export interface IngestOptions {
    * and the listing then proves nothing beyond its own newest transaction.
    */
   dexMinSlot?: number;
+  /** rewrite-v1: the slot up to which the Dex was listed before: its listing is paged back to there. A signature that is known does not end it: another source may have shown it first. */
+  dexSince?: number;
   /** after the listings, before anything is fetched: every signature this pass will read (a caller that must not forget one writes it down here), and what the listing of the Dex shows */
   onListed?: (fresh: { signature: string; slot: number }[], dex: DexListing | null) => void;
   /** called for every decoded transaction (the CLI prints from here) */
@@ -156,6 +158,8 @@ export interface IngestReport {
 }
 
 const accountsOf = (r: ParsedTxResponseLike): Set<string | null> => new Set([...r.transaction.message.accountKeys, ...(r.meta?.loadedAddresses?.writable ?? []), ...(r.meta?.loadedAddresses?.readonly ?? [])].map(keyString));
+/** the answer shows all of the transaction: its inner instructions, and the accounts it was listed for. Anything less is no answer: what it lacks would look like nothing had happened. */
+export const isWhole = (r: ParsedTxResponseLike, listedFor: readonly string[]): boolean => { if (!r.meta?.innerInstructions) return false; const named = accountsOf(r); return listedFor.every((a) => named.has(a)); };
 const noState: StateReader = () => undefined;
 const calls = (t: LeanTx) => t.instructions.flatMap((i) => [i, ...i.inner]);
 /** how many transactions of a market back a StartWindDown is looked for when a clear is not known to follow one */
@@ -184,13 +188,15 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (before) { cfg.before = before; if (programs.coreRules) cfg.minContextSlot = all[0].slot; } // a node that does not know `before` yet answers with an empty page, which would look like the start of the history
       if (opts.since) cfg.until = opts.since;
       let list: Array<{ signature: string; slot: number; err: unknown }> | null = null;
-      if (page === 0 && program === dex && opts.dexMinSlot !== undefined && opts.dexMinSlot > 0) {
-        try { list = await rpc("getSignaturesForAddress", [program, { ...cfg, minContextSlot: opts.dexMinSlot }]); dexServed = opts.dexMinSlot; } catch { /* behind, or the provider does not know the option: without it */ }
+      const least = Math.max(opts.dexMinSlot ?? 0, ...[...lists.values()].map((l) => l[0]?.slot ?? 0)); // not behind what the other sources have just shown either
+      if (page === 0 && program === dex && opts.dexMinSlot !== undefined && least > 0) {
+        try { list = await rpc("getSignaturesForAddress", [program, { ...cfg, minContextSlot: least }]); dexServed = least; } catch { /* behind, or the provider does not know the option: without it */ }
       }
       list ??= (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
       all.push(...list);
       if (list.length < limit) break;
-      if (!opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
+      const since = program === dex ? opts.dexSince ?? -1 : -1;
+      if (!opts.pageToEnd && (since >= 0 ? list[list.length - 1].slot < since : opts.skip && list.some((s) => opts.skip!(s.signature)))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }
@@ -218,7 +224,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     for (const s of list) {
       if (s.err || s.slot >= beforeSlot) continue; // a same-slot StartWindDown is not told apart from one after the clear
       const r = (await rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
-      if (!r) return;
+      if (!r || (programs.coreRules && !isWhole(r, [market]))) return;
       const t = leanTxFromParsed(s.signature, r);
       if (!t.instructions.some((i) => programs.core.has(i.programId) && i.data[0] === CORE_OP.StartWindDown && i.accounts[0] === market)) continue;
       const { recordLeanTransaction } = await import("../services/leanRecorder.js");
@@ -265,7 +271,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       continue;
     }
     // half an answer is no answer: without the inner instructions a trade made by another program does not show, and a transaction the Dex's listing names has the Dex among its accounts
-    if (programs.coreRules && (!resp.meta || !resp.meta.innerInstructions || (dexListed.has(signature) && !accountsOf(resp).has(dex!)))) {
+    if (programs.coreRules && !isWhole(resp, dexListed.has(signature) ? [dex!] : [])) {
       report.fetchErrors.push({ signature, error: "getTransaction answered without the inner instructions or the accounts of the transaction" });
       if (opts.stopOnFetchError) break;
       continue;
@@ -376,7 +382,7 @@ async function settingsUnchanged(rpc: RpcCall, a: { ctx: string; program: string
   for (const s of list) {
     if (s.err || s.slot < at.slot || s.signature === at.signature) continue;
     const r = (await rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
-    if (!r) return false;
+    if (!r || !isWhole(r, [owner])) return false;
     if (calls(leanTxFromParsed(s.signature, r)).some((x) => x.programId === a.program && x.accounts[0] === a.ctx && x.data[0] !== PROP_AMM_QUOTE)) return false;
   }
   return true;

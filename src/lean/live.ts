@@ -10,7 +10,7 @@
  *   - every (re)connect runs a full pass and a sample at once.
  */
 import { PublicKey } from "@solana/web3.js";
-import { ingestLean, type DexListing, type IngestReport, type RpcCall } from "./ingest.js";
+import { ingestLean, isWhole, type DexListing, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, type Account } from "./marketData.js";
 import { MAGIC, POSITION_CHANGING_OPS, PflOff, RW_CORE_OP, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
@@ -208,6 +208,7 @@ export class Indexer {
     this.rpc = (method, params) => { this.calls.push(this.now()); if (this.calls.length > 5000) this.calls.splice(0, 1000); return o.rpc(method, params); };
     this.rereadPending = o.store.startReread(); // the transactions an older decoder read with less care are decoded again by the next full pass; it sets `catchup`, so it comes first
     this.listedTo = o.store.listedTo();
+    if (o.market) o.store.readBefore = (slot, signature) => this.readBefore(slot, signature);
     for (const u of o.store.unread()) { this.unsettled.set(u.signature, { slot: u.slot, at: 0, left: true, listed: this.now(), asked: this.now() }); this.saved = true; }
     this.behind = o.store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
     const m = o.market;
@@ -240,6 +241,12 @@ export class Indexer {
     for (const [sig, u] of [...this.unsettled, ...this.pending]) if (u.slot > 0 && u.slot <= to && !this.o.store.seen(sig)) to = u.slot - 1;
     return to;
   }
+  /** see LocalLeanStore.readBefore */
+  private readBefore(slot: number, signature: string): boolean {
+    if (this.listedTo < slot) return false;
+    for (const [sig, u] of [...this.unsettled, ...this.pending]) if (u.slot <= slot && sig !== signature && !this.o.store.seen(sig)) return false;
+    return true;
+  }
   status(): Status { return { slot: this.through(), complete: this.whole(), unread: this.unread() }; }
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean { return this.whole() && this.unread() === null; }
@@ -261,13 +268,14 @@ export class Indexer {
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
         matcherSeen: market ? (ctx, from, number) => market.data.matcherSeen(ctx, from, number) : undefined,
-        dexMinSlot: market && !peek ? this.contextSlot : undefined,
+        dexMinSlot: market && !peek ? this.contextSlot : undefined, dexSince: market ? store.listedTo() : undefined,
         onListed: (fresh, dex) => {
           if (dex) this.dexListed(dex);
           for (const f of fresh) {
             reading.push(f.signature); const u = this.unsettled.get(f.signature), at = this.now();
             if (u) u.listed = at; else this.unsettled.set(f.signature, { slot: f.slot, at, left: false, listed: at, asked: at });
           }
+          this.save(true); // before anything of it is recorded: a crash in the middle must not leave a listing nobody knows to be read half
         },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); this.unsettled.delete(sig); },
@@ -297,19 +305,23 @@ export class Indexer {
     finally {
       // whatever ended the pass: what it listed and did not read is missing from now on. (While catching up nothing is proven anyway, and the list may be long: it is not written down.)
       for (const s of reading) { const u = this.unsettled.get(s); if (u && store.seen(s)) this.unsettled.delete(s); else if (u) u.left = true; }
-      if (!this.behind && store.getMeta("backfilled") !== null) {
-        const left = [...this.unsettled].filter(([, u]) => u.left).map(([signature, u]) => ({ signature, slot: u.slot }));
-        if (left.length || this.saved || this.listedTo > store.listedTo()) store.saveProgress(this.listedTo, left);
-        this.saved = left.length > 0;
-      }
+      this.save(false);
     }
+  }
+  private save(all: boolean): void {
+    const { store } = this.o;
+    if (this.behind || store.getMeta("backfilled") === null) return;
+    const left = [...this.unsettled].filter(([sig, u]) => (all || u.left) && !store.seen(sig)).map(([signature, u]) => ({ signature, slot: u.slot }));
+    if (left.length || this.saved || this.listedTo > store.listedTo()) store.saveProgress(this.listedTo, left);
+    this.saved = left.length > 0;
   }
 
   /** what the listing of the Dex proves: the slot up to which it is whole, unless it does not reach back to what was read before (the RPC dropped what is in between) */
   private dexListed(dex: DexListing): void {
-    const { store } = this.o, before = Math.max(store.listedTo(), store.newestSeen());
+    const { store } = this.o, before = store.listedTo() >= 0 ? store.listedTo() : store.newestSeen();
     if (dex.to === null || dex.from === null) return; // an empty listing says nothing
-    if (before >= 0 && !dex.signatures.some((s) => store.known(s))) {
+    // it has to reach back itself: a signature that is known proves nothing, another source may have shown it first
+    if (before >= 0 && dex.from >= before && !(dex.from === before && dex.signatures.some((s) => store.known(s)))) {
       this.log(`ALARM the RPC lists nothing of the Dex between slot ${before} and slot ${dex.from}: what happened there is not known, the figures of every market that existed then end there`);
       store.markGap(before, dex.from);
     }
@@ -459,13 +471,13 @@ export class Indexer {
   private async alone(portfolio: string, before: "read" | "fills", since: number, tx: LeanTx, now: number): Promise<boolean> {
     const { store, programs } = this.o, limit = 1000;
     const list = (await this.rpc("getSignaturesForAddress", [portfolio, { limit, commitment: COMMITMENT, minContextSlot: now }])) as Array<{ signature: string; slot: number; err: unknown }>;
-    if (!list.some((s) => s.signature === tx.signature) || (list.length >= limit && list[list.length - 1].slot > since)) return false;
+    if (!list.some((s) => s.signature === tx.signature) || list[list.length - 1].slot > (before === "read" ? since : store.openedAt(portfolio) ?? -1)) return false; // the RPC drops the oldest first: it has to reach back to what is known, or what came after that may be missing
     const known = (s: string) => store.seen(s) && store.getMeta(`skipped:${s}`) === null && store.getMeta(`ownerunknown:${s}`) === null && (before === "fills" || !store.moved(s));
     const ask = list.filter((s) => !s.err && s.signature !== tx.signature && s.slot > since && (s.slot >= tx.slot || !known(s.signature)));
     if (ask.length > 10) return false;
     for (const s of ask) {
       const r = (await this.rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }])) as Parameters<typeof leanTxFromParsed>[1] | null;
-      if (!r) return false;
+      if (!r || !isWhole(r as never, [portfolio])) return false;
       if (leanTxFromParsed(s.signature, r).instructions.flatMap((i) => [i, ...i.inner]).some((i) => programs.core.has(i.programId) && POSITION_CHANGING_OPS.has(i.data[0]) && i.accounts.includes(portfolio))) return false;
     }
     return true;
