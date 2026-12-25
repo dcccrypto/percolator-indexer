@@ -76,13 +76,55 @@ function identityFromPairs(ca: string, pairs: DexPair[]): DexScreenerIdentity | 
 }
 
 /**
- * Resolve identities for up to DEXSCREENER_MAX_BATCH contract addresses in ONE
- * request, returned as a map keyed by the address that resolved.
+ * The /latest/dex/tokens endpoint returns at most this many pairs in total, however
+ * many addresses were asked for. One busy token (SOL, USDC, ...) can fill the whole
+ * reply on its own, so a reply of this size may be missing other requested tokens.
+ */
+export const DEXSCREENER_PAIR_CAP = 30;
+
+/**
+ * Upper bound on follow-up requests one resolveIdentitiesByCa call may make to
+ * re-ask addresses starved out of a capped reply. A call therefore makes at most
+ * 1 + DEXSCREENER_MAX_EXTRA_REQUESTS requests.
+ */
+export const DEXSCREENER_MAX_EXTRA_REQUESTS = 8;
+
+/** One request; the pair list, or null when the request failed (already logged). */
+async function fetchPairs(cas: string[], timeoutMs: number): Promise<DexPair[] | null> {
+  try {
+    const res = await fetch(`${API_BASE}/${cas.join(",")}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      logger.warn("DexScreener request failed", { status: res.status, count: cas.length });
+      return null;
+    }
+    const json = (await res.json()) as { pairs?: DexPair[] } | null;
+    return Array.isArray(json?.pairs) ? json.pairs : [];
+  } catch (err) {
+    logger.warn("DexScreener resolution error", {
+      count: cas.length,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * Resolve identities for up to DEXSCREENER_MAX_BATCH contract addresses, returned
+ * as a map keyed by the address that resolved.
+ *
+ * Normally ONE request. When the reply is at DEXSCREENER_PAIR_CAP, addresses it
+ * did not resolve may simply have been crowded out by busier tokens, so they are
+ * asked again in smaller groups (halving a group that resolved nothing), with at
+ * most DEXSCREENER_MAX_EXTRA_REQUESTS follow-ups. A reply under the cap is
+ * complete: an address missing from it is unknown and is not re-asked.
  *
  * Addresses that DexScreener doesn't know (or that only appear as a quote token)
  * are simply absent from the map — callers treat that as "learned nothing" and
- * keep whatever they already had. Never throws: a resolution failure must not
- * take down the cycle that called it.
+ * keep whatever they already had. Never throws on a resolution failure: it must
+ * not take down the cycle that called it.
  */
 export async function resolveIdentitiesByCa(
   contractAddresses: string[],
@@ -99,30 +141,50 @@ export async function resolveIdentitiesByCa(
     );
   }
 
-  try {
-    const res = await fetch(`${API_BASE}/${valid.join(",")}`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      logger.warn("DexScreener request failed", { status: res.status, count: valid.length });
-      return out;
+  // Groups still to ask. The first is the whole request; later ones are the
+  // addresses a capped reply left unresolved.
+  const queue: string[][] = [valid];
+  let extra = 0;
+  while (queue.length > 0) {
+    const group = queue.shift()!;
+    if (group !== valid) {
+      if (extra >= DEXSCREENER_MAX_EXTRA_REQUESTS) break;
+      extra++;
     }
 
-    const json = (await res.json()) as { pairs?: DexPair[] };
-    const pairs = Array.isArray(json?.pairs) ? json.pairs : [];
+    const pairs = await fetchPairs(group, timeoutMs);
+    // A failed request stops the pass: re-asking a struggling API only adds load.
+    if (pairs === null) break;
 
     // One flat pair list covers every requested address, so group by base token.
-    for (const ca of valid) {
+    const unresolved: string[] = [];
+    for (const ca of group) {
+      if (out.has(ca)) continue;
       const identity = identityFromPairs(ca, pairs);
       if (identity && (identity.symbol || identity.name || identity.logoUrl)) {
         out.set(ca, identity);
+      } else {
+        unresolved.push(ca);
       }
     }
-  } catch (err) {
-    logger.warn("DexScreener resolution error", {
+
+    if (pairs.length < DEXSCREENER_PAIR_CAP || unresolved.length === 0) continue;
+    if (unresolved.length < group.length) {
+      // Others in the group took the space; the rest may fit on their own.
+      queue.push(unresolved);
+    } else if (unresolved.length > 1) {
+      // Nothing resolved, so the same set again would get the same reply: halve it.
+      const mid = Math.ceil(unresolved.length / 2);
+      queue.push(unresolved.slice(0, mid), unresolved.slice(mid));
+    }
+    // A single address whose own reply is capped without it can't be helped by re-asking.
+  }
+
+  if (extra > 0) {
+    logger.info("DexScreener re-asked addresses missing from a capped reply", {
       count: valid.length,
-      error: err instanceof Error ? err.message : String(err),
+      extraRequests: extra,
+      resolved: out.size,
     });
   }
 
