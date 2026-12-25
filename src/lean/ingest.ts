@@ -23,13 +23,16 @@
  *   - NOT decoded, marked `unresolved` (and an `unresolved_fill` marker event for fills): Core Op 23 TradeWithMatcher (the executed
  *     price/size live only in the matcher ctx account), Core Op 12 Liquidate (size = victim leg PRE - POST), and a bilateral Op 11
  *     with execPrice 0 (= at mark) unless the market's current mark is available.
+ *   - RiskController FastFill (rewrite-v1) names the trader's seat, not the wallet. The wallet comes from the signed order, from an earlier transaction that names both,
+ *     or from the seat account, read at most once per pass; when none of them has it the fill is `unresolved`.
  */
 import fs from "node:fs";
 import { decodeLeanTransaction } from "./decode.js";
 import { CORE_OP, keyAt, readersOf } from "./layout.js";
 import { PROP_AMM_CTX_SIZE, PROP_AMM_QUOTE, PropAmmOff, propAmmAnswer } from "./propAmm.js";
+import { walletInSeatAccount } from "./seats.js";
 import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
-import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
+import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, SeatLookup, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
 
 /** JSON-RPC transport: injectable so tests (and any other client library) need no network. */
@@ -191,6 +194,28 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       return;
     }
   };
+  // the wallets of RiskController seats: learned in this pass (also from accounts read for it), else recorded by an earlier one. The decoder proves each before it uses it.
+  const seats = new Map<string, string>(), seatRead = new Map<string, "done" | Error>();
+  const walletOfSeat: SeatLookup = (seat) => seats.get(seat) ?? opts.deps?.walletOfSeat?.(seat) ?? null;
+  /** Read the seat accounts that the fills of this transaction need: ONE request per seat and pass. Throws when the answer is no answer (request failed, endpoint behind the fill): the fill is then tried again, not given up. */
+  const readSeats = async (tx: LeanTx, asks: NonNullable<LeanDecoded["unresolved"][number]["seat"]>[]): Promise<void> => {
+    for (const a of asks) { const was = seatRead.get(a.address); if (was instanceof Error) throw was; }
+    const ask = asks.filter((a, i) => !seatRead.has(a.address) && asks.findIndex((x) => x.address === a.address) === i);
+    if (!ask.length) return;
+    try {
+      const res = (await rpc("getMultipleAccounts", [ask.map((a) => a.address), { encoding: "base64", commitment }])) as { context?: { slot?: number }; value: Array<{ data: [string, string]; owner: string } | null> };
+      if (res.value.some((a) => !a) && (res.context?.slot ?? tx.slot) < tx.slot) throw new Error(`seat account read at slot ${res.context?.slot}, before the fill's ${tx.slot}`);
+      ask.forEach((a, i) => {
+        const acc = res.value[i], wallet = acc && acc.owner === a.rcProgram ? walletInSeatAccount(new Uint8Array(Buffer.from(acc.data[0], "base64"))) : null;
+        if (wallet) seats.set(a.address, wallet);
+        seatRead.set(a.address, "done");
+      });
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      for (const a of ask) seatRead.set(a.address, err);
+      throw err;
+    }
+  };
   const ahead = Math.max(1, Math.floor(opts.fetchAhead ?? 1));
   type Fetched = { resp: ParsedTxResponseLike | null } | { error: unknown };
   const inflight = new Map<string, Promise<Fetched>>();
@@ -227,7 +252,16 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     const tx = leanTxFromParsed(signature, resp);
     let states: StateReader = noState;
     if (opts.headState !== false) {
-      const first = decodeLeanTransaction(tx, programs, noState, opts.deps?.positionContext);
+      let first = decodeLeanTransaction(tx, programs, noState, opts.deps?.positionContext, walletOfSeat);
+      const unknownSeats = first.unresolved.map((u) => u.seat).filter((x): x is NonNullable<typeof x> => !!x);
+      if (unknownSeats.length) {
+        try { await readSeats(tx, unknownSeats); } catch (e) {
+          report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+          if (opts.stopOnFetchError) break;
+          continue;
+        }
+        first = decodeLeanTransaction(tx, programs, noState, opts.deps?.positionContext, walletOfSeat);
+      }
       // a ClearDeadLeg not known to follow a StartWindDown: that StartWindDown may have been sent as its own transaction, which touches only the market and is never listed
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
       const need = [...new Set([...first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address), ...clears])];
@@ -244,13 +278,15 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       }
     }
     if (opts.dry || !opts.deps) {
-      const d = decodeLeanTransaction(tx, programs, states);
+      const d = decodeLeanTransaction(tx, programs, states, undefined, walletOfSeat);
+      for (const s of d.seats) seats.set(s.seat, s.wallet);
       accumulate(report, d);
       opts.onDecoded?.(d, { signature, slot: tx.slot });
     } else {
       const { recordLeanTransaction } = await import("../services/leanRecorder.js");
       const record = async () => {
-        const r = await recordLeanTransaction(tx, programs, states, opts.deps!);
+        const r = await recordLeanTransaction(tx, programs, states, opts.deps!, { walletOfSeat });
+        for (const s of r.decoded.seats) seats.set(s.seat, s.wallet);
         report.written.push(r);
         accumulate(report, r.decoded);
         opts.onDecoded?.(r.decoded, { signature, slot: tx.slot }); // marks the signature seen: inside the same database transaction as its rows

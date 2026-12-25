@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LeanEventRow, PositionContext } from "./types.js";
+import type { SeatOwner } from "./seats.js";
 import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
@@ -25,6 +26,7 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_slab ON lean_events (slab_address, slot);
       CREATE TABLE IF NOT EXISTS lp_vault_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index));
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
+      CREATE TABLE IF NOT EXISTS seats (seat TEXT PRIMARY KEY, wallet TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
     this.migrate();
     this.indexes();
@@ -72,6 +74,27 @@ export class LocalLeanStore {
     this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')`);
     if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
     return true;
+  }
+  /**
+   * Re-read of the RiskController FastFills that an older decoder recorded as `unresolved_fill` + a false `rc_drain`, or without their order number: drops every row and the `seen` mark of those
+   * transactions, the `seen` marks of the ones that opened their portfolios (they name the seats' wallets), and sets `catchup`, so the next full pass decodes them again, oldest first.
+   * Called by the service at start-up. It needs no flag: what is decoded now does not match any more. Returns the number of transactions.
+   */
+  rereadFastFills(): number {
+    const old = `SELECT signature s, row FROM lean_events WHERE (kind='unresolved_fill' AND json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op 14 %') OR (kind='fill' AND json_extract(row,'$.detail.via')='FastFill' AND json_extract(row,'$.detail.order_number') IS NULL)`;
+    this.db.exec(`BEGIN; CREATE TEMP TABLE reread AS SELECT DISTINCT s FROM (${old});
+      CREATE TEMP TABLE reread_pfl AS SELECT DISTINCT p.value p FROM (${old}) o, json_each(json_array(json_extract(o.row,'$.detail.portfolios[0]'), json_extract(o.row,'$.detail.portfolios[1]'), json_extract(o.row,'$.detail.taker_portfolio'))) p WHERE p.value IS NOT NULL;`);
+    try {
+      const n = (this.db.prepare("SELECT COUNT(*) c FROM reread").get() as { c: number }).c;
+      if (n) {
+        this.db.exec(`DELETE FROM seen WHERE signature IN (SELECT s FROM reread) OR signature IN (SELECT signature FROM lean_events WHERE kind='portfolio_open' AND subject IN (SELECT p FROM reread_pfl));
+          DELETE FROM trades WHERE tx_signature IN (SELECT s FROM reread); DELETE FROM lean_events WHERE signature IN (SELECT s FROM reread);`);
+        if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
+        this.version++;
+      }
+      this.db.exec("DROP TABLE reread; DROP TABLE reread_pfl; COMMIT");
+      return n;
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
   /** the full pass after startReread() ended clean: the re-read is done */
   finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
@@ -166,11 +189,14 @@ export class LocalLeanStore {
     const updM = this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?");
     const insT = this.st("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+    const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     return {
       positionContext: this.positionContext(),
+      walletOfSeat: (seat) => (seatOf.get(seat) as { wallet: string } | undefined)?.wallet ?? null,
+      rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) insS.run(s.seat, s.wallet); },
       transaction: (fn) => this.transaction(fn),
       insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,

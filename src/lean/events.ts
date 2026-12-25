@@ -111,7 +111,9 @@ const REWRITE_OVERRIDES: Partial<Record<CompanionModule, TagTable>> = {
   insurance: { 51: { name: "EVT_INS_INIT", fields: ["cooldownSlots", "withdrawDelaySlots", "kind", z] }, 54: { name: "EVT_INS_CLOSE", fields: ["slot", z, z, z] } },
   reward: { 40: { name: "EVT_INIT_REWARD", fields: ["slot", z, z, z] } },
   // RiskController v9: the receivers are gone (165-168); 161 reports a covered exit, 169 a withdrawal after the market closed
-  riskController: { 161: { name: "EVT_ROUTE", fields: ["coveredExit", "qty", "worth", "unitsGivenUp"] }, 169: { name: "EVT_LP_WITHDRAW_CLOSED", fields: ["amount", z, z, z] } },
+  riskController: { 161: { name: "EVT_ROUTE", fields: ["coveredExit", "qty", "worth", "unitsGivenUp"] }, 169: { name: "EVT_LP_WITHDRAW_CLOSED", fields: ["amount", z, z, z] },
+    // PoolOrders.lean: a FastFill, its last line
+    170: { name: "EVT_ORDER", fields: ["orderNumber", "price", "qty", "coveredExit"] } },
 };
 
 export const UNKNOWN_EVENT = "UNKNOWN";

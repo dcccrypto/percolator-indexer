@@ -61,7 +61,8 @@ const COMPANION_KIND = {
 } as const;
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
-import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, PositionContext, StateReader } from "./types.js";
+import { RC_FAST_FILL, isSeatOf, seatsNamedIn } from "./seats.js";
+import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, PositionContext, SeatLookup, StateReader } from "./types.js";
 
 const E6 = 1_000_000;
 /** trades.leg_index of a liquidation row: the v2.2 marker convention (services/v22LogEvents.ts `liquidationMarkers`). */
@@ -189,7 +190,7 @@ export interface Loc {
   fseq: number;
 }
 
-/** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). */
+/** RiskController v8 instruction numbers (RiskController.lean header; client/risk.ts). rewrite-v1: only Trade and SyncRec are these; 13 is SeatWithdraw and 14 FastFill (seats.ts). */
 const RC_OP = { Trade: 1, SyncRec: 6, Split: 13, Drain: 14 } as const;
 /** Launcher v10 instruction numbers (Launcher.lean header; client/launcher.ts). */
 const LAUNCHER_OP = { LaunchMarket: 1, Distribute: 2, Activate: 3, BindVault: 4, RegisterFeed: 5, RetireFeed: 6, Unverify: 7, RefreshFeed: 8, UnverifyMark: 9 } as const;
@@ -202,8 +203,8 @@ const iso = (t: number | null): string | null => (t == null ? null : new Date(t 
 const usd = (atoms: bigint): number => Number(atoms) / E6;
 const asNumber = (v: bigint): number | null => (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null);
 
-export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader, ctx?: PositionContext): LeanDecoded {
-  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], unresolved: [], ignored: [], foreignDex: 0, ownerUnknown: [] };
+export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states: StateReader, ctx?: PositionContext, walletOfSeat?: SeatLookup): LeanDecoded {
+  const out: LeanDecoded = { signature: tx.signature, trades: [], markets: [], marketStatus: [], events: [], lpVaultEvents: [], seats: [], unresolved: [], ignored: [], foreignDex: 0, ownerUnknown: [] };
   if (tx.failed) return out;
   const blockTime = iso(tx.blockTime);
   const rw = programs.coreRules === "rewrite-v1";
@@ -254,6 +255,18 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   /** log events of exactly this instruction's frame; [] when the log's invoke sequence does not line up with the instruction list */
   const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.fseq && byFrame[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
+  /** the RC instructions that carry the dex at RC_DEX_ACCOUNT and check it */
+  const rcDexOps: ReadonlySet<number> = new Set<number>(rw ? [RC_OP.Trade, RC_FAST_FILL.op] : [RC_OP.Trade, RC_OP.Split, RC_OP.Drain]);
+  if (rw) out.seats = seatsNamedIn(locs.map((l) => l.ix), isRc);
+  /** the wallet of a seat: who signed the order, who another instruction of this transaction names, or who is on record; whichever it is, the seat's address must derive from it */
+  const seatWallet = (seat: string, rcProgram: string, rcCfg: string, signer: string): string | null => {
+    const here = out.seats.find((x) => x.seat === seat);
+    if (here) return here.wallet;
+    const wallet = [signer, walletOfSeat?.(seat)].find((w) => !!w && isSeatOf(seat, rcProgram, rcCfg, w));
+    if (!wallet) return null;
+    out.seats.push({ seat, wallet });
+    return wallet;
+  };
 
   // ---- dex scope (audit I-1): which Core instructions belong to the stack's Dex ----
   const dexKey = programs.dex ?? null;
@@ -295,7 +308,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (pos !== undefined) dropUnlessOurs(l, l.ix.accounts[pos], "core", l.ix.data[0]);
     }
     for (const l of locs) {
-      if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split && l.ix.data[0] !== RC_OP.Trade)) continue;
+      if (!isRc(l.ix) || !rcDexOps.has(l.ix.data[0])) continue;
       if (l.ix.accounts[RC_DEX_ACCOUNT] !== dexKey) outOfScope.add(l.ix);
     }
     // Insurance module InitPool (op 0) / Deposit (op 1) carry the dex at account 3 and check it against the pool and market (InsuranceModule.lean handleInitPool / handleDepositK)
@@ -333,7 +346,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       if (isCoreScoped(l)) return true;
       const o = l.ix.data[0];
       if (programs.insurance?.has(l.ix.programId) && l.ix.data.length >= 1) return insDexOps.has(o) && insShapedRw(l.ix); // dex@3 was checked above
-      if (isRc(l.ix)) { if (o === RC_OP.Trade || o === RC_OP.Split || o === RC_OP.Drain) return true; } // dex@2 was checked above
+      if (isRc(l.ix)) { if (rcDexOps.has(o)) return true; } // dex@2 was checked above
       else if (programs.vault?.has(l.ix.programId) && l.ix.data.length >= 1) return true; // survived the ownership drop
       else if (programs.launcher?.has(l.ix.programId) && l.ix.data.length >= 1) { if (o === LAUNCHER_OP.Activate || o === LAUNCHER_OP.Unverify || o === LAUNCHER_OP.UnverifyMark) return true; }
       else return false;
@@ -354,7 +367,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher"> = {}) =>
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat"> = {}) =>
     out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
@@ -1219,7 +1232,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
@@ -1292,8 +1305,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         if (CORE_NAMES[op] === undefined && !foreignOnlyTx) unknownInstruction(l, "core", op);
     }
   }
-  // RiskController v8 internal LP / receiver moves: one event per RC instruction, never a trade
-  for (const l of locs) {
+  // RiskController v8 internal LP / receiver moves: one event per RC instruction, never a trade (rewrite-v1 has no receivers: its ops 13 and 14 are SeatWithdraw and FastFill)
+  for (const l of rw ? [] : locs) {
     if (!isRc(l.ix) || (l.ix.data[0] !== RC_OP.Drain && l.ix.data[0] !== RC_OP.Split) || outOfScope.has(l.ix)) continue;
     const a = l.ix.accounts;
     const frame = frameEvents(l);
