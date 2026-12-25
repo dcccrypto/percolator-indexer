@@ -18,7 +18,7 @@ type TagTable = Readonly<Record<number, TagSpec>>;
 const generic: TagSpec["fields"] = ["arg1", "arg2", "arg3", "arg4"];
 
 /** Which companion module a configured program id is. A tag table is only valid for the module that emitted the line. */
-export type CompanionModule = "vault" | "reward" | "insurance" | "riskController" | "longTailVault" | "launcher" | "feedRelay";
+export type CompanionModule = "vault" | "reward" | "insurance" | "riskController" | "longTailVault" | "launcher" | "feedRelay" | "core";
 
 const REWARD: TagTable = {
   41: { name: "EVT_EPOCH_START", fields: ["epochId", "quotePot", "virtBids", "endSlot"] },
@@ -92,7 +92,11 @@ const FEED_RELAY: TagTable = {
   126: { name: "EVT_RETIRE", fields: ["idx", z, z, z] },
   127: { name: "EVT_HOLD", fields: generic },
 };
+// The rewritten Core logs one line per operation (`event :=` in Percolator/Core/Impl): the tag is the op number; the words differ per op
+// (6/7/8/9/21/24/25 [amount]; 2 [slot, marketId]; 13 [slot, units]; 16 [slot, gains]; 17 [slot, gain]; 14 [slot, lastOracleSlot]). Trades, liquidations,
+// takeovers and refreshes log nothing.
 export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
+  core: {},
   vault: VAULT,
   reward: REWARD,
   insurance: INSURANCE,
@@ -100,6 +104,14 @@ export const SOL_LOG64_TABLES: Readonly<Record<CompanionModule, TagTable>> = {
   longTailVault: LONG_TAIL_VAULT,
   launcher: LAUNCHER,
   feedRelay: FEED_RELAY,
+};
+
+/** rewrite-v1: module events whose words differ, and the ones that are new (Insurance/Impl/InitPool.lean, Close.lean; Reward/Impl/InitReward.lean) */
+const REWRITE_OVERRIDES: Partial<Record<CompanionModule, TagTable>> = {
+  insurance: { 51: { name: "EVT_INS_INIT", fields: ["cooldownSlots", "withdrawDelaySlots", "kind", z] }, 54: { name: "EVT_INS_CLOSE", fields: ["slot", z, z, z] } },
+  reward: { 40: { name: "EVT_INIT_REWARD", fields: ["slot", z, z, z] } },
+  // RiskController v9: the receivers are gone (165-168); 161 reports a covered exit, 169 a withdrawal after the market closed
+  riskController: { 161: { name: "EVT_ROUTE", fields: ["coveredExit", "qty", "worth", "unitsGivenUp"] }, 169: { name: "EVT_LP_WITHDRAW_CLOSED", fields: ["amount", z, z, z] } },
 };
 
 export const UNKNOWN_EVENT = "UNKNOWN";
@@ -124,7 +136,7 @@ const INVOKE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[(\d+)\]$/;
 const EXIT = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) (?:success$|failed)/;
 
 /** Decode the companion events of `programs` from a transaction's logs. Never throws; a tag not in the table is `UNKNOWN` with its four raw words. */
-export function decodeCompanionLog64(logs: readonly string[] | null | undefined, programs: ReadonlyMap<string, CompanionModule>): SolLog64Event[] {
+export function decodeCompanionLog64(logs: readonly string[] | null | undefined, programs: ReadonlyMap<string, CompanionModule>, coreRules?: string): SolLog64Event[] {
   const out: SolLog64Event[] = [];
   if (!Array.isArray(logs) || programs.size === 0) return out;
   const stack: string[] = [];
@@ -163,7 +175,7 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
     if (!program || !module) continue;
     const w = [BigInt(m[1]), BigInt(m[2]), BigInt(m[3]), BigInt(m[4]), BigInt(m[5])];
     if (w[0] > 0xffffn) continue; // not a tag: every program's tags are small constants
-    const spec = SOL_LOG64_TABLES[module][Number(w[0])] ?? { name: UNKNOWN_EVENT, fields: generic };
+    const spec = (coreRules === "rewrite-v1" ? REWRITE_OVERRIDES[module]?.[Number(w[0])] : undefined) ?? SOL_LOG64_TABLES[module][Number(w[0])] ?? { name: UNKNOWN_EVENT, fields: generic };
     const fields: Record<string, bigint> = {};
     spec.fields.forEach((f, j) => {
       if (f !== z) fields[f] = w[j + 1];

@@ -24,6 +24,8 @@ export interface LeanRecorderDeps {
   setMarketStatus?: (slab: string, status: "active" | "unverified") => Promise<boolean>;
   /** the LP-vault event sink (SupabaseLpVaultStore.upsertEvents in production) */
   upsertLpVaultEvents: (network: string, events: readonly LpVaultEvent[]) => Promise<void>;
+  /** run the writers of one transaction as ONE database transaction (the local store); absent = each writer commits by itself */
+  transaction?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** lookups of rows recorded earlier, for what one transaction cannot show (the owner / size of a position closed by a wind-down ClearDeadLeg); without it such a close is an event only */
   positionContext?: PositionContext;
 }

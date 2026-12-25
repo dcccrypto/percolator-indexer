@@ -15,7 +15,7 @@ export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
       CREATE INDEX IF NOT EXISTS trades_trader ON trades (trader, created_at);
       CREATE INDEX IF NOT EXISTS trades_slab ON trades (slab_address, created_at);
@@ -27,11 +27,37 @@ export class LocalLeanStore {
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
     this.migrate();
+    this.indexes();
+  }
+  /** Bumped by every write that changed a row the API serves: the response cache (api.ts) is valid only for the version it was filled at. */
+  version = 0;
+  private readonly stmts = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  /** a prepared statement, made once */
+  private st(sql: string) { let s = this.stmts.get(sql); if (!s) { s = this.db.prepare(sql); this.stmts.set(sql, s); } return s; }
+  /**
+   * Indexes that match the read side exactly (data-path-1224: at 200 markets / 100k trades / 200k events the unindexed `events?kind=` / `?actor=` /
+   * unfiltered `trades` read 0.7-1.7 s each, a full scan and sort per request). Each serves ONE query shape, newest first, so a request reads `limit` index entries.
+   * The older, narrower indexes are dropped: the new ones start with the same columns.
+   */
+  private indexes(): void {
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS trades_trader_v2 ON trades (trader, created_at DESC, tx_signature DESC, leg_index DESC);
+      CREATE INDEX IF NOT EXISTS trades_slab_v2 ON trades (slab_address, created_at DESC, tx_signature DESC, leg_index DESC);
+      CREATE INDEX IF NOT EXISTS trades_recent ON trades (created_at DESC, tx_signature DESC, leg_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_actor_v2 ON lean_events (actor, slot DESC, ix_index DESC, inner_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_subject ON lean_events (subject, slot DESC, ix_index DESC, inner_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_slab_v2 ON lean_events (slab_address, slot DESC, ix_index DESC, inner_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_kind_v2 ON lean_events (kind, slot DESC, ix_index DESC, inner_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_kind_slab ON lean_events (kind, slab_address, slot DESC);
+      DROP INDEX IF EXISTS trades_trader; DROP INDEX IF EXISTS trades_slab; DROP INDEX IF EXISTS ev_actor; DROP INDEX IF EXISTS ev_slab;`);
+    this.db.exec("ANALYZE");
   }
   /** Existing stores: add trades.kind when missing. Nothing else happens at open: a tool or test that opens the DB first must not consume the re-read below. */
   private migrate(): void {
     const cols = (this.db.prepare("PRAGMA table_info(trades)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("kind")) this.db.exec("ALTER TABLE trades ADD COLUMN kind TEXT");
+    const m = (this.db.prepare("PRAGMA table_info(markets)").all() as { name: string }[]).map((c) => c.name);
+    if (!m.includes("indexed_at")) this.db.exec("ALTER TABLE markets ADD COLUMN indexed_at INTEGER NOT NULL DEFAULT 0");
   }
   /**
    * Re-read of the transactions decoded before the wind-down close existed (market_winddown / dead_leg_cleared events written without owner and size,
@@ -62,9 +88,9 @@ export class LocalLeanStore {
   }
   /** Lookups of what this store recorded earlier (see PositionContext). */
   positionContext(): PositionContext {
-    const owner = this.db.prepare("SELECT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND actor IS NOT NULL ORDER BY slot LIMIT 1");
-    const wd = this.db.prepare("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
-    const q = (sql: string) => this.db.prepare(sql);
+    const owner = this.st("SELECT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND actor IS NOT NULL ORDER BY slot LIMIT 1");
+    const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
+    const q = (sql: string) => this.st(sql);
     // ANY liquidation of the market (not only of this portfolio): its ADL cuts the effective size of every leg on the other side with no row and no event naming them
     const liquidated = q("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? AND slot<=? LIMIT 1");
     // a Liquidate the decoder could not resolve (live: always) on this market, or with the market not known; any other unresolved fill that names this portfolio, or names none
@@ -79,7 +105,9 @@ export class LocalLeanStore {
     const fills = q("SELECT t.side side, t.size size FROM lean_events e JOIN trades t ON t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.leg_index=json_extract(e.row,'$.detail.fill_ordinal') WHERE e.kind='fill' AND e.subject=? AND e.slab_address=? AND e.slot>? AND e.slot<? AND t.is_liquidation=0 AND t.kind IS NULL AND t.size IS NOT NULL");
     // the stack's own accounts, from what was recorded under its dex (market_created / portfolio_open / vault_init are written only for it): a market, a portfolio, a vault registry, a Launcher record
     const own = q("SELECT 1 FROM lean_events WHERE (kind='market_created' AND slab_address=?1) OR (kind='portfolio_open' AND subject=?1) OR (kind='vault_init' AND subject=?1) OR (kind='market_created' AND json_extract(row,'$.detail.launcher_record')=?1) LIMIT 1");
+    const byRecord = q("SELECT slab_address s FROM lean_events WHERE kind='market_created' AND json_extract(row,'$.detail.launcher_record')=? AND slab_address IS NOT NULL LIMIT 1");
     return {
+      marketOfLauncherRecord: (r) => (byRecord.get(r) as { s: string } | undefined)?.s ?? null,
       ownsAccount: (k) => !!own.get(k),
       ownerOfPortfolio: (p) => (owner.get(p) as { actor: string } | undefined)?.actor ?? null,
       windDownSlot: (slab) => (wd.get(slab) as { s: number | null } | undefined)?.s ?? null,
@@ -99,50 +127,88 @@ export class LocalLeanStore {
   }
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
-  seen(sig: string): boolean { return !!this.db.prepare("SELECT 1 FROM seen WHERE signature=?").get(sig); }
-  markSeen(sig: string, slot: number): void { this.db.prepare("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
+  seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
+  markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
   recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }
-  setMeta(k: string, v: string): void { this.db.prepare("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }
-  deleteMeta(k: string): void { this.db.prepare("DELETE FROM meta WHERE k=?").run(k); }
-  getMeta(k: string): string | null { return (this.db.prepare("SELECT v FROM meta WHERE k=?").get(k) as { v: string } | undefined)?.v ?? null; }
-  skipped(): number { return (this.db.prepare("SELECT COUNT(*) c FROM meta WHERE k LIKE 'skipped:%'").get() as { c: number }).c; }
-  counts(): Record<string, number> {
-    const n = (t: string) => (this.db.prepare(`SELECT COUNT(*) c FROM ${t}`).get() as { c: number }).c;
-    return { trades: n("trades"), markets: n("markets"), events: n("lean_events"), lpVaultEvents: n("lp_vault_events"), transactions: n("seen") };
+  setMeta(k: string, v: string): void { this.st("INSERT INTO meta (k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v); }
+  deleteMeta(k: string): void { this.st("DELETE FROM meta WHERE k=?").run(k); }
+  getMeta(k: string): string | null { return (this.st("SELECT v FROM meta WHERE k=?").get(k) as { v: string } | undefined)?.v ?? null; }
+  skipped(): number { return (this.st("SELECT COUNT(*) c FROM meta WHERE k LIKE 'skipped:%'").get() as { c: number }).c; }
+  private countsAt = 0;
+  private countsMemo: Record<string, number> = {};
+  /** row counts of the tables; a COUNT(*) of five tables cost 60 ms at 200k events, so the answer is reused for 2 s (writes that changed a table drop it) */
+  counts(maxAgeMs = 2000): Record<string, number> {
+    if (this.version === this.countsVersion && Date.now() - this.countsAt < maxAgeMs) return this.countsMemo;
+    const n = (t: string) => (this.st(`SELECT COUNT(*) c FROM ${t}`).get() as { c: number }).c;
+    this.countsMemo = { trades: n("trades"), markets: n("markets"), events: n("lean_events"), lpVaultEvents: n("lp_vault_events"), transactions: n("seen") };
+    this.countsAt = Date.now(); this.countsVersion = this.version;
+    return this.countsMemo;
+  }
+  private countsVersion = -1;
+
+  /**
+   * Run `fn` (the writers of ONE decoded transaction and its `seen` mark) as ONE database transaction: one commit instead of one per row.
+   * `fn` only awaits things that resolve in the same turn (the writers are synchronous), so no request is served between BEGIN and COMMIT.
+   * Nested calls join the outer transaction. Any throw rolls everything back (the transaction is decoded again on the next pass).
+   */
+  private depth = 0;
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.depth > 0) return fn();
+    this.depth = 1;
+    try { this.db.exec("BEGIN"); const r = await fn(); this.db.exec("COMMIT"); return r; }
+    catch (e) { try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw e; }
+    finally { this.depth = 0; }
   }
 
   deps(): LeanRecorderDeps {
-    const insM = this.db.prepare("INSERT OR IGNORE INTO markets (slab_address, status, row) VALUES (?,?,?)");
-    const updM = this.db.prepare("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?");
-    const insT = this.db.prepare("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
-    const insE = this.db.prepare("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
-    const insL = this.db.prepare("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
+    const insM = this.st("INSERT OR IGNORE INTO markets (slab_address, status, row, indexed_at) VALUES (?,?,?,?)");
+    const updM = this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?");
+    const insT = this.st("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+    const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
+    const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     return {
       positionContext: this.positionContext(),
-      insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row)); return Number(r.changes) ? "inserted" : "exists"; },
-      setMarketStatus: async (slab, status) => Number(updM.run(status, status, slab).changes) > 0,
-      insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes) > 0),
-      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) n += Number(insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes); return n; },
+      transaction: (fn) => this.transaction(fn),
+      insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
+      setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,
+      insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => bump(Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes)) > 0),
+      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) n += Number(insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes); return bump(n); },
       upsertLpVaultEvents: async (_network: string, events: readonly LpVaultEvent[]) => { for (const e of events) insL.run(e.signature, e.ixIndex, json(e)); },
     };
   }
 
   // ------------------------------------------------------------------ read side (API)
-  trades(q: { trader?: string; market?: string; limit: number }): unknown[] {
+  /** the body of GET /lean/trades as JSON text (newest first): the stored row text is joined, not parsed and written again */
+  tradesJson(q: { trader?: string; market?: string; limit: number }): string {
     const w: string[] = [], a: (string | number)[] = [];
     if (q.trader) { w.push("trader=?"); a.push(q.trader); }
     if (q.market) { w.push("slab_address=?"); a.push(q.market); }
-    const rows = this.db.prepare(`SELECT row, kind FROM trades ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY created_at DESC, tx_signature DESC, leg_index DESC LIMIT ?`).all(...a, q.limit) as { row: string; kind: string | null }[];
-    return rows.map((r) => ({ ...JSON.parse(r.row), kind: r.kind ?? "trade" })); // additive: `kind` is "trade" for an ordinary fill
+    const rows = this.st(`SELECT json_set(row,'$.kind',COALESCE(kind,'trade')) j FROM trades ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY created_at DESC, tx_signature DESC, leg_index DESC LIMIT ?`).all(...a, q.limit) as { j: string }[]; // additive: `kind` is "trade" for an ordinary fill
+    return `{"trades":[${rows.map((r) => r.j).join(",")}]}`;
   }
-  markets(limit: number): unknown[] { return (this.db.prepare("SELECT row, status FROM markets ORDER BY rowid DESC LIMIT ?").all(limit) as { row: string; status: string }[]).map((r) => ({ ...JSON.parse(r.row), status: r.status })); }
-  events(q: { actor?: string; market?: string; kind?: string; limit: number }): unknown[] {
+  trades(q: { trader?: string; market?: string; limit: number }): unknown[] { return JSON.parse(this.tradesJson(q)).trades; }
+  /** newest first; `since` = only rows written after that unix ms (their `indexedAt`) */
+  marketsJson(limit: number, since = -1): string {
+    const rows = this.st("SELECT row, status, indexed_at FROM markets WHERE indexed_at>? ORDER BY rowid DESC LIMIT ?").all(since, limit) as { row: string; status: string; indexed_at: number }[];
+    return `{"markets":[${rows.map((r) => JSON.stringify({ ...JSON.parse(r.row), status: r.status, indexedAt: r.indexed_at })).join(",")}]}`;
+  }
+  markets(limit: number, since = -1): unknown[] { return JSON.parse(this.marketsJson(limit, since)).markets; }
+  /** the body of GET /lean/events as JSON text. An actor filter is two index reads (as actor, as subject), merged newest first: `actor=? OR subject=?` was a full scan. */
+  eventsJson(q: { actor?: string; market?: string; kind?: string; limit: number }): string {
     const w: string[] = [], a: (string | number)[] = [];
-    if (q.actor) { w.push("(actor=? OR subject=?)"); a.push(q.actor, q.actor); }
     if (q.market) { w.push("slab_address=?"); a.push(q.market); }
     if (q.kind) { w.push("kind=?"); a.push(q.kind); }
-    return (this.db.prepare(`SELECT row FROM lean_events ${w.length ? "WHERE " + w.join(" AND ") : ""} ORDER BY slot DESC, ix_index DESC, inner_index DESC LIMIT ?`).all(...a, q.limit) as { row: string }[]).map((r) => JSON.parse(r.row));
+    const rest = w.length ? " AND " + w.join(" AND ") : "", order = "ORDER BY slot DESC, ix_index DESC, inner_index DESC";
+    let sql: string, args: (string | number)[];
+    if (q.actor) {
+      sql = `SELECT row FROM (SELECT * FROM (SELECT row, slot, ix_index, inner_index FROM lean_events WHERE actor=?${rest} ${order} LIMIT ?) UNION SELECT * FROM (SELECT row, slot, ix_index, inner_index FROM lean_events WHERE subject=?${rest} ${order} LIMIT ?)) ${order} LIMIT ?`;
+      args = [q.actor, ...a, q.limit, q.actor, ...a, q.limit, q.limit];
+    } else { sql = `SELECT row FROM lean_events ${w.length ? "WHERE " + w.join(" AND ") : ""} ${order} LIMIT ?`; args = [...a, q.limit]; }
+    const rows = this.st(sql).all(...args) as { row: string }[];
+    return `{"events":[${rows.map((r) => r.row).join(",")}]}`;
   }
+  events(q: { actor?: string; market?: string; kind?: string; limit: number }): unknown[] { return JSON.parse(this.eventsJson(q)).events; }
 }

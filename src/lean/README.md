@@ -59,3 +59,70 @@ inner instruction is reconstructed from `stackHeight` (`Loc.parent`), and each c
 
 Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL transfer CPI, not a transaction-wide vault delta.
 `ingest.ts` lists what each Core op needs when there is no state.
+
+## The rewritten Core (`coreRules: "rewrite-v1"`)
+Older stacks are served as before. A rewrite stack gets its own instance: own database file, own port, own manifest. A database holds one
+Core, one Dex and one cluster; the service refuses to start on another's.
+
+### Start a second instance
+1. Manifest (public JSON): `schema: "percolator-lean-stack/1"`, `network: "devnet"`, `genesisHash`, `coreRules: "rewrite-v1"`, `dex`,
+   `programs.{percolator, insurance_module, reward_module, launcher, feed_relay, risk_controller, propamm}.id` (each named; `"NOT_DEPLOYED"`
+   when left out), `programs.oracle_adapter.id` (for index prices), and optionally `markets.<SYM>.{market, adapterCfg | relayCfg}` for markets
+   not made by the Launcher, `maker.ctx` (the matcher account).
+2. `tsx src/lean/service.ts --stack <manifest> --db <new file>.sqlite --port <free port, not the old one>` (container: `deploy/lean`, with
+   `LEAN_STACK_MANIFEST`, `LEAN_DB`, `INDEXER_PORT`, a fresh `/data` volume).
+3. Environment: `LEAN_CLUSTER=devnet`, `LEAN_RPC_URL` (or `LEAN_RPC_URL_FILE` in the container), `LEAN_WS_URL` when the websocket is not at the
+   RPC url (`off` = none), `LEAN_RPC_FALLBACKS`, `LEAN_INDEXER_CORS_ORIGINS`, `LEAN_INDEXER_HOST`.
+4. Start slot: there is no setting. The first pass reads the whole history of the Dex, Launcher, RiskController and insurance program; start
+   the instance when the stack is deployed. Price history starts when the instance does.
+5. Check `/health`: `status: "ok"`, `coreRules: "rewrite-v1"`, `websocket: "up"`.
+
+### Market data
+`GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).
+Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fundingPaidLast8hE6`) is millionths of notional per 8 h
+(100 = 0.01%), positive = longs pay; the first is what was charged over the last 5 minutes, scaled to 8 h. `null` = unknown:
+- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`);
+- funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
+- index: no oracle cfg found for the market, or the feed was never read.
+
+### Catching up
+A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
+every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
+Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
+A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
+catching up may stay unresolved.
+
+### The read path (data-path-1224)
+What the API sends, how fresh it is, and what to set.
+
+**Answers carry their age.** Every JSON answer has `x-data-age-ms` (time since it was built) and `x-indexer-pass-age-ms` (time since the indexer last finished a pass; -1 = never).
+`/lean/market-stats` rows have `markAgeMs` (age of the newest price sample of that market, null = never sampled): a page that shows a mark as current looks at it.
+Lists are `cache-control: public, max-age=1` (an edge cache then costs the origin one request a second per URL), stats `max-age=1`, `/health` `no-store`.
+The answers are built once and shared: valid while the store has not changed (`LocalLeanStore.version`) and for 250 ms after it did, never older than 5 s;
+`/lean/market-stats` is served stale while it is rebuilt (its 24 h and 8 h figures are reused 5 s, its marks, open interest and status come from memory on every build).
+Nothing here is a source for a signature: positions, margin and order limits are read from the chain.
+
+**One stream instead of polling.** `GET /lean/stream[?trader=][&market=]` is Server-Sent Events:
+`hello` (first, with the current id), `trade` (a new trade row: the row of `/lean/trades`), `market` (a market newly listed), `marks` (`{"asOf","m":[[market,markE6,markAgeMs],...]}`, changed marks, at most once a second, no id),
+`reset` (the client is more than 1,000 rows behind or its id is from another database: read the lists again). `trade` and `market` carry an id `<trade>.<market>` (the row numbers reached);
+a browser's `EventSource` resends it as `Last-Event-ID` after a drop and gets exactly the rows it missed, once, in order, also after an indexer restart. 5,000 connections at most (503 then).
+`beat` (`{"asOf","slot","passAgeMs","ws"}`, every 5 s to everybody and once on connect, no id): this server is alive, its websocket is `up|down|off`, its last chain pass is `passAgeMs` old. An SSE comment is invisible to a browser's `EventSource`, so without `beat` a page cannot tell a quiet market from a dead feed. `?trader=A,B` and `?market=X,Y` take up to 8 comma-separated values (a wallet and its seat accounts).
+
+**Market accounts by one subscription.** The websocket holds 4 subscriptions (slot, logs of the Dex, logs of the Launcher, ONE `programSubscribe` on Core filtered to this Dex and the market size)
+whatever the number of markets; before, it held one `accountSubscribe` per market, oracle config and price source (3 per market: the public endpoint's 250 cap was reached at about 80 markets).
+Markets of other stacks under the same Core are filtered by the server (memcmp on the dex) and again by the indexer. `LEAN_WS_STREAM=accounts` brings the old way back.
+
+**Settings** (environment; defaults are for the free endpoint):
+
+| variable | default | with a keyed endpoint | what it does |
+|---|---|---|---|
+| `LEAN_FAST` | off | `1` | a pushed signature is read at the next 250 ms tick (gate 250 ms, retry 500 ms) instead of after the 1 s / 2 s gate; about 3 requests per transaction |
+| `LEAN_PUSH_GATE_MS`, `LEAN_PUSH_GATE_LAUNCHER_MS`, `LEAN_PUSH_RETRY_MS` | 2000, 1000, 2000 | | the single values behind `LEAN_FAST` |
+| `LEAN_SAFETY_PASS_MS` | 60000 | 120000 | full listing pass while the websocket is up (it only catches a push that never came) |
+| `LEAN_SAMPLE_MS` | 30000 | 60000 | read of markets, oracle configs and price sources while the websocket is up |
+| `LEAN_FETCH_AHEAD` | 8 | 32 | `getTransaction` calls in flight while catching up |
+| `LEAN_WS_URL` | the RPC url | the keyed `wss://` url | one websocket, subscriptions only |
+| `LEAN_WS_STREAM` | program | | `accounts` = one subscription per account |
+
+**Database.** SQLite (WAL, `synchronous=NORMAL`), one writer, one database transaction per decoded transaction, market samples written behind (quarter second) in one transaction,
+statements prepared once, an index for every read (newest first, so a request reads `limit` index entries). Indexes are created at start, in place, on an existing file.

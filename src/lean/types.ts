@@ -64,6 +64,10 @@ export interface LeanPrograms {
   feedRelay?: ReadonlySet<string>;
   /** from this slot on the FeedRelay and Core count funding in K units (10,000 per price unit; percolator-lean #406). Unset = price units */
   relayKUnitsFromSlot?: number;
+  /** rewrite-v1: the PropAMM matcher program, whose answer can be recomputed from the request (propAmm.ts) */
+  propAmm?: ReadonlySet<string>;
+  /** "rewrite-v1" = the rewritten Core (other account layouts, instruction data and account lists). Unset = the Core before it. */
+  coreRules?: "rewrite-v1";
   /**
    * The stack's Dex account. When set, a Core instruction is decoded only if its own dex account (the position its ABI uses) is this
    * key, so a transaction on another Dex of the same Core program that merely lists this one as an extra account records nothing.
@@ -138,6 +142,10 @@ export interface LeanUnresolved {
   reason: string;
   /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction */
   rowWritten: boolean;
+  /** what the unproven instruction may have moved (rewrite-v1; older rules read it from the account positions) */
+  scope?: { slab: string | null; portfolios: string[] };
+  /** a matcher trade that needs the matcher's account: the ingest may read it (see ingest.ts) */
+  matcher?: { ctx: string; program: string; request: Uint8Array };
 }
 
 /** An instruction the decoder looked at and deliberately produces no row for. */
@@ -181,6 +189,8 @@ export interface PositionContext {
    * or another event of it sits in the same slot. The decoder then writes no row.
    */
   netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;
+  /** the market a Launcher record was made for (from the `market_created` event that names it), or null: a plain Unverify names only the record */
+  marketOfLauncherRecord?(record: string): string | null;
   /**
    * True when this store recorded the account as the stack's own (a market from its `market_created`, a portfolio from its `portfolio_open`;
    * both are written only for the stack's dex). Used for the Core ops that carry no dex account (UpdateOracle, StartWindDown, CloseAccount,

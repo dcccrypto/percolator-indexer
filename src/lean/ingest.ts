@@ -26,9 +26,10 @@
  */
 import fs from "node:fs";
 import { decodeLeanTransaction } from "./decode.js";
-import { CORE_OP, readMarket } from "./layout.js";
+import { CORE_OP, keyAt, readersOf } from "./layout.js";
+import { PROP_AMM_CTX_SIZE, PROP_AMM_QUOTE, PropAmmOff, propAmmAnswer } from "./propAmm.js";
 import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
-import type { AccountSnap, LeanDecoded, LeanPrograms, StateReader } from "./types.js";
+import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
 
 /** JSON-RPC transport: injectable so tests (and any other client library) need no network. */
@@ -45,7 +46,7 @@ export function httpRpc(url: string, fetchImpl: typeof fetch = fetch): RpcCall {
   };
 }
 
-export const PROGRAM_KEYS = ["core", "vault", "insurance", "reward", "riskController", "longTailVault", "launcher", "feedRelay"] as const;
+export const PROGRAM_KEYS = ["core", "vault", "insurance", "reward", "riskController", "longTailVault", "launcher", "feedRelay", "propAmm"] as const;
 
 /** `{ core: [..], ... }` (the JSON file) -> LeanPrograms. */
 export function programsFromJson(j: unknown): LeanPrograms {
@@ -63,12 +64,13 @@ export function programsFromJson(j: unknown): LeanPrograms {
   if (o.dex !== undefined && (typeof o.dex !== "string" || !o.dex)) throw new Error("programs.dex: expected a base58 account address");
   const k = o.relayKUnitsFromSlot;
   if (k !== undefined && !(Number.isSafeInteger(k) && (k as number) >= 0)) throw new Error("programs.relayKUnitsFromSlot: expected a slot number");
-  return { ...out, ...(o.dex !== undefined ? { dex: o.dex as string } : {}), ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}) } as unknown as LeanPrograms;
+  if (o.coreRules !== undefined && o.coreRules !== "rewrite-v1") throw new Error('programs.coreRules: only "rewrite-v1" (leave it out for the older Core)');
+  return { ...out, ...(o.coreRules !== undefined ? { coreRules: "rewrite-v1" } : {}), ...(o.dex !== undefined ? { dex: o.dex as string } : {}), ...(k !== undefined ? { relayKUnitsFromSlot: k as number } : {}) } as unknown as LeanPrograms;
 }
 
 export function leanProgramIds(p: LeanPrograms): string[] {
   const s = new Set<string>();
-  for (const k of PROGRAM_KEYS) for (const id of (p as unknown as Record<string, ReadonlySet<string> | undefined>)[k] ?? []) s.add(id);
+  for (const k of PROGRAM_KEYS) if (k !== "propAmm") for (const id of (p as unknown as Record<string, ReadonlySet<string> | undefined>)[k] ?? []) s.add(id); // a matcher is reached through Core only
   return [...s];
 }
 
@@ -88,6 +90,8 @@ export interface IngestOptions {
   /** after a first decode, fetch the CURRENT account of every market that has a fill row with an unknown fee, so RC fills can fall back to a tradeFeeBps estimate */
   headState?: boolean;
   commitment?: "confirmed" | "finalized";
+  /** rewrite-v1: account states only the caller can supply (the portfolio before a liquidation); asked when a Liquidate / Takeover is unresolved without them */
+  extraStates?: (tx: LeanTx, first: LeanDecoded) => Promise<StateReader>;
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
   /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier). */
@@ -139,6 +143,7 @@ const WIND_DOWN_LOOKBACK = 100;
 /** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
 export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const { rpc, programs } = opts;
+  const { readMarket } = readersOf(programs.coreRules);
   const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
   const commitment = opts.commitment ?? "confirmed";
   const bySig = new Map<string, { slot: number; err: unknown }>();
@@ -227,6 +232,9 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
       const need = [...new Set([...first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
+      const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
+      if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
+      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);
@@ -241,10 +249,13 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       opts.onDecoded?.(d, { signature, slot: tx.slot });
     } else {
       const { recordLeanTransaction } = await import("../services/leanRecorder.js");
-      const r = await recordLeanTransaction(tx, programs, states, opts.deps);
-      report.written.push(r);
-      accumulate(report, r.decoded);
-      opts.onDecoded?.(r.decoded, { signature, slot: tx.slot });
+      const record = async () => {
+        const r = await recordLeanTransaction(tx, programs, states, opts.deps!);
+        report.written.push(r);
+        accumulate(report, r.decoded);
+        opts.onDecoded?.(r.decoded, { signature, slot: tx.slot }); // marks the signature seen: inside the same database transaction as its rows
+      };
+      await (opts.deps.transaction ? opts.deps.transaction(record) : record());
     }
   }
   report.truncated = truncated;
@@ -274,6 +285,46 @@ async function headStates(rpc: RpcCall, accounts: string[], commitment: string):
   });
   return (k) => m.get(k);
 }
+
+/** how many of a matcher owner's latest transactions are searched for a change of the settings */
+const OWNER_LOOKBACK = 100;
+/**
+ * rewrite-v1 matcher trades: the executed price and size exist only in the matcher's account, and the next trade overwrites them. Two proofs:
+ *   1. this transaction is still the newest that names the account: its bytes now are the bytes the transaction left (account read FIRST, listing
+ *      second, so a later write, and anybody may call a matcher directly, shows up and the read is not used);
+ *   2. the matcher is the configured PropAMM and its settings did not change since: every change is signed by the account's owner, so the owner's
+ *      transactions from this slot on are read and none may call the matcher with anything but a quote. The answer is then recomputed.
+ * Neither holds = no state = no row (`unresolved`).
+ */
+async function matcherPostStates(rpc: RpcCall, programs: LeanPrograms, asks: NonNullable<LeanDecoded["unresolved"][number]["matcher"]>[], at: { signature: string; slot: number }, commitment: string): Promise<StateReader> {
+  const read = await headStates(rpc, [...new Set(asks.map((a) => a.ctx))], commitment);
+  const proven = new Map<string, Uint8Array>();
+  for (const a of asks) {
+    const now = read(a.ctx)?.post;
+    if (!now) continue;
+    const newest = (await rpc("getSignaturesForAddress", [a.ctx, { limit: 1, commitment }])) as Array<{ signature: string }>;
+    if (newest[0]?.signature === at.signature) proven.set(a.ctx, now);
+    else if (programs.propAmm?.has(a.program) && now.length === PROP_AMM_CTX_SIZE && (await settingsUnchanged(rpc, a, keyAt(now, PropAmmOff.owner), at, commitment))) {
+      const answer = propAmmAnswer(now, a.request);
+      if (answer) proven.set(a.ctx, answer);
+    }
+  }
+  return (k) => (proven.has(k) ? { post: proven.get(k) } : undefined);
+}
+async function settingsUnchanged(rpc: RpcCall, a: { ctx: string; program: string }, owner: string, at: { signature: string; slot: number }, commitment: string): Promise<boolean> {
+  const list = (await rpc("getSignaturesForAddress", [owner, { limit: OWNER_LOOKBACK, commitment }])) as Array<{ signature: string; slot: number; err: unknown }>;
+  if (list.length === OWNER_LOOKBACK && list[list.length - 1].slot >= at.slot) return false; // the listing does not reach back to the trade
+  for (const s of list) {
+    if (s.err || s.slot < at.slot || s.signature === at.signature) continue;
+    const r = (await rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment }])) as ParsedTxResponseLike | null;
+    if (!r) return false;
+    const t = leanTxFromParsed(s.signature, r);
+    const all = t.instructions.flatMap((i) => [i, ...i.inner]);
+    if (all.some((x) => x.programId === a.program && x.accounts[0] === a.ctx && x.data[0] !== PROP_AMM_QUOTE)) return false;
+  }
+  return true;
+}
+const overlay = (base: StateReader, top: StateReader): StateReader => (k) => top(k) ?? base(k);
 
 // ---------------------------------------------------------------------------------------------------------------- CLI
 function parseArgs(argv: string[]): Record<string, string | boolean> {
