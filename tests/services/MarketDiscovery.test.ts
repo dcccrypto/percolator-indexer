@@ -52,11 +52,30 @@ async function drive<T>(p: Promise<T>): Promise<T> {
   let done = false;
   const w = p.finally(() => { done = true; });
   w.catch(() => {});
-  for (let i = 0; !done; i++) {
-    if (i > 600) throw new Error('drive(): still pending after 600 s of fake time');
-    await vi.advanceTimersByTimeAsync(1_000);
+  // Jump to the next pending timer (fires in order, microtasks flushed between), so a 60 s retry sleep
+  // costs one step and fake Date.now() stops at the last timer. Same 600 s fake-time cap.
+  const t0 = Date.now();
+  while (!done) {
+    if (Date.now() - t0 > 600_000) throw new Error('drive(): still pending after 600 s of fake time');
+    if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+    else await vi.advanceTimersByTimeAsync(0);
   }
   return w;
+}
+
+// Warm first-use init (fake-timer install, discover() path, logger/RPC wrappers) at module load, so it
+// is not billed to the first tests, whose time swung 100-270 ms with host load. Mocks are reset after.
+{
+  vi.useFakeTimers();
+  vi.mocked(core.discoverMarkets).mockResolvedValue([
+    { slabAddress: { toBase58: () => 'Warm1' }, programId: { toBase58: () => 'Warm' }, config: {}, params: {}, header: {} },
+  ] as any);
+  const warm = new MarketDiscovery();
+  await drive(warm.discover());
+  warm.stop();
+  vi.useRealTimers();
+  vi.mocked(core.discoverMarkets).mockReset();
+  vi.clearAllMocks();
 }
 
 describe('MarketDiscovery', () => {
