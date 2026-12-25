@@ -29,6 +29,7 @@ export interface OraclePrograms { launcher?: string; feedRelay?: string; oracleA
 
 interface State {
   slot: number; // context slot of the newest read
+  activeSlot?: number; // context slot of the newest read that showed the market active (status 0). A market never becomes active again, so it was active in every slot before.
   oracleSlot: number;
   mark: string;
   status: number;
@@ -59,6 +60,7 @@ export class MarketData {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
       CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
+    if (!(db.prepare("PRAGMA table_info(pfl_snap)").all() as { name: string }[]).some((c) => c.name === "read_ms")) db.exec("ALTER TABLE pfl_snap ADD COLUMN read_ms INTEGER"); // when the portfolio was read (null: before this column)
     db.exec("CREATE INDEX IF NOT EXISTS candles_t ON candles_1m (t)");
     for (const r of db.prepare("SELECT market, state FROM market_state").all() as { market: string; state: string }[]) this.states.set(r.market, JSON.parse(r.state));
   }
@@ -183,7 +185,7 @@ export class MarketData {
     const word = (o: number) => u64(b, o).toString();
     const next: State = {
       ...(prev ?? { firstMs: now, sampleMs: 0 }),
-      slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], closed: false, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
+      slot, oracleSlot, mark: mark.toString(), status: b[RwMktOff.status], activeSlot: b[RwMktOff.status] === 0 ? slot : lastActive(prev), closed: false, oracleAuth: keyAt(b, RwMktOff.oracleAuth),
       kLong: word(MARKET_EXT.kLong), kShort: word(MARKET_EXT.kShort), oiLong: word(MARKET_EXT.oiLong), oiShort: word(MARKET_EXT.oiShort), rawLong: word(MARKET_EXT.rawLong), rawShort: word(MARKET_EXT.rawShort),
     };
     if (mark > 0n && (!prev || oracleSlot > prev.oracleSlot)) {
@@ -215,12 +217,24 @@ export class MarketData {
     return null;
   }
 
-  snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
-    const r = this.st("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
+  /**
+   * Whether positions of `market` can end without the indexer seeing it. Core's Op 13 ClearDeadLeg closes anybody's position once the market is not active, and names no dex, so the
+   * default sources never list it. `activeSlot`: up to there nothing of the kind can have happened. "ended": resolved or closed, which Core allows only when no position is left.
+   */
+  activity(market: string): { state: "active" | "winding-down" | "ended" | "unread"; activeSlot: number } {
+    const s = this.states.get(market);
+    if (!s) return { state: "unread", activeSlot: -1 };
+    return { state: s.closed || s.status >= 2 ? "ended" : s.status === 0 ? "active" : "winding-down", activeSlot: lastActive(s) ?? -1 };
+  }
+
+  snapshot(portfolio: string): { slot: number; data: Uint8Array; readMs: number | null } | null {
+    const r = this.st("SELECT slot, data, read_ms readMs FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array; readMs: number | null } | undefined;
     return r ?? null;
   }
   forgetSnapshot(portfolio: string): void { this.st("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
-  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.st("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
+  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.st("INSERT INTO pfl_snap (portfolio,slot,data,read_ms) VALUES (?,?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data, read_ms=excluded.read_ms").run(portfolio, slot, data, this.now()); }
+  /** ms since `at` on this object's clock */
+  ageOf(at: number): number { return Math.max(0, this.now() - at); }
 
   /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
   private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
@@ -377,6 +391,9 @@ export class MarketData {
     });
   }
 }
+
+/** a state saved before `activeSlot` existed says it with its status */
+const lastActive = (s: State | undefined): number | undefined => s?.activeSlot ?? (s && s.status === 0 && !s.closed ? s.slot : undefined);
 
 /** what longs paid (index units per unit; negative = received) between two samples of one market */
 function longsPaid(a: State, b: State): bigint {

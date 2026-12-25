@@ -1368,18 +1368,21 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
+  const marked = new Set<string>(); // one instruction may leave several (one per market), and the writers keep one row per (instruction, kind): each needs a key of its own
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
+    const at = `${u.ixIndex}|${u.innerIndex}`, inner = marked.has(at) ? UNRESOLVED_INNER_BASE + marked.size : u.innerIndex;
+    marked.add(marked.has(at) ? `${at}|${inner}` : at);
     // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
     // TradeWithMatcher [dex, taker, takerOwner, lpPfl, matcher, ctx, markets..]); a position of one of them can no longer be read from fills
     const x = locs.find((y) => y.ixIndex === u.ixIndex && y.innerIndex === u.innerIndex);
     const ac = x?.ix.accounts ?? [];
-    const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
+    const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : rw ? { slab: null, pfl: [ac[1]] } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
     const pfl = scope.pfl.filter((p): p is string => !!p);
     out.events.push({
       signature: tx.signature,
       ix_index: u.ixIndex,
-      inner_index: u.innerIndex,
+      inner_index: inner,
       kind: "unresolved_fill",
       slab_address: scope.slab ?? null,
       actor: null,
@@ -1404,4 +1407,5 @@ function rwFeeMarkets(ix: LeanIx): string[] {
   return (Object.values(RW_OP) as number[]).includes(op) ? [] : [...a]; // an unknown op may do anything
 }
 
+const UNRESOLVED_INNER_BASE = 2_000_000;
 const FILL_LIKE_OPS: ReadonlySet<string> = new Set(["TradeWithMatcher", "Trade", "Liquidate"]);

@@ -126,7 +126,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
         return send(res, cached(`c|${market}|${secs}|${before ?? ""}`, () => entry(200, { market, secs, candles: data.candles(market, secs, before, indexer.complete()) }, LIST)));
       }
       if (u.pathname === "/lean/trades") { const trader = q.get("trader") ?? undefined, market = q.get("market") ?? undefined; return send(res, cached(`t|${trader ?? ""}|${market ?? ""}|${limit}`, () => entry(200, store.tradesJson({ trader, market, limit }), LIST))); }
-      if (coreRules === "rewrite-v1" && (u.pathname === "/lean/positions" || u.pathname === "/lean/fills")) { // the fold follows the rewritten Core only
+      if (data && coreRules === "rewrite-v1" && (u.pathname === "/lean/positions" || u.pathname === "/lean/fills")) { // the fold follows the rewritten Core only
         const trader = q.get("trader") ?? "", market = q.get("market") ?? undefined;
         if (!ADDRESS.test(trader)) return send(res, entry(400, { error: "trader (base58 address) is required" }));
         if (market !== undefined && !ADDRESS.test(market)) return send(res, entry(400, { error: "market must be a base58 address" }));

@@ -56,6 +56,12 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_short_pfl ON lean_events (json_extract(row,'$.detail.short_portfolio'), slab_address, slot, subject) WHERE kind='fill';
       CREATE INDEX IF NOT EXISTS ev_lp_pfl ON lean_events (json_extract(row,'$.detail.lp_portfolio'), slab_address, slot) WHERE kind IN ('fill','rc_split','rc_drain');
       CREATE INDEX IF NOT EXISTS ev_takeover_pfl ON lean_events (json_extract(row,'$.detail.takeover_portfolio'), slab_address, slot) WHERE kind='liquidation';
+      CREATE INDEX IF NOT EXISTS ev_fill_subject ON lean_events (subject, slab_address) WHERE kind='fill';
+      CREATE INDEX IF NOT EXISTS ev_cut ON lean_events (slab_address, slot) WHERE kind='liquidation' AND json_extract(row,'$.detail.mode') IS NOT 'takeover';
+      CREATE INDEX IF NOT EXISTS ev_unread_liq ON lean_events (slab_address, slot) WHERE kind='unresolved_fill' AND substr(json_extract(row,'$.detail.op'),1,9)='Liquidate';
+      CREATE INDEX IF NOT EXISTS ev_unread_anon ON lean_events (slab_address, slot) WHERE kind='unresolved_fill' AND json_extract(row,'$.detail.portfolios[0]') IS NULL;
+      CREATE INDEX IF NOT EXISTS ev_unread_p0 ON lean_events (json_extract(row,'$.detail.portfolios[0]'), slab_address, slot) WHERE kind='unresolved_fill';
+      CREATE INDEX IF NOT EXISTS ev_unread_p1 ON lean_events (json_extract(row,'$.detail.portfolios[1]'), slab_address, slot) WHERE kind='unresolved_fill';
       CREATE INDEX IF NOT EXISTS ev_takeover_owner ON lean_events (json_extract(row,'$.detail.takeover_owner')) WHERE kind='liquidation';
       DROP INDEX IF EXISTS trades_trader; DROP INDEX IF EXISTS trades_slab; DROP INDEX IF EXISTS ev_actor; DROP INDEX IF EXISTS ev_slab;`);
     this.db.exec("ANALYZE");
@@ -73,16 +79,25 @@ export class LocalLeanStore {
    * drops those event rows and the `seen` marks of their transactions and sets `catchup`, so the next full pass decodes them again (every other writer is idempotent).
    * The persisted flag `winddown_close_v2` is set by finishReread() only after such a pass ran clean to the end, so an interrupted pass repeats at the next start,
    * whichever process opened the DB first. Returns true when a re-read is (still) pending.
+   * `liquidation_scope_v3`, the same way: an older decoder dropped the markets of a multi-market Liquidate whose outcome it did not know, and kept one marker of several. Those
+   * transactions are decoded again; their rows stay (the writers are idempotent) and the missing markers are added. A new store has nothing to repair.
    */
   startReread(): boolean {
-    if (this.getMeta("winddown_close_v2") !== null) return false;
+    if (this.getMeta("liquidation_scope_v3") === null) {
+      if (!this.hasHistory()) this.setMeta("liquidation_scope_v3", new Date().toISOString());
+      else {
+        this.db.exec("DELETE FROM seen WHERE signature IN (SELECT DISTINCT signature FROM lean_events WHERE kind IN ('liquidation','unresolved_fill'))");
+        if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
+      }
+    }
+    if (this.getMeta("winddown_close_v2") !== null) return this.getMeta("liquidation_scope_v3") === null;
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
     this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')`);
     if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
     return true;
   }
   /** the full pass after startReread() ended clean: the re-read is done */
-  finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
+  finishReread(): void { for (const k of ["winddown_close_v2", "liquidation_scope_v3"]) if (this.getMeta(k) === null) this.setMeta(k, new Date().toISOString()); }
   /**
    * The end of a pass that ran clean to the end of the listing (the service calls it; `first` = `backfilled` was not set when the pass began, `reread` = startReread() returned true).
    * The re-read is finished only by a full pass AFTER `backfilled`: the close rows need the history known complete (netPosition), so the first pass of a fresh DB wrote none,

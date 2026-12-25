@@ -13,9 +13,10 @@ import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, type Account } from "./marketData.js";
-import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
+import { MAGIC, POSITION_CHANGING_OPS, PflOff, RW_CORE_OP, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
+import { leanTxFromParsed } from "./tx.js";
 import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
 
 export interface SocketLike {
@@ -167,6 +168,8 @@ export class Indexer {
   private readonly peeked = new Set<string>();
   /** portfolios whose positions changed: their snapshot is read after the pass */
   private readonly dirty = new Set<string>();
+  /** the markets of those changes: read in the same request, so the position and "the market is active" are facts of one slot */
+  private readonly dirtyMarkets = new Set<string>();
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
@@ -186,8 +189,8 @@ export class Indexer {
     this.log = o.log ?? (() => {});
     this.env = o.env ?? {};
     this.rpc = (method, params) => { this.calls.push(this.now()); if (this.calls.length > 5000) this.calls.splice(0, 1000); return o.rpc(method, params); };
+    this.rereadPending = o.store.startReread(); // the transactions an older decoder read with less care are decoded again by the next full pass; it sets `catchup`, so it comes first
     this.behind = o.store.getMeta("catchup") !== null; // persisted: a restart in the middle of a catch-up must resume it
-    this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     const m = o.market;
     this.streamed = !!m?.stream;
     const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };
@@ -291,19 +294,24 @@ export class Indexer {
 
   private touched(d: LeanDecoded): void {
     // a fill that could not be read moved positions all the same
-    for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
+    for (const u of d.unresolved) if (!u.rowWritten) { if (u.scope?.slab) this.dirtyMarkets.add(u.scope.slab); for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); } }
     for (const e of d.events) {
       if (!MOVES.has(e.kind)) continue;
+      if (e.slab_address) this.dirtyMarkets.add(e.slab_address);
       const x = e.detail as Record<string, unknown>;
       for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio, x.takeover_portfolio]) if (typeof p === "string") { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
     }
   }
   private async readDirty(): Promise<void> {
-    const keys = [...this.dirty].slice(0, 100);
-    if (!keys.length) return;
+    if (!this.dirty.size) return this.dirtyMarkets.clear();
+    const { data } = this.o.market!, markets = [...this.dirtyMarkets].filter((m) => data.owns(m)).slice(0, 50), keys = [...this.dirty].slice(0, 100 - markets.length);
     try {
-      const res = await this.accounts(keys);
-      res.value.forEach((a, i) => { if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) this.o.market!.data.saveSnapshot(keys[i], res.slot, a.data); this.dirty.delete(keys[i]); });
+      const res = await this.accounts([...keys, ...markets]);
+      res.value.forEach((a, i) => {
+        if (i >= keys.length) { data.apply(markets[i - keys.length], a, res.slot); this.dirtyMarkets.delete(markets[i - keys.length]); return; }
+        if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) data.saveSnapshot(keys[i], res.slot, a.data);
+        this.dirty.delete(keys[i]);
+      });
     } catch (e) { this.log(`portfolio read failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); }
   }
 
@@ -325,14 +333,18 @@ export class Indexer {
   /**
    * A Liquidate / Takeover logs nothing: its size is the position before minus the position after. Before = the snapshot read after the last
    * change of the portfolio (only if read in an earlier slot), else the sum of its recorded fills when that is provably the position. After =
-   * the account now; a position still there is only trusted while this transaction is the newest of the portfolio.
+   * the account now. Both are this transaction's before and after only when nothing else moved the portfolio in between: see alone().
    */
   private async liquidationStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
     const { data } = this.o.market!, { store, programs } = this.o;
-    const victims = first.unresolved.filter((u) => u.op === "Liquidate").map((u) => u.scope?.portfolios[0]).filter((x): x is string => !!x);
+    const victims = [...new Set(first.unresolved.filter((u) => u.op === "Liquidate").map((u) => u.scope?.portfolios[0]).filter((x): x is string => !!x))];
     const keys = [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId)).flatMap((i) => i.accounts))].slice(0, 100);
     const now = await this.accounts(keys);
+    if (now.slot < tx.slot) return () => undefined; // a node that has not seen the transaction yet: its "after" would be the state before
     const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
+    /** the markets in which this transaction may close a position of `p`: every one an Op 12 names, the ones an Op 15 asks for */
+    const closable = (p: string) => [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId) && i.accounts[1] === p).flatMap((i) =>
+      i.data[0] === RW_CORE_OP.Liquidate ? i.accounts.slice(2) : i.data[0] === RW_CORE_OP.Takeover ? i.accounts.slice(4).filter((_, j) => i.data.length >= 9 + 8 * j && u64(i.data, 1 + 8 * j) > 0n) : []))];
     let unpriced = false; // no sample from the time of the liquidation, and too late to take the mark of now
     keys.forEach((k, i) => {
       const a = now.value[i];
@@ -347,18 +359,36 @@ export class Indexer {
       const post = states.get(p)?.post;
       const snap = data.snapshot(p);
       let pre = snap && snap.slot < tx.slot ? snap.data : undefined;
-      if (!pre) pre = this.fromFills(p, keys, tx) ?? undefined;
+      if (!pre) pre = this.fromFills(p, closable(p), tx) ?? undefined;
       const before = readRwPortfolio(pre), after = readRwPortfolio(post);
       if (!pre || !before || !after) { states.delete(p); continue; }
-      if (before.legs.some((l) => after.legs.some((x) => x.market === l.market && x.side !== SIDE.FLAT))) {
-        const newest = (await this.rpc("getSignaturesForAddress", [p, { limit: 1, commitment: COMMITMENT }])) as Array<{ signature: string }>;
-        if (newest[0]?.signature !== tx.signature) { states.delete(p); continue; }
-      }
+      if (!(await this.alone(p, snap && pre === snap.data ? snap.slot : -1, tx))) { states.delete(p); continue; }
       states.set(p, { pre, post });
       store.setMeta(`liquidation:${tx.signature}`, snap && pre === snap.data ? "snapshot" : "fills");
     }
     if (unpriced) for (const p of victims) states.delete(p);
     return (k) => states.get(k);
+  }
+
+  /**
+   * Nothing but `tx` moved a position of `portfolio` after slot `since` (what is known of it before) up to now. The portfolio's own listing decides, also when the position is
+   * gone: the owner may have closed the rest himself, and an Op 13 ClearDeadLeg names no dex, so the indexer's sources never list it. Transactions the store has decoded are
+   * accounted for; every other one is read, and none may hold a Core instruction that can change a position of it.
+   */
+  private async alone(portfolio: string, since: number, tx: LeanTx): Promise<boolean> {
+    const { store, programs } = this.o, limit = 1000;
+    const list = (await this.rpc("getSignaturesForAddress", [portfolio, { limit, commitment: COMMITMENT }])) as Array<{ signature: string; slot: number; err: unknown }>;
+    const at = list.findIndex((s) => s.signature === tx.signature);
+    if (at < 0 || (list.length >= limit && list[list.length - 1].slot > since)) return false;
+    const decoded = (s: string) => store.seen(s) && store.getMeta(`skipped:${s}`) === null;
+    const ask = list.filter((s, i) => !s.err && (i < at || (i > at && s.slot > since && !decoded(s.signature))));
+    if (ask.length > 10) return false;
+    for (const s of ask) {
+      const r = (await this.rpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }])) as Parameters<typeof leanTxFromParsed>[1] | null;
+      if (!r) return false;
+      if (leanTxFromParsed(s.signature, r).instructions.flatMap((i) => [i, ...i.inner]).some((i) => programs.core.has(i.programId) && POSITION_CHANGING_OPS.has(i.data[0]) && i.accounts.includes(portfolio))) return false;
+    }
+    return true;
   }
 
   /** a portfolio account holding what the recorded fills of `portfolio` add up to on the markets of this transaction */
@@ -372,7 +402,8 @@ export class Indexer {
     let legs = 0;
     for (const m of markets) {
       const n = ctx.netPosition(portfolio, m, { slot: tx.slot, signature: tx.signature });
-      if (n === null || n === 0n || legs >= 8) continue;
+      if (n === null || legs >= 8) return null; // one unknown market: a leg there must not look like "no position"
+      if (n === 0n) continue;
       const at = RwPflOff.headerSize + RwPflOff.legStride * legs++;
       b[at + RwLegOff.active] = 1;
       b[at + RwLegOff.side] = n > 0n ? SIDE.LONG : SIDE.SHORT;
