@@ -12,7 +12,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
-import { MarketData, type Account } from "./marketData.js";
+import { MarketData, slotMsOf, type Account } from "./marketData.js";
 import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
@@ -28,6 +28,10 @@ export interface SocketLike {
 }
 
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
+/** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
+const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
+/** a liquidation older than this has moved too far from the mark of now to be priced with it */
+const MARK_OF_NOW_MS = 60_000;
 
 /** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
 export interface ProgramWatch { program: string; filters: ({ dataSize: number } | { memcmp: { offset: number; bytes: string } })[] }
@@ -158,6 +162,7 @@ export class Indexer {
   private lastPeek = 0;
   private lastSample = 0;
   private sampleNow = true;
+  private slotAsked = -Infinity;
   private readonly failures = new Map<string, { n: number; since: number }>();
   /** pushed signatures not yet recorded */
   private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
@@ -189,6 +194,8 @@ export class Indexer {
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     this.behind = o.store.getMeta("catchup") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
     const m = o.market;
+    const slotMs = Number(o.store.getMeta("slotMs")); // the last measured one, so a restart while the chain does not answer is not back at the nominal value
+    if (m && slotMs > 0) m.data.slotMs = slotMs;
     this.streamed = !!m?.stream;
     const fast = this.env.LEAN_FAST === "1", num = (k: string, d: number) => { const v = Number(this.env[k]); return this.env[k] !== undefined && Number.isFinite(v) && v >= 0 ? v : d; };
     this.safetyMs = num("LEAN_SAFETY_PASS_MS", 60_000); this.sampleMs = num("LEAN_SAMPLE_MS", 30_000);
@@ -267,10 +274,29 @@ export class Indexer {
     return { slot: Number(res.context?.slot ?? 0), value: res.value.map(accountOf) };
   }
 
+  /** learn data.slotMs from the chain. Never throws and does not hold the loop up (only the first read of a database that has none is waited for, briefly); a failed or senseless answer keeps the last measured value. */
+  private async learnSlotTime(): Promise<void> {
+    if (this.now() - this.slotAsked < SLOT_TIME_MS) return;
+    const data = this.o.market!.data, first = this.slotAsked === -Infinity && this.o.store.getMeta("slotMs") === null;
+    this.slotAsked = this.now();
+    const read = this.rpc("getRecentPerformanceSamples", [5]).then((samples) => {
+      const ms = slotMsOf(samples);
+      if (ms === null) return;
+      if (Math.abs(ms / data.slotMs - 1) > 0.05) this.log(`slot time ${Math.round(ms)} ms`);
+      data.slotMs = ms;
+      this.o.store.setMeta("slotMs", String(ms));
+    }).catch((e) => this.log(`slot time read failed (keeping ${Math.round(data.slotMs)} ms): ${red(String((e as Error).message ?? e)).slice(0, 120)}`));
+    if (!first) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([read, new Promise<void>((r) => { timer = setTimeout(r, FIRST_SLOT_WAIT_MS); })]);
+    clearTimeout(timer);
+  }
+
   /** read every market, oracle cfg and source (one request per 100 accounts) */
   async sample(): Promise<void> {
     const data = this.o.market!.data;
     this.sampleNow = false; this.lastSample = this.now();
+    await this.learnSlotTime();
     try {
       const seen = new Set<string>();
       // a second round reads what the first one named (launcher record -> oracle cfg -> price source)
@@ -334,12 +360,14 @@ export class Indexer {
     const now = await this.accounts(keys);
     const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
     let unpriced = false; // no sample from the time of the liquidation, and too late to take the mark of now
+    // late on the clock: by the slots at the measured slot time, or by the block time. Recent by either counts: the chain's clock can lag, and a slot time not yet read overstates.
+    const lateMs = Math.min((now.slot - tx.slot) * data.slotMs, tx.blockTime ? this.now() - tx.blockTime * 1000 : Infinity);
     keys.forEach((k, i) => {
       const a = now.value[i];
       if (!a) return;
       const post = Uint8Array.from(a.data);
       const mark = data.markAt(k, tx.slot);
-      if (mark === null && readRwMarket(post) && now.slot - tx.slot > 150) unpriced = true;
+      if (mark === null && readRwMarket(post) && lateMs > MARK_OF_NOW_MS) unpriced = true;
       if (mark !== null && post.length > RwMktOff.markPrice + 8) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, mark, true);
       states.set(k, { post });
     });

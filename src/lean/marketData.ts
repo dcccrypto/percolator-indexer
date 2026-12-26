@@ -5,14 +5,19 @@
  * Funding: Core stores no funding word, but the two index accumulators move by exactly (price change, in index units) -/+ funding, scaled by
  * OI/raw on each side. So what longs paid between two samples is `dMark * 10_000 - dKLong * rawLong / oiLong`. The accumulators are
  * cumulative: a gap between samples loses no funding, only its spread over time.
+ *
+ * Time: a slot is not 0.4 s everywhere (devnet about 0.24 s, mainnet about 0.216 s). Every figure that turns slots into time uses `slotMs`, which the
+ * service reads from the chain (live.ts).
  */
 import type { DatabaseSync } from "node:sqlite";
 import { PublicKey } from "@solana/web3.js";
 import { PROP_AMM_CTX_SIZE } from "./propAmm.js";
 import { RW_MARKET_SIZE, RwMktOff, keyAt, u64 } from "./layout.js";
 
-const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000, EIGHT_H = 28_800_000, SLOT_MS = 400;
-const K_SCALE = 10_000n, SLOTS_PER_8H = 72_000;
+const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000, EIGHT_H = 28_800_000;
+const K_SCALE = 10_000n;
+/** ms a slot, used only until the chain has said how long one takes here */
+export const NOMINAL_SLOT_MS = 400;
 /** how far back the "current" funding rate looks */
 const RATE_WINDOW = 5 * MINUTE;
 const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
@@ -47,7 +52,18 @@ const tag = (b: Uint8Array) => String.fromCharCode(b[0], b[1], b[2], b[3]);
 const i64 = (b: Uint8Array, o: number) => BigInt.asIntN(64, u64(b, o));
 const i32 = (b: Uint8Array, o: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getInt32(o, true);
 
+/** ms a slot took over the chain's own samples (getRecentPerformanceSamples); null when they make no sense (a local chain answers with one slot in one second) */
+export function slotMsOf(samples: unknown): number | null {
+  if (!Array.isArray(samples) || !samples.length) return null;
+  let slots = 0, secs = 0;
+  for (const s of samples) { slots += Number(s?.numSlots); secs += Number(s?.samplePeriodSecs); }
+  const ms = (secs * 1000) / slots;
+  return slots > 0 && secs / samples.length >= 10 && ms >= 50 && ms <= 5000 ? ms : null;
+}
+
 export class MarketData {
+  /** ms a slot on this network: set by the service from the chain */
+  slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
   /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
   private readonly recent = new Map<string, [number, bigint][]>();
@@ -188,7 +204,7 @@ export class MarketData {
     };
     if (mark > 0n && (!prev || oracleSlot > prev.oracleSlot)) {
       // the time of the price, not of the read
-      const at = now - Math.max(0, slot - oracleSlot) * SLOT_MS;
+      const at = now - Math.round(Math.max(0, slot - oracleSlot) * this.slotMs);
       next.sampleMs = at;
       const t = Math.floor(at / MINUTE) * MINUTE, m = Number(mark);
       const up = this.st(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
@@ -349,7 +365,7 @@ export class MarketData {
         since: w.since,
         volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
         trades24h: known ? fills.rows.length : null,
-        funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * SLOTS_PER_8H)) : null,
+        funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * (EIGHT_H / this.slotMs))) : null, // per slot, times the slots in 8 h of clock time
         fundingPaidLast8hE6: whole ? String(Math.round(w.pf!)) : null,
         createdAt,
       });
