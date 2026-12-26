@@ -78,20 +78,25 @@ export class LocalLeanStore {
   /**
    * Re-read of the RiskController FastFills that an older decoder recorded as `unresolved_fill` + a false `rc_drain`, or without their order number: drops every row and the `seen` mark of those
    * transactions, the `seen` marks of the ones that opened their portfolios (they name the seats' wallets), and sets `catchup`, so the next full pass decodes them again, oldest first.
+   * The same for the closes that sent their Core Trade under op 16, 22 or 23. Liquidation rows stay: the state they were sized from is gone, and those under a seat are renamed to its wallet.
    * Called by the service at start-up. It needs no flag: what is decoded now does not match any more. Returns the number of transactions.
    */
   rereadFastFills(): number {
-    const old = `SELECT signature s, row FROM lean_events WHERE (kind='unresolved_fill' AND json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op 14 %') OR (kind='fill' AND json_extract(row,'$.detail.via')='FastFill' AND json_extract(row,'$.detail.order_number') IS NULL)`;
+    const old = `SELECT signature s, row FROM lean_events WHERE (kind='unresolved_fill' AND json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op 14 %') OR (kind='unresolved_fill' AND (${[16, 22, 23].map((op) => `json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op ${op} %'`).join(" OR ")})) OR (kind='fill' AND json_extract(row,'$.detail.via')='FastFill' AND json_extract(row,'$.detail.order_number') IS NULL)`;
     this.db.exec(`BEGIN; CREATE TEMP TABLE reread AS SELECT DISTINCT s FROM (${old});
       CREATE TEMP TABLE reread_pfl AS SELECT DISTINCT p.value p FROM (${old}) o, json_each(json_array(json_extract(o.row,'$.detail.portfolios[0]'), json_extract(o.row,'$.detail.portfolios[1]'), json_extract(o.row,'$.detail.taker_portfolio'))) p WHERE p.value IS NOT NULL;`);
     try {
       const n = (this.db.prepare("SELECT COUNT(*) c FROM reread").get() as { c: number }).c;
       if (n) {
         this.db.exec(`DELETE FROM seen WHERE signature IN (SELECT s FROM reread) OR signature IN (SELECT signature FROM lean_events WHERE kind='portfolio_open' AND subject IN (SELECT p FROM reread_pfl));
-          DELETE FROM trades WHERE tx_signature IN (SELECT s FROM reread); DELETE FROM lean_events WHERE signature IN (SELECT s FROM reread);`);
+          DELETE FROM trades WHERE is_liquidation=0 AND tx_signature IN (SELECT s FROM reread); DELETE FROM lean_events WHERE kind<>'liquidation' AND signature IN (SELECT s FROM reread);`);
         if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
         this.version++;
       }
+      // a seat is nobody's wallet: liquidation and wind-down rows that an older decoder wrote under it
+      const renamed = this.db.prepare("UPDATE trades SET trader=s.wallet, row=json_set(trades.row,'$.trader',s.wallet) FROM seats s WHERE trades.trader=s.seat").run().changes;
+      this.db.exec("UPDATE lean_events SET actor=s.wallet, row=json_set(lean_events.row,'$.actor',s.wallet) FROM seats s WHERE lean_events.actor=s.seat AND kind IN ('liquidation','dead_leg_cleared')");
+      if (renamed) this.version++;
       this.db.exec("DROP TABLE reread; DROP TABLE reread_pfl; COMMIT");
       return n;
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
@@ -115,17 +120,17 @@ export class LocalLeanStore {
     const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
     const q = (sql: string) => this.st(sql);
     // ANY liquidation of the market (not only of this portfolio): its ADL cuts the effective size of every leg on the other side with no row and no event naming them
-    const liquidated = q("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? AND slot<=? LIMIT 1");
+    const liquidated = q("SELECT 1 FROM lean_events WHERE kind='liquidation' AND slab_address=? AND slot<=? AND json_extract(row,'$.detail.by_trade') IS NULL LIMIT 1");
     // a Liquidate the decoder could not resolve (live: always) on this market, or with the market not known; any other unresolved fill that names this portfolio, or names none
     const unresolvedFill = q("SELECT 1 FROM lean_events WHERE kind='unresolved_fill' AND slot<=? AND (slab_address IS NULL OR slab_address=?) AND (json_extract(row,'$.detail.op') LIKE 'Liquidate%' OR json_extract(row,'$.detail.portfolios') IS NULL OR EXISTS (SELECT 1 FROM json_each(json_extract(row,'$.detail.portfolios')) WHERE value=?)) LIMIT 1");
     // an RC Split / Drain moved up to 4 atoms of this portfolio's leg through a Core Trade that has no fill row
     const rcMoved = q("SELECT 1 FROM lean_events WHERE kind IN ('rc_split','rc_drain') AND slab_address=? AND slot<=? AND (subject=? OR json_extract(row,'$.detail.lp_portfolio')=?) LIMIT 1");
     // the portfolio was the short side of a bilateral fill (the row is the long side's) or the LP side of a matcher / RC fill: its leg changed with no row of its own
-    const otherSide = q("SELECT 1 FROM lean_events WHERE kind='fill' AND slab_address=? AND slot<=? AND ((json_extract(row,'$.detail.short_portfolio')=? AND json_extract(row,'$.detail.via') IS NULL) OR json_extract(row,'$.detail.lp_portfolio')=?) LIMIT 1");
+    const otherSide = q("SELECT 1 FROM lean_events WHERE kind='fill' AND slab_address=?1 AND slot<=?2 AND ((json_extract(row,'$.detail.short_portfolio')=?3 AND json_extract(row,'$.detail.via') IS NULL) OR json_extract(row,'$.detail.lp_portfolio')=?3 OR json_extract(row,'$.detail.other_portfolio')=?3) LIMIT 1");
     const lastClear = q("SELECT MAX(slot) s FROM lean_events WHERE kind='dead_leg_cleared' AND subject=? AND slab_address=? AND slot<=? AND signature<>?");
     const sameSlot = q("SELECT 1 FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot=? LIMIT 1");
     const fillEvents = q("SELECT COUNT(*) c FROM lean_events WHERE kind='fill' AND subject=? AND slab_address=? AND slot>? AND slot<?");
-    const fills = q("SELECT t.side side, t.size size FROM lean_events e JOIN trades t ON t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.leg_index=json_extract(e.row,'$.detail.fill_ordinal') WHERE e.kind='fill' AND e.subject=? AND e.slab_address=? AND e.slot>? AND e.slot<? AND t.is_liquidation=0 AND t.kind IS NULL AND t.size IS NOT NULL");
+    const fills = q("SELECT t.side side, t.size size, t.is_liquidation liq FROM lean_events e JOIN trades t ON t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.leg_index=json_extract(e.row,'$.detail.fill_ordinal') WHERE e.kind='fill' AND e.subject=? AND e.slab_address=? AND e.slot>? AND e.slot<? AND t.kind IS NULL AND t.size IS NOT NULL");
     // the stack's own accounts, from what was recorded under its dex (market_created / portfolio_open / vault_init are written only for it): a market, a portfolio, a vault registry, a Launcher record
     const own = q("SELECT 1 FROM lean_events WHERE (kind='market_created' AND slab_address=?1) OR (kind='portfolio_open' AND subject=?1) OR (kind='vault_init' AND subject=?1) OR (kind='market_created' AND json_extract(row,'$.detail.launcher_record')=?1) LIMIT 1");
     const byRecord = q("SELECT slab_address s FROM lean_events WHERE kind='market_created' AND json_extract(row,'$.detail.launcher_record')=? AND slab_address IS NOT NULL LIMIT 1");
@@ -137,13 +142,14 @@ export class LocalLeanStore {
       netPosition: (pfl, slab, at) => {
         // the fills are only a position when they are all of it: history read from the start (a full backfill, nothing given up on), nothing that moved this portfolio without a row
         if (this.getMeta("backfilled") === null || this.skipped() > 0) return null;
-        if (liquidated.get(slab, at.slot) || unresolvedFill.get(at.slot, slab, pfl) || rcMoved.get(slab, at.slot, pfl, pfl) || otherSide.get(slab, at.slot, pfl, pfl)) return null;
+        if (liquidated.get(slab, at.slot) || unresolvedFill.get(at.slot, slab, pfl) || rcMoved.get(slab, at.slot, pfl, pfl) || otherSide.get(slab, at.slot, pfl)) return null;
         const c = (lastClear.get(pfl, slab, at.slot, at.signature) as { s: number | null }).s ?? -1;
         if (sameSlot.get(pfl, slab, at.slot) || (c >= 0 && sameSlot.get(pfl, slab, c))) return null; // order inside a slot is not recorded
-        const rows = fills.all(pfl, slab, c, at.slot) as { side: string; size: string }[];
+        const rows = fills.all(pfl, slab, c, at.slot) as { side: string; size: string; liq: number }[];
         if (rows.length !== (fillEvents.get(pfl, slab, c, at.slot) as { c: number }).c) return null; // a fill event without its trade row
         let n = 0n;
-        for (const f of rows) n += f.side === "long" ? BigInt(f.size) : f.side === "short" ? -BigInt(f.size) : 0n;
+        // a liquidation row names the side of the closed position: the trade went the other way
+        for (const f of rows) n += (f.side === "long" ? BigInt(f.size) : f.side === "short" ? -BigInt(f.size) : 0n) * (f.liq ? -1n : 1n);
         return n;
       },
     };

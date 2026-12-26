@@ -89,7 +89,7 @@ A FastFill names the trader's seat (PDA `["seat", rcCfg, wallet]`), not the wall
 `GET /lean/trades?trader=<wallet>` has these fills; `trader` is never a seat. The fill event's `detail` has `via: "FastFill"`, `seat`, `order_number`, `order_key`, `requested_qty`, `limit_px_e6`, `covered_exit`.
 When nothing names the wallet (a trading key signed, the seat was opened before this database's history and is closed now) there is no trade row but an `unresolved_fill` event with the reason, so volumes say unknown (`null`) and not less.
 A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`. At start the service reads again the FastFills that an older decoder recorded as unresolved or without `order_number`.
-Not decoded yet, `unresolved_fill` as before: the other ops that trade a seat's position, 16 SettleClose and 22 CloseUnder.
+Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), side, size and price the Core call's, trader the seat's wallet. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Rows that an older decoder recorded as unresolved are read again at the next start.
 
 ### Market data
 `GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).

@@ -16,7 +16,7 @@ const NAMES_WALLET: Readonly<Record<number, readonly [number, number, number]>> 
   10: [0, 1, 2], 11: [0, 1, 2], 12: [0, 1, 2], 13: [1, 0, 2], 15: [0, 1, 2], 17: [0, 1, 2], 18: [7, 0, 9], 19: [0, 1, 2], 20: [0, 1, 2],
 };
 /** the seat account, 320 bytes (SeatOff) */
-const SeatOff = { size: 320, magic: 0, owner: 16 } as const;
+const SeatOff = { size: 320, magic: 0, owner: 16, rcfg: 48 } as const;
 const MAGIC_SEAT = 0x54534c50; // "PLST"
 
 const ED25519 = "Ed25519SigVerify111111111111111111111111111";
@@ -57,10 +57,10 @@ export function seatsNamedIn(ixs: readonly LeanIx[], isRc: (ix: LeanIx) => boole
   return [...out.values()];
 }
 
-/** the wallet that a seat account's bytes name, or null when they are not a seat's. Not proven yet (isSeatOf). */
-export function walletInSeatAccount(b: Uint8Array): string | null {
+/** the wallet and the pool that a seat account's bytes name, or null when they are not a seat's. Not proven yet (isSeatOf). */
+export function walletInSeatAccount(b: Uint8Array): { wallet: string; rcCfg: string } | null {
   if (b.length !== SeatOff.size || new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(SeatOff.magic, true) !== MAGIC_SEAT) return null;
-  return keyAt(b, SeatOff.owner);
+  return { wallet: keyAt(b, SeatOff.owner), rcCfg: keyAt(b, SeatOff.rcfg) };
 }
 
 /** The order that a FastFill of this transaction fills: always the Ed25519 instruction at index 0 (the controller reads it there, `signedOrder`), so one transaction fills one order. */

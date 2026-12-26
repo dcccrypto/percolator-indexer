@@ -30,7 +30,7 @@ import fs from "node:fs";
 import { decodeLeanTransaction } from "./decode.js";
 import { CORE_OP, keyAt, readersOf } from "./layout.js";
 import { PROP_AMM_CTX_SIZE, PROP_AMM_QUOTE, PropAmmOff, propAmmAnswer } from "./propAmm.js";
-import { walletInSeatAccount } from "./seats.js";
+import { isSeatOf, walletInSeatAccount } from "./seats.js";
 import { leanTxFromParsed, type ParsedTxResponseLike } from "./tx.js";
 import type { AccountSnap, LeanDecoded, LeanPrograms, LeanTx, SeatLookup, StateReader } from "./types.js";
 import type { LeanRecorderDeps, RecordLeanResult } from "../services/leanRecorder.js";
@@ -206,8 +206,9 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const res = (await rpc("getMultipleAccounts", [ask.map((a) => a.address), { encoding: "base64", commitment }])) as { context?: { slot?: number }; value: Array<{ data: [string, string]; owner: string } | null> };
       if (res.value.some((a) => !a) && (res.context?.slot ?? tx.slot) < tx.slot) throw new Error(`seat account read at slot ${res.context?.slot}, before the fill's ${tx.slot}`);
       ask.forEach((a, i) => {
-        const acc = res.value[i], wallet = acc && acc.owner === a.rcProgram ? walletInSeatAccount(new Uint8Array(Buffer.from(acc.data[0], "base64"))) : null;
-        if (wallet) seats.set(a.address, wallet);
+        const acc = res.value[i], found = acc && acc.owner === a.rcProgram ? walletInSeatAccount(new Uint8Array(Buffer.from(acc.data[0], "base64"))) : null;
+        // only a proven wallet is kept: a liquidation row has no pool at hand to prove it with later
+        if (found && isSeatOf(a.address, a.rcProgram, found.rcCfg, found.wallet)) seats.set(a.address, found.wallet);
         seatRead.set(a.address, "done");
       });
     } catch (e) {
@@ -264,7 +265,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       }
       // a ClearDeadLeg not known to follow a StartWindDown: that StartWindDown may have been sent as its own transaction, which touches only the market and is never listed
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
-      const need = [...new Set([...first.trades.filter((t) => !t.is_liquidation && t.fee === 0).map((t) => t.slab_address), ...clears])];
+      const need = [...new Set([...first.trades.filter((t) => (!t.is_liquidation || t.leg_index < 1000 /* a fill, not a position read from states */) && t.fee === 0).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));

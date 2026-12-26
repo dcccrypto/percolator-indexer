@@ -62,6 +62,7 @@ const COMPANION_KIND = {
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 import { RC_FAST_FILL, isSeatOf, seatsNamedIn } from "./seats.js";
+import { PublicKey } from "@solana/web3.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, PositionContext, SeatLookup, StateReader } from "./types.js";
 
 const E6 = 1_000_000;
@@ -256,8 +257,17 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.fseq && byFrame[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
   /** the RC instructions that carry the dex at RC_DEX_ACCOUNT and check it */
-  const rcDexOps: ReadonlySet<number> = new Set<number>(rw ? [RC_OP.Trade, RC_FAST_FILL.op] : [RC_OP.Trade, RC_OP.Split, RC_OP.Drain]);
+  const rcDexOps: ReadonlySet<number> = new Set<number>(rw ? [RC_OP.Trade, RC_FAST_FILL.op, 16, 22, 23] : [RC_OP.Trade, RC_OP.Split, RC_OP.Drain]);
   if (rw) out.seats = seatsNamedIn(locs.map((l) => l.ix), isRc);
+  /** who a portfolio's owner stands for. A seat (a program address) has its wallet on record; if it has none, the caller is asked to read the account, and until then (or if it is no seat) the owner stands. */
+  const holderOf = (l: Loc, owner: string): string => {
+    if (!rw) return owner;
+    const known = out.seats.find((x) => x.seat === owner)?.wallet ?? walletOfSeat?.(owner);
+    if (known) return known;
+    const rcProgram = programs.riskController?.values().next().value;
+    if (rcProgram && !PublicKey.isOnCurve(new PublicKey(owner).toBytes())) unresolved(l, "Seat", `the owner ${owner} is a program address with no wallet on record: the row names the owner`, true, { seat: { address: owner, rcProgram } });
+    return owner;
+  };
   /** the wallet of a seat: who signed the order, who another instruction of this transaction names, or who is on record; whichever it is, the seat's address must derive from it */
   const seatWallet = (seat: string, rcProgram: string, rcCfg: string, signer: string): string | null => {
     const here = out.seats.find((x) => x.seat === seat);
@@ -983,7 +993,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
-    const owner = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
+    const opened = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
+    const owner = opened && holderOf(l, opened);
     // wind-down evidence: a StartWindDown of this market earlier in this transaction, or a recorded one in an EARLIER slot (the ingest looks one up and records it when the
     // clear is not known to follow one). The instruction alone is no evidence: Core's handleClearDeadLeg (TradeAndLiqOps.lean:382) accepts STATUS_ACTIVE and STATUS_WINDDOWN.
     // The market's windDownSlot is not used: the deployed Core (a653dcf) never writes it (StartWindDown only sets the status; the live market reads status 1, windDownSlot 0).
@@ -1232,7 +1243,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
