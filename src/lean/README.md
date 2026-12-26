@@ -99,6 +99,12 @@ Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fun
 - funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
 - index: no oracle cfg found for the market, or the feed was never read.
 
+**Slot time.** A slot is not 0.4 s everywhere (devnet about 0.24 s, mainnet about 0.216 s). The service reads `getRecentPerformanceSamples` once a minute
+and uses that for the age of a price (`markAgeMs`, the candle it falls in), for `funding8hE6` and for how late a liquidation was found (with its block time).
+A failed read keeps the last measured value, also across a restart; 0.4 s is used only by a database that never had an answer.
+Candles stored by an earlier version stay as they are: a price read some slots after its update may sit in an earlier minute than it belongs to
+(0.4 s was assumed for each of those slots).
+
 ### Catching up
 A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
 every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
