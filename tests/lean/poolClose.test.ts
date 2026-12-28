@@ -366,3 +366,108 @@ describe("a broke seat's liquidation that is found after a time without reads", 
   it("the market still stands at the price from before: that is the price", async () => { expect(await found(moved.slice(0, 1), [0, 1500])).toEqual(row(60)); });
   it("read right after it, before the next crank: the price of its own slot, though it is found later", async () => { expect(await found(moved, [0, 610, 905, 1210, 1500])).toEqual(row(50)); });
 });
+
+/** the service on an empty database, with the accounts of the chain. `late`: the next answer about portfolios is the one from a slot before, as the node says; `after`: what it answers at a close */
+function service(owners: Seat[]) {
+  const store = new LocalLeanStore(":memory:"), list: ReturnType<typeof response>[] = [], pos = new Map(owners.map((s) => [s.pfl, 0n])), node = { late: false, refuse: "", after: null as null | { slot: number; pos: Map<string, bigint> } }; let before = new Map(pos);
+  const coder = (b: Uint8Array) => ({ owner: F.core, data: [Buffer.from(b).toString("base64"), "base64"] });
+  const rpc: RpcCall = async (method, params) => {
+    if (method === "getSignaturesForAddress") return [...list].reverse().map((t) => ({ signature: t.signature, slot: t.response.slot, err: null }));
+    if (method === "getTransaction") { if (params[0] === node.refuse) throw new Error("no answer"); return list.find((t) => t.signature === params[0])!.response; }
+    if (method !== "getMultipleAccounts") throw new Error(method);
+    const k = params[0] as string[], old = node.late && !k.includes(MARKET), back = k.includes(MARKET) ? node.after : null; if (old) node.late = false;
+    const of = (s: Seat) => { const q = (back?.pos ?? (old ? before : pos)).get(s.pfl)!; return portfolio(s.seat, q < 0n ? -q : q, q < 0n ? SIDE.SHORT : SIDE.LONG); };
+    return { context: { slot: back?.slot ?? list.at(-1)!.response.slot - (old ? 1 : 0) }, value: k.map((x) => { const s = owners.find((o) => o.pfl === x); return x === MARKET ? coder(marketBytes()) : s ? coder(of(s)) : null; }) };
+  };
+  seatsKnown(store, ...owners);
+  for (const s of owners) store.db.prepare("INSERT INTO lean_events VALUES (?,0,0,'portfolio_open',NULL,?,?,NULL,?,?,'{}')").run(`open${s.pfl}`, s.seat, s.pfl, F.live.response.slot - 1, new Date(BLOCK * 1000).toISOString());
+  const indexer = new Indexer({ store, rpc, programs, sources: [F.dex], pollMs: 1, market: { data: new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), dex: F.dex } });
+  const land = (t: ReturnType<typeof response>, next: [Seat, bigint][]) => { before = new Map(pos); for (const [s, q] of next) pos.set(s.pfl, q); list.push(t); return t; };
+  const trade = (s: Seat, by: bigint) => { const d = Buffer.alloc(24), q = by < 0n ? -by : by; d[0] = 1; d[1] = by > 0n ? 1 : 0; d.writeBigUInt64LE(q, 8); d.writeBigUInt64LE(60_000_000n, 16); return land(response([call({ accounts: [CFG, F.core, F.dex, MARKET, LP, PDA, s.pfl, s.seat, rec(s), "sys"], data: [...d] }, vsPool(s, by > 0n, q, 60_000_000n))]), [[s, pos.get(s.pfl)! + by]]); };
+  const closes = (t: { signature: string }) => (store.db.prepare("SELECT trader, side, size FROM trades WHERE tx_signature=? ORDER BY leg_index").all(t.signature) as any[]).map((x) => [x.trader, x.side, x.size]);
+  const told = (t: { signature: string }) => (store.db.prepare("SELECT row FROM lean_events WHERE kind='unresolved_fill' AND signature=?").all(t.signature) as any[]).map((x) => JSON.parse(x.row).detail.portfolios?.[0]);
+  return { store, node, indexer, land, trade, closes, told };
+}
+
+describe("a node that answers from before a portfolio's last change", () => {
+  it.each([[false], [true]])("two broke seats in one call while a new database reads its history the first time, late answer %s: each has one row or is told, none has two", async (late) => {
+    const C = more(), s = service([A, C]);
+    s.trade(C, 700n); const second = s.trade(A, 500n);
+    s.node.refuse = second.signature; await s.indexer.pass(); s.node.refuse = ""; // the first read stops there: C's portfolio is known, A's is not
+    const c = call(over(22, [A, C]), coreBroke(A), coreBroke(C)), t = response([c]); t.response.meta.logMessages = logsOf([c], [500n, 700n]) as never;
+    s.land(t, [[A, 0n], [C, 0n]]); s.node.late = late;
+    for (let i = 0; i < 3; i++) await s.indexer.pass(); // the end of the first full read opens the told ones again
+    expect([s.closes(t), s.told(t)]).toEqual([[[C.wallet, "long", "700"]], [A.pfl]]);
+  });
+
+  it("a position that has just turned: the close after it has the side and the size of now, not those of the late answer", async () => {
+    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
+    s.trade(A, 500n); await s.indexer.pass();
+    s.trade(A, -900n); s.node.late = true; await s.indexer.pass();
+    const c = call(over(22, [A]), coreBroke(A)), t = s.land(response([c]), [[A, 0n]]); t.response.meta.logMessages = logsOf([c], [400n]) as never;
+    await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", "400"]], []]);
+  });
+
+  it("somebody's own Core Op 12, the accounts after it read from a node that is behind the last fill too: told as unknown, no wrong size", async () => {
+    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
+    const first = s.trade(A, 300n); await s.indexer.pass(); s.trade(A, 200n); await s.indexer.pass();
+    const t = response([call(settle(A), coreBroke(A))]); t.response.transaction.message.instructions = [{ ...coreBroke(A), stackHeight: 1 }]; t.response.meta.innerInstructions = [];
+    s.land(t, [[A, 0n]]); s.node.after = { slot: first.response.slot, pos: new Map([[PFL, 300n]]) };
+    await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[], [PFL]]);
+  });
+
+  it("an older transaction that is read again does not make an answer from before the last change good", () => {
+    const s = service([A]), touched = (slot: number) => (s.indexer as any).touched({ unresolved: [{ rowWritten: false, scope: { portfolios: [PFL] } }], events: [] }, slot);
+    touched(9); touched(5);
+    expect((s.indexer as any).dirty.get(PFL)).toBe(9);
+  });
+
+  it("such an answer is asked for again in the next pass", async () => {
+    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
+    s.trade(A, 500n); s.node.late = true; await s.indexer.pass();
+    const snap = () => s.store.db.prepare("SELECT slot FROM pfl_snap WHERE portfolio=?").all(PFL).length;
+    expect(snap()).toBe(0);
+    await s.indexer.pass();
+    expect(snap()).toBe(1);
+  });
+});
+
+describe("a row's key comes from the call, not from which of the others could be read", () => {
+  it.each([["through the pool", (s: Seat) => vsPool(s, false, 9n, 60_000_000n)], ["by Core Op 12", coreBroke]] as const)("%s: the second of two seats has the same keys whether the first one's wallet is known or not", (_n, how) => {
+    const C = more(), t = built(call(over(22, [A, C]), how(A), how(C)), call(over(22, [B]), how(B)));
+    const states: StateReader = (k) => { const s = [A, B, C].find((x) => x.pfl === k); return s ? { pre: portfolio(s.seat, 500n), post: portfolio(s.seat, 0n) } : k === MARKET ? { pre: marketBytes(), post: marketBytes() } : undefined; };
+    const keys = (look: ReturnType<typeof lookup>) => { const d = decode(t, look, states); return [B, C].map((s) => [d.trades.filter((x) => x.trader === s.wallet).map((x) => x.leg_index), d.events.filter((e) => e.actor === s.wallet).map((e) => [e.kind, e.ix_index, e.inner_index])]); };
+    const all = keys(lookup(A, B, C));
+    expect(all.flat(2).length).toBeGreaterThan(3);
+    expect(keys(lookup(B, C))).toEqual(all);
+  });
+
+  it("one Core Op 12 over two markets: two rows, each with its own key", () => {
+    const two = (qty: bigint) => { const b = portfolio(SEAT, qty), l = RwPflOff.headerSize, st = RwPflOff.legStride; b.copyWithin(l + st, l, l + st); if (qty > 0n) b.set(new PublicKey(MARKET2).toBytes(), l + st + RwLegOff.market); return b; };
+    const t = built(call({ accounts: ["w"], data: [99] })), one = { programId: F.core, accounts: [F.dex, PFL, MARKET, MARKET2], data: Uint8Array.from([12]), inner: [] }; t.instructions = [{ programId: F.riskController, accounts: ["w"], data: Uint8Array.from([99]), inner: [one] }] as never;
+    const d = decode(t, lookup(A), (k) => (k === PFL ? { pre: two(500n), post: two(0n) } : k === MARKET || k === MARKET2 ? { pre: marketBytes(), post: marketBytes() } : undefined));
+    expect(d.trades.map((x) => [x.slab_address, x.leg_index])).toEqual([[MARKET, 1000], [MARKET2, 1001]]);
+    expect(new Set(d.events.filter((e) => e.kind === "liquidation").map((e) => `${e.ix_index} ${e.inner_index}`)).size).toBe(2);
+  });
+
+  it("a new database that learns a seat's wallet only after its first full read: both seats of the close have one row", async () => {
+    const C = more(), s = service([A, C]), of = (x: Seat) => s.store.db.prepare("DELETE FROM seats WHERE seat=?").run(x.seat);
+    s.trade(C, 700n); s.trade(A, 500n); of(A);
+    const t = s.land(response([call(over(22, [A, C]), vsPool(A, false, 500n, 60_000_000n), vsPool(C, false, 700n, 60_000_000n))]), [[A, 0n], [C, 0n]]);
+    await s.indexer.pass();
+    expect(s.closes(t)).toEqual([[C.wallet, "long", "700"]]);
+    seatsKnown(s.store, A);
+    await s.indexer.pass(); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "long", "500"], [C.wallet, "long", "700"]], []]);
+  });
+
+  it("several markets in one Core Trade, one without a price that can be read: the others keep their keys", () => {
+    const d = Buffer.alloc(37); d[0] = 11; [[5n, 0n], [7n, 60_000_000n]].forEach(([q, p], i) => { d.writeBigUInt64LE(q, 3 + 18 * i); d.writeBigUInt64LE(p, 11 + 18 * i); });
+    const t = built(call({ accounts: ["w"], data: [99] })); const one = { programId: F.core, accounts: [F.dex, A.pfl, B.pfl, A.wallet, B.wallet, MARKET, MARKET2], data: Uint8Array.from(d), inner: [] }; t.instructions = [one, { ...one }] as never;
+    const legs = (states: StateReader) => decode(t, lookup(), states).trades.map((x) => [x.slab_address, x.leg_index]);
+    expect(legs((k) => (k === MARKET ? { pre: marketBytes(), post: marketBytes() } : undefined))).toEqual([[MARKET, 0], [MARKET2, 1], [MARKET, 2], [MARKET2, 3]]);
+    expect(legs(none)).toEqual([[MARKET2, 1], [MARKET2, 3]]);
+  });
+});

@@ -1243,7 +1243,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];

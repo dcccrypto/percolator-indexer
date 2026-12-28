@@ -167,7 +167,7 @@ export class Indexer {
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
   private readonly peeked = new Set<string>();
   /** portfolios whose positions changed: their snapshot is read after the pass */
-  private readonly dirty = new Set<string>();
+  private readonly dirty = new Map<string, number>(); // with the slot of the change
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
@@ -233,7 +233,7 @@ export class Indexer {
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
-          if (market) this.touched(d);
+          if (market) this.touched(d, info.slot);
         } });
       if (market) await this.readDirty();
       if (peek) return r;
@@ -313,21 +313,23 @@ export class Indexer {
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
-  private touched(d: LeanDecoded): void {
+  private touched(d: LeanDecoded, slot: number): void {
+    const add = (p: string) => { this.dirty.set(p, Math.max(slot, this.dirty.get(p) ?? 0)); this.o.market!.data.forgetSnapshot(p); };
     // a fill that could not be read moved positions all the same
-    for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
+    for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) add(p);
     for (const e of d.events) {
       if (e.kind !== "fill" && e.kind !== "liquidation" && e.kind !== "dead_leg_cleared") continue;
       const x = e.detail as Record<string, unknown>;
-      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio]) if (typeof p === "string") { this.dirty.add(p); this.o.market!.data.forgetSnapshot(p); }
+      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio]) if (typeof p === "string") add(p);
     }
   }
   private async readDirty(): Promise<void> {
-    const keys = [...this.dirty].slice(0, 100);
+    const keys = [...this.dirty.keys()].slice(0, 100);
     if (!keys.length) return;
     try {
       const res = await this.accounts(keys);
-      res.value.forEach((a, i) => { if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) this.o.market!.data.saveSnapshot(keys[i], res.slot, a.data); this.dirty.delete(keys[i]); });
+      res.value.forEach((a, i) => { if (res.slot > 0 && res.slot < this.dirty.get(keys[i])!) return; // the endpoint is behind the change: asked again in the next pass
+        if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) this.o.market!.data.saveSnapshot(keys[i], res.slot, a.data); this.dirty.delete(keys[i]); });
     } catch (e) { this.log(`portfolio read failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); }
   }
 
@@ -373,6 +375,7 @@ export class Indexer {
       const before = readRwPortfolio(pre), after = readRwPortfolio(post);
       if (!pre || !before || !after) { states.delete(p); continue; }
       if (before.legs.some((l) => after.legs.some((x) => x.market === l.market && x.side !== SIDE.FLAT))) {
+        if (now.slot > 0 && now.slot < tx.slot) { states.delete(p); continue; } // the endpoint has not seen this transaction yet: that position is an old one
         const newest = (await this.rpc("getSignaturesForAddress", [p, { limit: 1, commitment: COMMITMENT }])) as Array<{ signature: string }>;
         if (newest[0]?.signature !== tx.signature) { states.delete(p); continue; }
       }
