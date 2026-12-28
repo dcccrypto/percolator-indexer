@@ -60,6 +60,8 @@ describe("a file of another decoder is refused, and nothing is written to it", (
     fs.unlinkSync(left); const before = bytes(left);
     expect(() => new LocalLeanStore(left)).toThrow(REFUSED);
     expect(bytes(left)).toEqual(before);
+    fs.writeFileSync(left, ""); expect(() => new LocalLeanStore(left)).toThrow(REFUSED); // also with an empty file in its place
+    expect(bytes(left)["x.sqlite-wal"]).toBe(before["x.sqlite-wal"]);
   });
 
   it("something that is no database", () => {
