@@ -128,7 +128,7 @@ async function life(seed: number, honest: boolean) {
   };
 
   // ---------------------------------------------------------------- the indexer
-  const store = new LocalLeanStore(":memory:"); let indexer!: Indexer, runs = false; const first = new Map<string, { i: number; size: string | null }>();
+  const store = new LocalLeanStore(":memory:"); let indexer!: Indexer, runs = false; const first = new Map<string, number>();
   store.db.prepare("INSERT INTO markets (slab_address,status,row) VALUES (?,'active',?)").run(MARKET, JSON.stringify({ slab_address: MARKET }));
   store.deps().rememberSeats!(seats.map(({ seat, wallet }) => ({ seat, wallet })));
   for (const s of seats) store.db.prepare("INSERT INTO lean_events VALUES (?,0,0,'portfolio_open',NULL,?,?,NULL,?,NULL,'{}')").run(`open${s.pfl}`, s.seat, s.pfl, S0 - 1);
@@ -153,7 +153,7 @@ async function life(seed: number, honest: boolean) {
         if (whole) count(`${t.how}${t.cut ? " cut" : lost ? " answered without its line" : ""}: ${r.size === null ? "no size" : "size"}`);
       }
     }
-    for (const r of store.db.prepare("SELECT rowid i, size, tx_signature || ' ' || leg_index k FROM trades").all() as any[]) { const was = first.get(r.k); if (was && was.i !== r.i && !(was.size === null && r.size !== null)) wrong.push(`seed ${seed} ${r.k}: written again and nothing new in it, a client of the stream gets it twice`); first.set(r.k, r); }
+    for (const r of store.db.prepare("SELECT rowid i, tx_signature || ' ' || leg_index k FROM trades").all() as any[]) { if ((first.get(r.k) ?? r.i) !== r.i) wrong.push(`seed ${seed} ${r.k}: written again, a client of the stream gets it twice`); first.set(r.k, r.i); }
     for (const r of store.db.prepare("SELECT tx_signature s, COUNT(*) c FROM trades WHERE is_liquidation=1 GROUP BY 1").all() as any[]) if (r.s !== dead && r.c !== (used.get(r.s) ?? 0)) wrong.push(`seed ${seed} ${r.s}: ${r.c} rows, ${used.get(r.s) ?? 0} closes`);
   };
   const total = 14 + R(16), begin = R(total + 1);

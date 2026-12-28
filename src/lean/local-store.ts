@@ -65,14 +65,14 @@ export class LocalLeanStore {
   /**
    * Re-read of the transactions decoded before the wind-down close existed (market_winddown / dead_leg_cleared events written without owner and size,
    * unresolved_fill markers written without the portfolios they concern). Called by the SERVICE at start-up, i.e. by the process that runs the new code:
-   * drops those event rows and the `seen` marks of their transactions and sets `catchup`, so the next full pass decodes them again (every other writer is idempotent).
+   * drops the wind-down event rows and the `seen` marks of their transactions and sets `catchup`, so the next full pass decodes them again (every other writer is idempotent).
    * The persisted flag `winddown_close_v2` is set by finishReread() only after such a pass ran clean to the end, so an interrupted pass repeats at the next start,
    * whichever process opened the DB first. Returns true when a re-read is (still) pending.
    */
   startReread(): boolean {
     if (this.getMeta("winddown_close_v2") !== null) return false;
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
-    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill') AND json_extract(row,'$.detail.unknown') IS NULL`); // a close that has its row stays told until it is written anew (forgetCloses)
+    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')`); // what is told as unknown stays until its transaction is read (forgetTold)
     if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
     return true;
   }
@@ -110,7 +110,7 @@ export class LocalLeanStore {
   private reopened(portfolio: string, slot: number): void {
     if (this.st("SELECT COUNT(DISTINCT actor) c FROM lean_events WHERE kind='portfolio_open' AND subject=?").get(portfolio)!.c as number < 2) return;
     const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=?";
-    this.st(`DELETE FROM trades WHERE kind='wind_down_close' AND (tx_signature, leg_index) IN (SELECT signature, ${WIND_DOWN_LEG_BASE} + ix_index FROM lean_events WHERE ${clears})`).run(portfolio, slot);
+    this.st(`DELETE FROM trades WHERE kind='wind_down_close' AND (tx_signature, leg_index) IN (SELECT signature, COALESCE(json_extract(row,'$.detail.leg_index'), ${WIND_DOWN_LEG_BASE} + ix_index) FROM lean_events WHERE ${clears})`).run(portfolio, slot);
     this.st(`UPDATE lean_events SET actor=NULL, row=json_set(row,'$.actor',NULL) WHERE ${clears}`).run(portfolio, slot);
   }
   /** the full pass after startReread() ended clean: the re-read is done */
@@ -213,20 +213,29 @@ export class LocalLeanStore {
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
     const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15: rows of an earlier decoder)
-    const closesOf = this.st("SELECT rowid r, leg_index, slab_address, trader, side, size, price, created_at FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
-    const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR kind='dead_leg_cleared' OR (kind='unresolved_fill' AND json_extract(row,'$.detail.op')='Liquidate'))`);
+    const closesOf = this.st("SELECT rowid r, leg_index, slab_address, created_at FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
+    const setT = this.st("UPDATE trades SET trader=?, side=?, size=?, price=?, fee=?, is_liquidation=?, created_at=?, kind=?, row=? WHERE rowid=?");
+    const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR kind='dead_leg_cleared')`), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
+    // told because nothing named the wallet of a seat: read again as soon as one is known
+    const waiting = this.st("DELETE FROM seen WHERE signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)");
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     return {
       positionContext: this.positionContext(),
       walletOfSeat: (seat) => (seatOf.get(seat) as { wallet: string } | undefined)?.wallet ?? null,
-      rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) this.nameSeats(s.seat); },
+      rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) { this.nameSeats(s.seat); if (waiting.run(s.seat).changes) this.setMeta("named", s.seat); } },
       transaction: (fn) => this.transaction(fn),
       forgetCloses: (sig, now) => {
-        for (const o of closesOf.all(sig) as any[]) if (!now.some((t) => t.leg_index === o.leg_index && t.slab_address === o.slab_address && t.trader === o.trader && t.side === o.side && (t.size === null ? null : String(t.size)) === o.size && t.price === o.price && (t.created_at ?? null) === o.created_at)) bump(Number(dropT.run(o.r).changes)); // the same row stays the very row: a client of the stream gets it once
+        for (const o of closesOf.all(sig) as { r: number; leg_index: number; slab_address: string; created_at: string | null }[]) {
+          const t = now.find((x) => x.leg_index === o.leg_index && x.slab_address === o.slab_address);
+          if (!t) { bump(Number(dropT.run(o.r).changes)); continue; }
+          const at = t.created_at ?? o.created_at ?? undefined; // in place: the row keeps its number, so a client of the stream gets it once
+          bump(Number(setT.run(t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, at ?? null, t.kind ?? null, json({ ...t, created_at: at }), o.r).changes));
+        }
         dropE.run(sig);
       },
+      forgetTold: (sig) => { dropU.run(sig); },
       insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,
       insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => bump(Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes)) > 0),

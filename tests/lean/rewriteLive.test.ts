@@ -60,11 +60,11 @@ describe("the recorded scenario, followed live", () => {
     const trades = store.trades({ limit: 100 }) as any[];
     expect(new Set(trades.map((t) => `${t.tx_signature}/${t.leg_index}/${t.slab_address}`)).size).toBe(trades.length);
     const liquidations = store.events({ kind: "liquidation", limit: 10 }) as any[];
-    // Core logs nothing about either: no size
-    expect(liquidations.map((e) => [e.detail.mode, e.amount]).sort()).toEqual([["broke", null], ["takeover", null]]);
-    // 10 fills can be read; the one Op 11 "at the mark" cannot without the state before it
-    expect(trades.length).toBe(10);
-    expect((store.events({ kind: "unresolved_fill", limit: 10 }) as any[]).map((e) => [e.detail.op, e.detail.unknown])).toEqual(expect.arrayContaining([["Trade", undefined], ["Liquidate", ["size"]], ["Liquidate", ["size"]]]));
+    // a Core Op 12 that a wallet sent itself and a takeover: they name no wallet of the loser, so they have no row and are told
+    expect(liquidations).toEqual([]);
+    // 8 fills can be read; the one Op 11 "at the mark" cannot without the state before it
+    expect(trades.length).toBe(8);
+    expect((store.events({ kind: "unresolved_fill", limit: 10 }) as any[]).map((e) => [e.detail.op, e.detail.unknown])).toEqual(expect.arrayContaining([["Trade", undefined], ["Liquidate", ["row"]], ["Liquidate", ["row"]]]));
 
     const { markets } = data.stats(indexer.complete());
     const three = (store.events({ kind: "market_created", limit: 10 }) as any[]).map((e) => e.slab_address).find((m) => m !== W.markets.one && m !== W.markets.two);

@@ -362,7 +362,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     }
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
     // the controller writes one line for each seat, in the order of its calls: the k-th line is the k-th Core Op 12's
-    const line = c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && x.ix.data[0] === l.ix.data[0]).indexOf(l)];
+    const line = c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && programs.core.has(x.ix.programId) && x.ix.data[0] === l.ix.data[0]).indexOf(l)];
     const size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty : null;
     closeRow(l, n, { portfolio, market, trader: wallet, size, detail: { dex, mode: "broke", via: "CloseUnder", seat } });
   }

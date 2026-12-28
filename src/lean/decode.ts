@@ -68,7 +68,7 @@ import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, Lea
 const E6 = 1_000_000;
 /** trades.leg_index of a liquidation row: the v2.2 marker convention (services/v22LogEvents.ts `liquidationMarkers`). */
 const LIQ_LEG_BASE = 1000;
-/** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction) */
+/** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction), + the top-level instruction, + 1000 for each clear before it there */
 export const WIND_DOWN_LEG_BASE = 100_000;
 /** lean_events.inner_index of a `fill` event: one instruction (a k-leg TradeWithMatcher) holds k fills, so the fill ordinal is the key
  *  (same idea as v22FillEvents.LOG_EVENT_INNER_BASE: it cannot collide with a real inner-instruction position). */
@@ -263,7 +263,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const holderOf = (l: Loc, owner: string): string => {
     if (!rw) return owner;
     const known = out.seats.find((x) => x.seat === owner)?.wallet ?? walletOfSeat?.(owner);
-    if (known) return known;
+    if (known) { if (!out.seats.some((x) => x.seat === owner)) out.seats.push({ seat: owner, wallet: known }); return known; } // kept, and earlier rows under the seat go under the wallet
     const rcProgram = programs.riskController?.values().next().value;
     if (rcProgram && !PublicKey.isOnCurve(new PublicKey(owner).toBytes())) unresolved(l, "Seat", `the owner ${owner} is a program address with no wallet on record: the row names the owner`, true, { seat: { address: owner, rcProgram } });
     return owner;
@@ -1018,12 +1018,14 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         evidence = sync ? "fills_net+evt_sync" : "fills_net";
       }
     }
+    // several clears in one instruction: the first keeps the number that a clear alone has
+    const nth = locs.filter((x) => x.ixIndex === l.ixIndex && x.seq < l.seq && isCore(x) && x.ix.data[0] === CORE_OP.ClearDeadLeg).length, leg = WIND_DOWN_LEG_BASE + l.ixIndex + 1000 * nth;
     event(l, "dead_leg_cleared", {
       slab_address: a[1],
       subject: a[2],
       actor: owner,
       amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
-      detail: { dex: a[0], side, wind_down: windDown, ...(evidence ? { size_evidence: evidence } : {}) },
+      detail: { dex: a[0], side, wind_down: windDown, ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
     });
     if (windDown && size !== null && side !== null && owner) {
       out.trades.push({
@@ -1035,7 +1037,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         fee: 0,
         tx_signature: tx.signature,
         asset_index: 0,
-        leg_index: WIND_DOWN_LEG_BASE + l.ixIndex,
+        leg_index: leg,
         is_liquidation: false,
         size_provenance: "legacy_unverified",
         created_at: blockTime ?? undefined,

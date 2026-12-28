@@ -32,8 +32,10 @@ export interface LeanRecorderDeps {
   /** the wallet of a RiskController seat recorded earlier, and the writer that records one (the local store); without them only the seats of one ingest pass are known */
   walletOfSeat?: SeatLookup;
   rememberSeats?: (seats: readonly SeatOwner[]) => void;
-  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. Row, event and what is told as unknown change together; a row that is in `now` as it stands stays */
+  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. A row that is in `now` changes in place */
   forgetCloses?: (signature: string, now: readonly IndexerTradeRow[]) => void;
+  /** drop what an earlier reading of this transaction told as unknown: the new reading tells everything that is still unknown */
+  forgetTold?: (signature: string) => void;
 }
 
 export interface RecordLeanResult {
@@ -74,6 +76,8 @@ export async function recordLeanTransaction(
   // A fill in the same transaction as the market's creation is fine (markets go first); otherwise the caller says what it knows.
   const isKnown = (slab: string) => known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true);
   const trades = decoded.trades.filter((t) => isKnown(t.slab_address));
+  // only by a reading that has something to say about its fills, and whose rows are written
+  if (trades.length === decoded.trades.length && (trades.length || decoded.events.some((e) => e.kind === "unresolved_fill"))) deps.forgetTold?.(tx.signature);
   const written = trades.length ? await deps.insertTradeRows(trades) : [];
   const eventsWritten = await deps.insertLeanEvents(decoded.events);
   if (decoded.lpVaultEvents.length) await deps.upsertLpVaultEvents(CURRENT_NETWORK, decoded.lpVaultEvents);

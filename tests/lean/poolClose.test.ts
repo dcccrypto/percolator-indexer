@@ -435,7 +435,7 @@ describe("a broke seat's close through the service", () => {
       log(a); await s.indexer.pass([F.dex], order.startsWith("ahead")); expect([order, now()]).toEqual([order, is(a === "whole" ? "500" : null)]);
       const was = id(); log(b); if (!order.startsWith("ahead")) { s.store.db.prepare("DELETE FROM seen WHERE signature=?").run(t.signature); s.indexer.behind = true; }
       await s.indexer.pass(); const end = is(a === "whole" || b === "whole" ? "500" : null); expect([order, now()]).toEqual([order, end]);
-      if (a === "whole" || b !== "whole") expect(id()).toEqual(was); // nothing new is known: the very row
+      expect(id()).toEqual(was); // the very row, also with its size
       await s.indexer.pass(); await s.indexer.pass(); expect([order, now()]).toEqual([order, end]);
     }
   });
