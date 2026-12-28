@@ -377,7 +377,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown"> = {}) =>
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown" | "proven"> = {}) =>
     out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
@@ -1411,7 +1411,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       actor: null,
       subject: null,
       amount: null,
-      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}) },
+      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}), ...(u.proven ? { proven: u.proven } : {}) },
       slot: tx.slot,
       block_time: blockTime,
     });

@@ -145,6 +145,8 @@ export interface LeanUnresolved {
   rowWritten: boolean;
   /** a close by Core Op 12 / 15: "size" = it has its row, without a size; "row" = it has none. It is no trade, so no volume is missing by it */
   unknown?: string[];
+  /** the size that this reading (or an earlier one) proves for the close that has no row yet, and the row's number: kept with what is told, for the reading that knows the wallet */
+  proven?: { leg_index: number; size: string };
   /** what the unproven instruction may have moved (rewrite-v1; older rules read it from the account positions) */
   scope?: { slab: string | null; portfolios: string[] };
   /** a matcher trade that needs the matcher's account: the ingest may read it (see ingest.ts) */

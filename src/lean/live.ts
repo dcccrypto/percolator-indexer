@@ -214,8 +214,8 @@ export class Indexer {
 
   /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
   private get ahead() {
-    const d = this.o.store.deps(), cleared = this.o.store.db.prepare("SELECT 1 FROM trades WHERE tx_signature=? AND kind='wind_down_close' LIMIT 1");
-    return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => { if (!cleared.get(sig)) d.forgetCloses!(sig, now); } }; // a wind-down close that the pass has written already stays
+    const d = this.o.store.deps();
+    return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => d.forgetCloses!(sig, now, true) };
   }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
@@ -254,7 +254,7 @@ export class Indexer {
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
   }
 
-  /** the wallet of a seat became known: the transactions that were told as unknown for want of it are unseen again (rememberSeats), and only a full pass reaches them */
+  /** something came that an earlier transaction waited for, the wallet of a seat (rememberSeats) or what a dead-leg clear is worked out from (insertLeanEvents): those transactions are unseen again, and only a full pass reaches them */
   private readWaiting(): void {
     const { store } = this.o; if (store.getMeta("named") === null) return;
     store.setMeta("catchup", new Date().toISOString()); store.deleteMeta("named"); this.behind = true;
@@ -267,7 +267,10 @@ export class Indexer {
     const prev = this.failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? this.now();
     this.failures.set(f.signature, { n, since });
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);
-    if (n >= maxFails && this.now() - since >= giveUpMs) {
+    // one that is on record and was only to be read again: what is told of it stays, and newer ones do not wait for it for long
+    if (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature)) {
+      store.markSeen(f.signature, 0); this.failures.delete(f.signature); this.log(`${f.signature} is not read again after ${n} passes: ${f.error.slice(0, 120)}`);
+    } else if (n >= maxFails && this.now() - since >= giveUpMs) {
       store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); store.setMeta("lastSkip", String(this.now())); this.failures.delete(f.signature);
       this.log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`);
     }

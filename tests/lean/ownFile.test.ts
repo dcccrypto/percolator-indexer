@@ -34,7 +34,7 @@ describe("one rule: a file with this decoder's mark is opened, a path where noth
     nothing: () => {},
     "an empty file": (f) => fs.writeFileSync(f, ""),
     "our file": made((f) => own(f).db), "our file, its last rows in the -wal": made((f) => own(f).db, false),
-    "another mark": made((f) => { const { db } = own(f); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }), "another mark in the -wal": made((f) => { const s = own(f), { db } = s; db.exec("PRAGMA wal_checkpoint; PRAGMA wal_autocheckpoint=0"); s.setMeta("long", "x".repeat(3 << 20)); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }, false),
+    "another mark": made((f) => { const { db } = own(f); db.exec("UPDATE meta SET v='1' WHERE k='decoder'"); return db; }), "another mark in the -wal": made((f) => { const s = own(f), { db } = s; db.exec("PRAGMA wal_checkpoint; PRAGMA wal_autocheckpoint=0"); s.setMeta("long", "x".repeat(3 << 20)); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }, false),
     "no mark": made((f) => { const { db } = own(f); db.exec("DELETE FROM meta WHERE k='decoder'"); return db; }),
     "66326597's": made(older), "66326597's, all of it in the -wal": made(older, false), "66326597's with Litestream's tables": made((f) => { const db = older(f); db.exec(LITE); return db; }),
     "another program's": made((f) => { const db = new DatabaseSync(f); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE notes (a); INSERT INTO notes VALUES (1)"); return db; }), "no database": (f) => fs.writeFileSync(f, "notes ".repeat(2000)),
@@ -170,6 +170,6 @@ describe("its own file", () => {
   it("the mark belongs to what the decoder writes: change it with that", () => {
     const hash = createHash("sha256"); for (const f of ["decode", "decodeRewrite", "events", "ingest", "local-store", "tx", "seats", "layout", "propAmm", "live", "marketData", "../services/leanRecorder"]) hash.update(fs.readFileSync(path.join(ROOT, `src/lean/${f}.ts`)));
     // Is this red, then one of these files is not what it was. Do rows or tables come out otherwise? Then DECODER gets a new number, and files made before are refused. Then the new hash goes here.
-    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "e611e756defd8554"]);
+    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["2", "c55959825f327508"]);
   });
 });
