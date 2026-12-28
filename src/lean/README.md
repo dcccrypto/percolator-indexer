@@ -114,8 +114,9 @@ catching up may stay unresolved. Under CloseUnder the controller logs the size i
 liquidation has cut, the account's units are more. With a log that is cut before that line, or missing, it stays unresolved.
 Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null` and the market's 24 h volume says unknown: when the price
 was moved between the close and the next read (without the websocket often, after a gap mostly), or in the very slot of the close.
-Not covered: a transaction that was already "confirmed" is taken back by a fork. If that was the close itself (it lands again in a later slot) or a crank before it, the row can keep a price of the state that
-was taken back, and nothing says so. The same holds for a node that shows an account in the middle of a slot.
+Not covered, and nothing says so: a fork past "confirmed". A signature is read once, at "confirmed", and its rows stay as they were read then. If such a transaction is taken back, every one of its rows can be wrong:
+one too many (it never lands again, or fails then), one missing (it had failed at first), or with the old price or size (it lands again later). The price of a liquidation (Core Op 12) and the candles can also come from a slot
+that was only read and then dropped. Reading at "finalized" would end that, about 13 s later. A node that shows an account in the middle of a slot can give such a price too.
 A database written by a decoder from before this has such rows with sizes and prices that were not proven. They are not repaired: start with a new `--db` file (step 2 of the switch), the history is read again from the chain.
 
 ### The read path (data-path-1224)
