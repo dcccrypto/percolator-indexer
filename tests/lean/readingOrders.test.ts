@@ -446,4 +446,98 @@ describe("one transaction read twice, late, or in another order", () => {
     expect(trades).toHaveLength(0);
     expect(st.volume24hE6).toBeNull();
   });
+
+  // a wound-down market where `s` has bought `size` contracts, all of it on record
+  const at = new Date(BLOCK * 1000).toISOString();
+  const event = (w: ReturnType<typeof makeWorld>, sig: string, kind: string, market: string | null, actor: string | null, subject: string | null, amount: string | null, slot: number, row: unknown = {}, inner = 0) =>
+    w.store.db.prepare("INSERT INTO lean_events VALUES (?,0,?,?,?,?,?,?,?,?,?)").run(sig, inner, kind, market, actor, subject, amount, slot, at, JSON.stringify(row));
+  const windDown = (w: ReturnType<typeof makeWorld>) => { event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10); event(w, "wd", "market_winddown", MARKET, null, null, null, S0 - 5); };
+  const bought = (w: ReturnType<typeof makeWorld>, s: Seat, size: string) => {
+    w.store.db.prepare("INSERT INTO trades (tx_signature,leg_index,slab_address,trader,side,size,price,fee,is_liquidation,created_at,kind,row) VALUES (?,0,?,?,'long',?,60,0,0,?,NULL,'{}')").run(`f_${s.pfl}`, MARKET, s.wallet, size, at);
+    event(w, `f_${s.pfl}`, "fill", MARKET, s.wallet, s.pfl, size, S0 - 8, { detail: { fill_ordinal: 0 } }, 1_000_000);
+  };
+
+  it("a seat account that names a wallet from which the seat's address does not come: the clear stays under the seat, and that wallet is not kept", async () => {
+    const w = makeWorld({ complete: true });
+    const A = mkSeat(), B = mkSeat();
+    windDown(w); bought(w, A, "300"); event(w, "op", "portfolio_open", null, A.seat, A.pfl, null, S0 - 10);
+    w.liveAccounts.set(A.seat, { owner: F.riskController, data: seatBytes({ ...A, wallet: B.wallet }) });
+    const { sig } = w.land([{ top: ix(F.core, [MARKET, A.pfl], [13], 1) }], null, [F.dex]);
+    await w.makeIndexer().pass();
+    expect(w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=?").all(sig)).toEqual([{ trader: A.seat }]);
+    expect(w.store.db.prepare("SELECT wallet FROM seats").all()).toEqual([]);
+  });
+
+  it("a size that an older decoder wrote beside a side and a price is not proven: read again without the log, it is unknown and told", async () => {
+    const w = makeWorld({ complete: true });
+    const A = mkSeat();
+    w.store.deps().rememberSeats!([{ seat: A.seat, wallet: A.wallet }]);
+    const { sig } = w.land([{ top: over(22, [A]), inner: [core12(A)] }], ["Log truncated"]);
+    w.store.db.prepare("INSERT INTO trades (tx_signature,leg_index,slab_address,trader,side,size,price,fee,is_liquidation,created_at,kind,row) VALUES (?,1000,?,?,'long','999',60,0,1,?,NULL,'{}')").run(sig, MARKET, A.wallet, at);
+    await w.makeIndexer().pass();
+    expect(w.store.db.prepare("SELECT leg_index, trader, side, size, price FROM trades WHERE tx_signature=?").all(sig)).toEqual([{ leg_index: 1000, trader: A.wallet, side: null, size: null, price: null }]);
+    expect(w.store.db.prepare("SELECT json_extract(row,'$.detail.unknown') u FROM lean_events WHERE signature=? AND kind='unresolved_fill'").all(sig)).toEqual([{ u: '["size"]' }]);
+  });
+
+  it("a new file whose second reading knows that somebody else opened the address after the clear: the clear keeps its row", async () => {
+    const w = makeWorld({ complete: false });
+    const A = mkSeat(), B = { ...mkSeat(), pfl: A.pfl };
+    event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10); bought(w, A, "300");
+    w.land([openSeatTx(A)], null);
+    w.land([{ top: ix(F.core, [MARKET, key()], [14], 1) }], null, [F.dex]);
+    const { sig } = w.land([{ top: ix(F.core, [MARKET, A.pfl], [13], 1) }], null, [F.dex]);
+    w.land([openSeatTx(B)], null);
+    const ixer = w.makeIndexer();
+    await ixer.pass();
+    await ixer.pass();
+    expect(w.store.db.prepare("SELECT trader, size FROM trades WHERE tx_signature=?").all(sig)).toEqual([{ trader: A.wallet, size: "300" }]);
+  });
+
+  it("what a later reading does not name: a close by Core loses its row, the row of a Core Trade stays", () => {
+    const w = makeWorld({ complete: true });
+    for (const leg of [0, 1000]) w.store.db.prepare("INSERT INTO trades (tx_signature,leg_index,slab_address,trader,size,row) VALUES ('t',?,?,'w','5','{}')").run(leg, MARKET);
+    w.store.deps().forgetCloses!("t", []);
+    expect(w.store.db.prepare("SELECT leg_index FROM trades WHERE tx_signature='t'").all()).toEqual([{ leg_index: 0 }]);
+  });
+
+  it("the wallet of a seat becomes known, in a pass or in a peek: the figures are not whole until the closes that waited for it are read again", async () => {
+    for (const peek of [false, true]) {
+      const w = makeWorld({ complete: true });
+      const A = mkSeat();
+      const open = w.land([openSeatTx(A)], null, [LAUNCHER]);
+      w.hidden.add(open.sig);
+      const { sig } = w.land([{ top: settle(A), inner: [vsPool(A, false, 500n)] }], null);
+      const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=?").all(sig);
+      await ixer.pass();
+      expect(rows()).toEqual([]);
+      // more seen transactions above it than a steady pass lists
+      for (let i = 0; i < 120; i++) { const t = w.land([{ top: ix(key(), [F.dex], [1], 1) }], null); w.store.markSeen(t.sig, t.slot); }
+      expect(ixer.complete()).toBe(true);
+      w.hidden.delete(open.sig);
+      if (peek) { w.txs.push(...w.txs.splice(0, 1)); await ixer.pass([LAUNCHER], true); }
+      else { w.txs.push(...w.txs.splice(0, 1)); await ixer.pass(); }
+      expect(ixer.complete()).toBe(false);
+      await ixer.pass();
+      expect(rows()).toEqual([{ trader: A.wallet }]);
+      expect(ixer.complete()).toBe(true);
+    }
+  });
+
+  it("two clears in one instruction, then a late opening of the second portfolio by somebody else: only the second row goes", async () => {
+    const w = makeWorld({ complete: true });
+    const A = mkSeat(), B = mkSeat(), C = { ...mkSeat(), pfl: B.pfl };
+    w.store.deps().rememberSeats!([{ seat: A.seat, wallet: A.wallet }, { seat: B.seat, wallet: B.wallet }]);
+    windDown(w);
+    for (const s of [A, B]) { bought(w, s, "300"); event(w, `op_${s.pfl}`, "portfolio_open", null, s.seat, s.pfl, null, S0 - 10); }
+    const late = w.land([openSeatTx(C)], null);
+    w.hidden.add(late.sig);
+    const { sig } = w.land([{ top: ix(key(), [MARKET, A.pfl, B.pfl], [1], 1), inner: [ix(F.core, [MARKET, A.pfl], [13], 2), ix(F.core, [MARKET, B.pfl], [13], 2)] }], null, [F.dex]);
+    const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=? ORDER BY leg_index").all(sig);
+    await ixer.pass();
+    expect(rows()).toEqual([{ trader: A.wallet }, { trader: B.wallet }]);
+    w.hidden.delete(late.sig);
+    w.txs.push(...w.txs.splice(0, 1)); // the listing has it on top
+    await ixer.pass();
+    expect(rows()).toEqual([{ trader: A.wallet }]);
+  });
 });
