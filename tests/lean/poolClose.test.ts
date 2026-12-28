@@ -292,6 +292,13 @@ describe("through the ingest and the store", () => {
     expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { op: "Liquidate", portfolios: [B.pfl] } }]);
   });
 
+  it("a Core Trade that cannot be read is told as unknown, also when the same portfolio has a stored liquidation in that transaction", async () => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A);
+    const t = response([call(over(22, [A]), vsPool(A, true, 9n, 0n))]); old(store, t.signature, "liquidation", WALLET, PFL, { mode: "broke" });
+    await pass(store, chain([t]).rpc);
+    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { op: "Trade", portfolios: [PFL, LP] } }]);
+  });
+
   it("a forced close in a market that takes no fee: its fee is known, 0", async () => {
     const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A);
     const r = await pass(store, chain([response([call(over(22, [A]), vsPool(A, false, 9n, 60_000_000n))])], { [MARKET]: { owner: F.core, data: [Buffer.from(marketBytes()).toString("base64"), "base64"] } }).rpc);
