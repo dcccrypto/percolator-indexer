@@ -63,11 +63,11 @@ Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL
 ## The rewritten Core (`coreRules: "rewrite-v1"`)
 Older stacks are served as before. A rewrite stack gets its own instance: own database file, own port, own manifest. A database holds one
 Core, one Dex and one cluster; the service refuses to start on another's. It is written by one version of the decoder only (`DECODER` in `local-store.ts`, `meta.decoder` in the file):
-a file with tables that has no such mark, or another one, is refused at the start with one sentence and exit code 1, and stays as it is; so is a `-wal` whose file was moved away. SQLite may make the `-shm` beside a `-wal` anew, as for any reader.
+a file with tables (other than those of Litestream) that has no such mark, or another one, is refused at the start with one sentence and exit code 1, and stays as it is; so is a `-wal` whose file was moved away. SQLite may make the `-shm` beside a `-wal` anew, as for any reader.
 A missing or empty file is made new, tables and mark in one transaction. So a version that writes rows otherwise needs a new file:
 
 1. Start it beside the running one, with a new `--db` and another port. It reads the whole history from the chain (devnet, 20,790 transactions: 18 minutes).
-2. When its `/health` says `ok`, send the readers there and stop the old one. Do not move, copy over or delete the old file. Going back is the old version with the old file.
+2. When its `/health` says `ok`, send the readers there and stop the old one. Do not move, copy over or delete the old file. Going back is the old version with the old file, never with the new one: versions from before the mark do not look for it and would write into it.
 3. Only what was sampled while the old one ran is not in the new file, because the chain does not keep it: candles, the prices and funding in them, and the 24 h high, low and change that come from them. They begin when the new one starts, and the funding paid over 8 h is `null` until it has run for 8 h, so start it early.
 
 ### Start a second instance

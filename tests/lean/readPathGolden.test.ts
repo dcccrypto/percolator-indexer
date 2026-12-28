@@ -3,6 +3,7 @@
  * and every table and every API answer must equal what the code BEFORE the read-path work produced (tests/lean/fixtures/readpath-golden.json, made by
  * bench/data-path/golden-gen.ts on commit 0f4c84f). Additive fields (markAgeMs, indexedAt) and key order are ignored.
  * Renewed in #597: a close by Core Op 12 / 15 (the takeover, and the liquidation that a wallet sent itself) names no wallet of the loser, so it has no row and no liquidation event now, only an unresolved_fill that says so. Nothing else moved.
+ * And once more in #597: the table `meta` has one row more, the mark of the decoder that made the file (local-store.ts, `DECODER`). No other table and no answer moved.
  * A change that moves a row or an answer on purpose must regenerate the file in the same commit and say why.
  */
 import fs from "node:fs";

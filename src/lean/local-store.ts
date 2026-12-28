@@ -20,7 +20,7 @@ export const DECODER = "1";
 
 /**
  * A file that another decoder wrote is refused, and it and its -wal stay as they are, byte for byte. With a -wal it is read with it (a kill can leave the file itself half written);
- * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table: a new one.
+ * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table (but for those of Litestream, which copies the file on AWS): a new one.
  */
 function refuseForeign(path: string): void {
   if (path === ":memory:") return;
@@ -31,7 +31,7 @@ function refuseForeign(path: string): void {
     const url = pathToFileURL(path); url.search = log ? "" : "immutable=1";
     const db = new DatabaseSync(url, { readOnly: true });
     try {
-      const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE ?").get(name);
+      const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE ? AND name NOT LIKE '\\_litestream\\_%' ESCAPE '\\'").get(name);
       by = has("%") ? String((has("meta") ? db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v : null) ?? "none") : null;
     } finally { db.close(); }
   }

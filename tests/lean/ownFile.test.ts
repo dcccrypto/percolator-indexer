@@ -30,6 +30,7 @@ describe("a file of another decoder is refused, and nothing is written to it", (
     ["of 66326597 or #596, before its first row", (f) => { const db = older(f); db.exec("DELETE FROM trades; DELETE FROM lean_events; DELETE FROM seen; DELETE FROM seats"); return db; }],
     ["with another mark", (f) => { const { db } = own(f); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }],
     ["without a mark", (f) => { const { db } = own(f); db.exec("DELETE FROM meta WHERE k='decoder'"); return db; }],
+    ["of 66326597 or #596 with the tables of Litestream, as on AWS", (f) => { const db = older(f); db.exec("CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); CREATE TABLE _litestream_lock (id INTEGER)"); return db; }],
     ["of some other program", (f) => { const db = new DatabaseSync(f); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE notes (a); INSERT INTO notes VALUES (1)"); return db; }],
   ];
   it.each(kinds)("%s", (_, make) => {
@@ -70,8 +71,10 @@ describe("a file of another decoder is refused, and nothing is written to it", (
 describe("its own file", () => {
   it("is made where there is none, or an empty one, with its mark, and is opened again", () => {
     const none = path.join(dir(), "x.sqlite"), empty = path.join(dir(), "x.sqlite"), bare = path.join(dir(), "x.sqlite");
+    const copied = path.join(dir(), "x.sqlite"); // Litestream was first
+    { const db = new DatabaseSync(copied); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); CREATE TABLE _litestream_lock (id INTEGER); INSERT INTO _litestream_seq VALUES (1, 1)"); db.close(); }
     fs.writeFileSync(empty, ""); { const db = new DatabaseSync(bare); db.exec("PRAGMA journal_mode=WAL"); db.close(); }
-    for (const f of [none, empty, bare]) for (let n = 0; n < 3; n++) expect(opens(f)).toBe(n);
+    for (const f of [none, empty, bare, copied]) for (let n = 0; n < 3; n++) expect(opens(f)).toBe(n);
   });
 
   it("opens after a kill at any moment of making it: whole or not begun", () => {
@@ -117,6 +120,6 @@ describe("its own file", () => {
   it("the mark belongs to what the decoder writes: change it with that", () => {
     const hash = createHash("sha256"); for (const f of ["decode", "decodeRewrite", "events", "ingest", "local-store"]) hash.update(fs.readFileSync(path.join(ROOT, `src/lean/${f}.ts`)));
     // Is this red, then one of these files is not what it was. Do rows or tables come out otherwise? Then DECODER gets a new number, and files made before are refused. Then the new hash goes here.
-    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "4aa81c8b7e2617bc"]);
+    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "5c5bb970f107a9c7"]);
   });
 });
