@@ -77,15 +77,17 @@ describe("#576 rewrite-v1: the same close in one transaction", () => {
   // nothing in the transaction says what a Core Op 12 closed, and the accounts a node shows do not decide it
   const ctx: PositionContext = { ownsAccount: () => true, ownerOfPortfolio: () => owner.b58, windDownSlot: () => null, netPosition: () => null, heldSide: () => "long" };
   const liq = (): LeanTopIx => ({ programId: core.b58, accounts: [dex.b58, victim.b58, mkt.b58], data: new Uint8Array([RW_CORE_OP.Liquidate]), stackHeight: 1, inner: [] });
-  it("control: one Liquidate reports the close once", () => {
+  const told = { op: "Liquidate", unknown: ["row"], scope: { slab: mkt.b58, portfolios: [victim.b58] } };
+  it("control: one Liquidate that somebody sends directly is told once, and has no row: it names no wallet", () => {
     const d = decodeLeanTransaction(mkTx([liq()]), programs, states, ctx);
-    expect(d.trades.filter((t) => t.is_liquidation).map((t) => [t.trader, t.size, t.side])).toEqual([[owner.b58, null, null]]);
+    expect(d.trades).toEqual([]);
+    expect(d.unresolved).toMatchObject([told]);
   });
-  it("a RefreshLeg of the victim before the Liquidate: the row is still written", () => {
+  it("a RefreshLeg of the victim before the Liquidate: the same", () => {
     const refresh: LeanTopIx = { programId: core.b58, accounts: [dex.b58, victim.b58, mkt.b58], data: new Uint8Array([RW_CORE_OP.RefreshLeg]), stackHeight: 1, inner: [] };
     const d = decodeLeanTransaction(mkTx([refresh, liq()]), programs, states, ctx);
-    expect(d.trades.filter((t) => t.is_liquidation).map((t) => [t.trader, t.size, t.side])).toEqual([[owner.b58, null, null]]);
-    expect(d.unresolved).toMatchObject([{ op: "Liquidate", unknown: ["size"] }]);
+    expect(d.trades).toEqual([]);
+    expect(d.unresolved).toMatchObject([told]);
   });
   it("two Liquidates of the same portfolio: no row, a marker each", () => {
     const d = decodeLeanTransaction(mkTx([liq(), liq()]), programs, states, ctx);
