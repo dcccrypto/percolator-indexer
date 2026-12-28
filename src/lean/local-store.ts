@@ -41,8 +41,9 @@ function realFile(given: string): string {
  * unless it was not begun here and something is beside it that SQLite would delete or write over: a -wal that shows no table, a -journal with somebody's pages, a second name (its -wal would be beside that).
  */
 function refuseForeign(file: string): void {
-  const size = (f: string) => (fs.existsSync(f) ? fs.statSync(f).size : 0), log = size(`${file}-wal`) > 0, held = size(`${file}-journal`) >= 20 && fs.readFileSync(`${file}-journal`).readUInt32BE(16) > 0;
-  const beside = log ? "a -wal" : held ? "a -journal" : size(file) && fs.statSync(file).nlink > 1 ? "a second name" : null;
+  const size = (f: string) => fs.statSync(f, { throwIfNoEntry: false })?.size ?? 0, log = size(`${file}-wal`) > 0;
+  const pages = () => { try { return fs.readFileSync(`${file}-journal`).subarray(16, 20).toString("hex") > "00000000"; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } }; // it can go while we look: another start has just made the file
+  const beside = log ? "a -wal" : pages() ? "a -journal" : size(file) && fs.statSync(file).nlink > 1 ? "a second name" : null;
   let by = beside && `unknown, ${beside} but no table`;
   if (size(file)) {
     const url = pathToFileURL(file); url.search = log ? "" : "immutable=1";
