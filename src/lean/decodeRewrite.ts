@@ -134,10 +134,10 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   };
 
   /** the per-market rows of a trade's data, or null when the data and the account list do not fit */
-  const orders = (l: Loc, name: string, first: number, portfolios: string[]) => {
+  const orders = (l: Loc, name: string, first: number) => {
     const d = l.ix.data, markets = l.ix.accounts.slice(first);
     if (markets.length < 1 || markets.length > 16 || d.length !== 1 + 18 * markets.length) {
-      c.unresolved(l, name, `unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`, false, { scope: { slab: null, portfolios } });
+      c.unresolved(l, name, `unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`);
       return null;
     }
     return markets.map((market, i) => {
@@ -148,7 +148,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
 
   function trade(l: Loc): void {
     const a = l.ix.accounts;
-    const rows = orders(l, "Trade", 5, [a[1], a[2]]);
+    const rows = orders(l, "Trade", 5);
     if (!rows) return;
     const [dex, buyerPfl, sellerPfl, buyer, seller] = a;
     const traded = rows.filter((r) => r.qty > 0n);
@@ -289,7 +289,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   function tradeWithMatcher(l: Loc): void {
     const name = "TradeWithMatcher";
     const a = l.ix.accounts;
-    const rows = orders(l, name, 7, [a[1], a[3]]);
+    const rows = orders(l, name, 7);
     if (!rows) return;
     const [dex, takerPfl, taker, makerPfl, matcherProg, matcherCtx] = a;
     const traded = rows.filter((r) => r.qty > 0n);

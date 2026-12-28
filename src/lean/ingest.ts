@@ -361,7 +361,7 @@ async function settingsUnchanged(rpc: RpcCall, a: { ctx: string; program: string
   }
   return true;
 }
-const overlay = (base: StateReader, top: StateReader): StateReader => (k) => { const t = top(k), b = base(k); return t && b ? { ...b, ...t } : t ?? b; };
+const overlay = (base: StateReader, top: StateReader): StateReader => (k) => top(k) ?? base(k);
 
 // ---------------------------------------------------------------------------------------------------------------- CLI
 function parseArgs(argv: string[]): Record<string, string | boolean> {
