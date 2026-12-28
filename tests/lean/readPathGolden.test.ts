@@ -2,6 +2,7 @@
  * Replay equality (data-path-1224): recorded chain data (real transactions: the classic journey and the rewrite-v1 world) goes through the store and the API,
  * and every table and every API answer must equal what the code BEFORE the read-path work produced (tests/lean/fixtures/readpath-golden.json, made by
  * bench/data-path/golden-gen.ts on commit 0f4c84f). Additive fields (markAgeMs, indexedAt) and key order are ignored.
+ * Renewed in #597: the takeover and the Core Op 12 that a wallet sent itself have size and side null now, each with an unresolved_fill beside it (Core logs neither). Nothing else moved.
  * A change that moves a row or an answer on purpose must regenerate the file in the same commit and say why.
  */
 import fs from "node:fs";
