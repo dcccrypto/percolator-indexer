@@ -370,6 +370,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     }
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
     const said = rc ? c.frameEvents(c.locs.find((x) => x.ix === rc)!).find((e) => e.name === "EVT_UNDER" && e.fields.how === 2n && e.fields.portfolio === first8)?.fields.qty : undefined;
+    if (rc && said === undefined && tx.logs?.includes("Log truncated")) {
+      return void c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
+    }
     const results = markets.map((m) => closedPosition(l, portfolio, m, { dex, mode: "broke", ...(seat ? { via: "CloseUnder", seat } : {}) }, said));
     if (!results.includes("row")) {
       c.unresolved(l, "Liquidate", results.includes("shared") ? SHARED : results.includes("unknown") ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });

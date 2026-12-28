@@ -110,6 +110,13 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "315", is_liquidation: true }]);
     expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ amount: "315", detail: { closed_raw: "500" } });
   });
+  it("a log that was cut before the controller's line (somebody else's lines fill it first): the size is not known, and the account's units are not given for it", () => {
+    const t = built(call(over(22, [A]), coreBroke(A)));
+    t.logs = [`Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, "Log truncated"];
+    const d = decode(t, lookup(A), brokeStates(SEAT, PFL));
+    expect(d.trades).toEqual([]);
+    expect(open(d)).toMatchObject([{ op: "Liquidate", reason: "the log is cut before the controller's line with the size", scope: { slab: MARKET, portfolios: [PFL] } }]);
+  });
   it("Core Op 12 of a seat whose wallet is not known: no row, and the seat account is asked for", () => {
     const d = decode(built(call(over(22, [A]), coreBroke(A))), () => null, brokeStates(SEAT, PFL));
     expect(d.trades).toEqual([]);
