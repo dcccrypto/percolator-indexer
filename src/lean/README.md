@@ -123,7 +123,7 @@ one too many (it never lands again, or fails then), one missing (it had failed a
 that was only read and then dropped. Reading at "finalized" would end that, 32 slots later. A node that shows an account in the middle of a slot can give such a price too.
 An endpoint that answers about a portfolio from before its last change is asked again in the next pass; one that has not seen the liquidation yet leaves it unresolved.
 A database written by a decoder from before this is not promised to come out right: start with a new `--db` file (step 2 of the switch), the history is read again from the chain. What can be wrong in the old file, with nothing that says so:
-sizes, sides and prices of its Core Op 12 rows were not proven and stay; a row under a seat's address stays there while no transaction names the wallet; of several seats that one CloseUnder closed by Core Op 12, one can be there twice and another missing. Those it recorded as unresolved stay so.
+sizes, sides and prices of its Core Op 12 rows were not proven and stay; a row under a seat's address stays there while no transaction names the wallet; of several seats that one CloseUnder closed by Core Op 12, one can be there twice and another missing, also one that was recorded as unresolved before.
 
 ### The read path (data-path-1224)
 What the API sends, how fresh it is, and what to set.
