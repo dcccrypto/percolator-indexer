@@ -1,6 +1,6 @@
 /**
- * The indexing loop of the service (service.ts) and, for rewrite-v1, its live side: new markets within seconds, price samples, and the states a
- * liquidation needs. Older rules run the plain loop (one full pass every `pollMs`) as before.
+ * The indexing loop of the service (service.ts) and, for rewrite-v1, its live side: new markets within seconds, price samples, and the price
+ * of a liquidation. Older rules run the plain loop (one full pass every `pollMs`) as before.
  *
  * rewrite-v1 keeps the RPC budget small:
  *   - websocket up (logsSubscribe on the Launcher and the Dex, ONE programSubscribe for every market of the stack (or accountSubscribe per market, oracle config and price source
@@ -9,11 +9,10 @@
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
-import { PublicKey } from "@solana/web3.js";
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, slotMsOf, type Account } from "./marketData.js";
-import { MAGIC, PflOff, RW_PORTFOLIO_SIZE, RwLegOff, RwMktOff, RwPflOff, RwReqOff, SIDE, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
+import { RwMktOff, RwReqOff, readRwMarket, u64 } from "./layout.js";
 import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
 import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
@@ -166,8 +165,6 @@ export class Indexer {
   private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
   private readonly peeked = new Set<string>();
-  /** portfolios whose positions changed: their snapshot is read after the pass */
-  private readonly dirty = new Map<string, number>(); // with the slot of the change
   private readonly calls: number[] = [];
   readonly rpc: RpcCall;
   readonly socket: LiveSocket | null = null;
@@ -215,6 +212,8 @@ export class Indexer {
     return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
+  /** a peek reads transactions ahead of older ones, so the record says nothing about a position there. The pass that reads them in their turn writes their closes anew (`forgetCloses`) */
+  private get ahead() { const d = this.o.store.deps(); return { ...d, positionContext: { ...d.positionContext!, heldSide: () => null, netPosition: () => null } }; }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
     const { store, programs, market } = this.o;
@@ -224,24 +223,23 @@ export class Indexer {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
+        onTruncated: () => { if (full) store.setMeta("hole", new Date().toISOString()); }, // before the first row: a position read from the record needs all of it
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
           if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
-          if (market) this.touched(d, info.slot);
         } });
-      if (market) await this.readDirty();
       if (peek) return r;
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
       if (!full && r.truncated) { this.behind = true; store.setMeta("catchup", new Date().toISOString()); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        store.deleteMeta("catchup");
+        store.deleteMeta("catchup"); store.deleteMeta("hole");
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
       }
@@ -313,27 +311,7 @@ export class Indexer {
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
-  private touched(d: LeanDecoded, slot: number): void {
-    const add = (p: string) => { this.dirty.set(p, Math.max(slot, this.dirty.get(p) ?? 0)); this.o.market!.data.forgetSnapshot(p); };
-    // a fill that could not be read moved positions all the same
-    for (const u of d.unresolved) if (!u.rowWritten) for (const p of u.scope?.portfolios ?? []) add(p);
-    for (const e of d.events) {
-      if (e.kind !== "fill" && e.kind !== "liquidation" && e.kind !== "dead_leg_cleared") continue;
-      const x = e.detail as Record<string, unknown>;
-      for (const p of [e.subject, x.long_portfolio, x.short_portfolio, x.lp_portfolio, x.taker_portfolio]) if (typeof p === "string") add(p);
-    }
-  }
-  private async readDirty(): Promise<void> {
-    const keys = [...this.dirty.keys()].slice(0, 100);
-    if (!keys.length) return;
-    try {
-      const res = await this.accounts(keys);
-      res.value.forEach((a, i) => { if (res.slot > 0 && res.slot < this.dirty.get(keys[i])!) return; // the endpoint is behind the change: asked again in the next pass
-        if (a && a.data.length === RW_PORTFOLIO_SIZE && res.slot > 0) this.o.market!.data.saveSnapshot(keys[i], res.slot, a.data); this.dirty.delete(keys[i]); });
-    } catch (e) { this.log(`portfolio read failed: ${red(String((e as Error).message ?? e)).slice(0, 120)}`); }
-  }
-
-  /** what only this process has: matcher answers it was pushed, and the positions before a liquidation */
+  /** what only this process has: matcher answers it was pushed, and the price of a market in the slot of a liquidation */
   private async extraStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
     const { data } = this.o.market!;
     const answers = new Map<string, Uint8Array>();
@@ -344,66 +322,17 @@ export class Indexer {
       const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
       if (answer) answers.set(a.ctx, answer);
     }
-    const liquidation = first.unresolved.some((u) => u.op === "Liquidate") ? await this.liquidationStates(tx, first) : null;
-    return (k) => (answers.has(k) ? { post: answers.get(k) } : liquidation?.(k));
-  }
-
-  /**
-   * A Liquidate / Takeover logs nothing: its size is the position before minus the position after. Before = the snapshot read after the last
-   * change of the portfolio (only if read in an earlier slot), else the sum of its recorded fills when that is provably the position. After =
-   * the account now; a position still there is only trusted while this transaction is the newest of the portfolio.
-   */
-  private async liquidationStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
-    const { data } = this.o.market!, { store, programs } = this.o;
-    const victims = first.unresolved.filter((u) => u.op === "Liquidate").map((u) => u.scope?.portfolios[0]).filter((x): x is string => !!x);
-    const keys = [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId)).flatMap((i) => i.accounts))].slice(0, 100);
-    const now = await this.accounts(keys);
-    const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
-    keys.forEach((k, i) => {
-      const a = now.value[i];
-      if (!a) return;
-      const post = Uint8Array.from(a.data);
-      // the price of the close: only one that was in force in all of its slot. Else 0, and the row has none
-      if (readRwMarket(post) && !(now.slot >= tx.slot && u64(post, RwMktOff.lastOracleSlot) < BigInt(tx.slot))) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, data.markAt(k, tx.slot) ?? 0n, true);
-      states.set(k, { post });
-    });
-    for (const p of victims) {
-      const post = states.get(p)?.post;
-      const snap = data.snapshot(p);
-      let pre = snap && snap.slot < tx.slot ? snap.data : undefined;
-      if (!pre) pre = this.fromFills(p, keys, tx) ?? undefined;
-      const before = readRwPortfolio(pre), after = readRwPortfolio(post);
-      if (!pre || !before || !after) { states.delete(p); continue; }
-      if (before.legs.some((l) => after.legs.some((x) => x.market === l.market && x.side !== SIDE.FLAT))) {
-        if (now.slot > 0 && now.slot < tx.slot) { states.delete(p); continue; } // the endpoint has not seen this transaction yet: that position is an old one
-        const newest = (await this.rpc("getSignaturesForAddress", [p, { limit: 1, commitment: COMMITMENT }])) as Array<{ signature: string }>;
-        if (newest[0]?.signature !== tx.signature) { states.delete(p); continue; }
-      }
-      states.set(p, { pre, post });
-      store.setMeta(`liquidation:${tx.signature}`, snap && pre === snap.data ? "snapshot" : "fills");
+    // the price of a close by Core Op 12 / 15: only one that was in force in all of its slot. Else none, and the row has none
+    const marks = new Map<string, bigint>(), markets = [...new Set(first.trades.filter((t) => t.is_liquidation && t.price === null).map((t) => t.slab_address))];
+    if (markets.length) {
+      const now = await this.accounts(markets);
+      markets.forEach((k, i) => {
+        const m = readRwMarket(now.value[i]?.data);
+        const mark = m && now.slot >= tx.slot && u64(now.value[i]!.data, RwMktOff.lastOracleSlot) < BigInt(tx.slot) ? m.markPrice : data.markAt(k, tx.slot);
+        if (mark) marks.set(k, mark);
+      });
     }
-    return (k) => states.get(k);
-  }
-
-  /** a portfolio account holding what the recorded fills of `portfolio` add up to on the markets of this transaction */
-  private fromFills(portfolio: string, markets: string[], tx: LeanTx): Uint8Array | null {
-    const ctx = this.o.store.positionContext();
-    const owner = ctx.ownerOfPortfolio(portfolio);
-    if (!owner) return null;
-    const b = new Uint8Array(RW_PORTFOLIO_SIZE), v = new DataView(b.buffer);
-    v.setUint32(PflOff.magic, MAGIC.PORTFOLIO, true);
-    b.set(new PublicKey(owner).toBytes(), RwPflOff.owner);
-    let legs = 0;
-    for (const m of markets) {
-      const n = ctx.netPosition(portfolio, m, { slot: tx.slot, signature: tx.signature });
-      if (n === null || n === 0n || legs >= 8) continue;
-      const at = RwPflOff.headerSize + RwPflOff.legStride * legs++;
-      b[at + RwLegOff.active] = 1;
-      b[at + RwLegOff.side] = n > 0n ? SIDE.LONG : SIDE.SHORT;
-      b.set(new PublicKey(m).toBytes(), at + RwLegOff.market);
-      v.setBigUint64(at + RwLegOff.rawBasis, n > 0n ? n : -n, true);
-    }
-    return legs ? b : null;
+    return (k) => (answers.has(k) ? { post: answers.get(k) } : marks.has(k) ? { mark: marks.get(k) } : undefined);
   }
 
   // ------------------------------------------------------------------------------------------------ scheduling

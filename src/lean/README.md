@@ -89,14 +89,14 @@ A FastFill names the trader's seat (PDA `["seat", rcCfg, wallet]`), not the wall
 `GET /lean/trades?trader=<wallet>` has these fills; `trader` is never a seat. The fill event's `detail` has `via: "FastFill"`, `seat`, `order_number`, `order_key`, `requested_qty`, `limit_px_e6`, `covered_exit`.
 When nothing names the wallet (a trading key signed, the seat was opened before this database's history and is closed now) there is no trade row but an `unresolved_fill` event with the reason, so volumes say unknown (`null`) and not less.
 A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`. At start the service reads again the FastFills that an older decoder recorded as unresolved or without `order_number`.
-Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), size and price the Core call's, trader the seat's wallet (not known: no row, an `unresolved_fill`). `side` is the direction of the trade; under 22, as for every liquidation, the side of the closed position. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Core Trades under these ops that an older decoder recorded as unresolved are read again at the next start, but such a database is not promised to come out right (see Catching up).
+Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), size and price the Core call's, trader the seat's wallet (not known: no row, an `unresolved_fill`). For its Core Op 12 see "Catching up". `side` is the direction of the trade; under 22, as for every liquidation, the side of the closed position. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Core Trades under these ops that an older decoder recorded as unresolved are read again at the next start, but such a database is not promised to come out right (see Catching up).
 A Core Op 12 or a dead-leg clear that anybody sends directly names the seat's address as `trader` when the seat is closed and no transaction read so far names its wallet; it goes under the wallet as soon as one does.
 
 ### Market data
 `GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).
 Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fundingPaidLast8hE6`) is millionths of notional per 8 h
 (100 = 0.01%), positive = longs pay; the first is what was charged over the last 5 minutes, scaled to 8 h. `null` = unknown:
-- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`), or a row in it has no price or no size (`volume24hE6`, `trades24h`, and `v` of its candle);
+- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`), or a row in it has no price or no size (a row without a side counts; `volume24hE6`, `trades24h`, and `v` of its candle);
 - funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
 - index: no oracle cfg found for the market, or the feed was never read.
 
@@ -111,17 +111,20 @@ A websocket silent for 10 s is replaced. While it is down the Launcher is polled
 every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
 Every (re)connect runs both at once. A silent websocket loses no trades (they are read from signatures); prices between two samples it does.
 A transaction that cannot be fetched in 20 passes and 10 minutes is given up on, with `ALARM` in the log; the 24 h figures then say unknown for a day.
-A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
-catching up may stay unresolved. Under CloseUnder the controller logs the size in contracts (`EVT_UNDER`), and that one is taken: on a side that an earlier
-liquidation has cut, the account's units are more. Side and owner still come from the portfolio as it was before. With a log that is cut before that line, or missing, or with another Core call in the transaction that moves positions
-of the same portfolio, it stays unresolved. A Core Op 12 that anybody sends directly logs nothing: on a side that was cut its row has the account's units.
-Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null`:
+**The size and side of a Core Op 12 / 15.** Core logs nothing about them. One rule: they are written only when they follow from the transaction itself, or from the fills that this
+file has recorded without a gap before it. In every other case the row stands with `size` / `side` `null`, and an `unresolved_fill` event beside it says which (`detail.unknown`). No account that a node shows decides it.
+- Under CloseUnder the size (contracts) is the controller's log line `EVT_UNDER`; `null` when the log is cut before that line. The side comes from the recorded fills of the seat's portfolio. It is `null`
+  when they do not allow the logged size on exactly one side: before the first full read has ended, after a transaction that was given up on or a listing that was cut (`LEAN_BACKFILL_PAGES`), with a fill of the seat that could not be read or
+  that is in the same slot or transaction, or when an earlier broke close of the market (it cuts the other side by a share that nothing says) leaves both sides possible. After its own broke close a seat begins at nothing again.
+- A Core Op 12 that anybody sends directly: both `null`. Over several markets, or beside another Core call that moves the same portfolio: no row, only the `unresolved_fill`.
+- A takeover: the size is `null` (Core takes what it works out, at most what was asked for), the side as under CloseUnder.
+- What a listing had left out (a fill of the seat, a close, a broke close of another seat in that market) and what is recorded only after a later close takes that close's side back: `null`, and told. Until it is recorded nothing shows that it is missing.
+The row of a Core Op 12 or 15 has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null`:
 when the price was moved between the close and the next read, and mostly when it was moved in the very slot of the close. A price that has moved since the close is looked up among the reads before:
 the last 600 prices of a market, and after a restart only those from the next change on.
 Not covered, and nothing says so: a fork past "confirmed". A signature is read at "confirmed" and not again when a fork takes it back: its rows stay as they were read then. If such a transaction is taken back, every one of its rows can be wrong:
 one too many (it never lands again, or fails then), one missing (it had failed at first), or with the old price or size (it lands again later). The price of a liquidation (Core Op 12), the candles, the 24 h high, low and open, and the funding can also come from a slot
 that was only read and then dropped. Reading at "finalized" would end that, 32 slots later. A node that shows an account in the middle of a slot can give such a price too.
-An endpoint that answers about a portfolio from before its last change is asked again in the next pass; one that has not seen the liquidation yet leaves it unresolved.
 A database written by a decoder from before this is not promised to come out right: start with a new `--db` file (step 2 of the switch), the history is read again from the chain. What can be wrong in the old file, with nothing that says so:
 sizes, sides and prices of its Core Op 12 rows were not proven and stay; a row under a seat's address stays there while no transaction names the wallet; of several seats that one CloseUnder closed by Core Op 12, one can be there twice and another missing, also one that was recorded as unresolved before.
 

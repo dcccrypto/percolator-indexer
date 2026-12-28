@@ -73,8 +73,7 @@ export class MarketData {
 
   constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now, private readonly matcherCtxs: readonly string[] = []) {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
-      CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);`);
     db.exec("CREATE INDEX IF NOT EXISTS candles_t ON candles_1m (t)");
     for (const r of db.prepare("SELECT market, state FROM market_state").all() as { market: string; state: string }[]) this.states.set(r.market, JSON.parse(r.state));
   }
@@ -232,18 +231,11 @@ export class MarketData {
     return this.recent.get(market)?.find(([set, , seen]) => set < slot && slot <= seen)?.[1] ?? null;
   }
 
-  snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
-    const r = this.st("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
-    return r ?? null;
-  }
-  forgetSnapshot(portfolio: string): void { this.st("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
-  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.st("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
-
   /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
   private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
     const iso = new Date(since).toISOString();
     const rows = this.st("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[];
-    const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=?").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
+    const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
     return this.fillsFrom(rows, unknown);
   }
   private fillsFrom(rows: readonly { size: string | null; price: number; created_at: string }[], unresolved: number[]): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
@@ -347,7 +339,7 @@ export class MarketData {
     const tradesBy = new Map<string, { size: string | null; price: number; created_at: string }[]>();
     for (const r of this.st("SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=?").all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
     const unresolvedBy = new Map<string | null, number[]>();
-    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=?").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
+    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
     const open = this.st("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1");
     for (const m of this.markets()) {
       const s = this.states.get(m), createdAt = created.get(m) ?? null;

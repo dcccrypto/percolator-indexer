@@ -13,7 +13,7 @@ import { Indexer } from "../../src/lean/live.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { leanTxFromParsed } from "../../src/lean/tx.js";
-import type { StateReader } from "../../src/lean/types.js";
+import type { PositionContext, StateReader } from "../../src/lean/types.js";
 
 process.env.NETWORK ??= "devnet";
 const F = JSON.parse(readFileSync(new URL("./fixtures/fastfill-devnet.json", import.meta.url), "utf8"));
@@ -73,7 +73,10 @@ function response(calls: { accounts: string[]; data: number[]; inner: Ix[] }[]) 
 const call = (c: { accounts: string[]; data: number[] }, ...inner: Ix[]) => ({ ...c, inner });
 const built = (...calls: ReturnType<typeof call>[]) => { const r = response(calls); return leanTxFromParsed(r.signature, r.response); };
 const none = () => undefined;
-const decode = (t: ReturnType<typeof built>, look = lookup(A, B), states: StateReader = none) => decodeLeanTransaction(t, programs, states, undefined, look);
+const decode = (t: ReturnType<typeof built>, look = lookup(A, B), states: StateReader = none, ctx?: PositionContext) => decodeLeanTransaction(t, programs, states, ctx, look);
+/** what a store answers from its record: who opened the portfolios, and the side that follows from the fills */
+const record = (side: "long" | "short" | null, owner = SEAT): PositionContext => ({ ownsAccount: () => true, ownerOfPortfolio: () => owner, windDownSlot: () => 1, netPosition: () => null, marketOfLauncherRecord: () => null, heldSide: () => side });
+const marketState: StateReader = (k) => (k === MARKET ? { pre: marketBytes() } : undefined);
 const open = (d: ReturnType<typeof decode>) => d.unresolved.filter((u) => !u.rowWritten);
 
 /** portfolio and market bytes, for the Core Op 12 whose size is read from them */
@@ -104,54 +107,54 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     expect(d.events.filter((e) => e.kind === "liquidation").map((e) => [e.actor, e.subject, e.amount, e.detail.victim_side])).toEqual(seats.map((s, i) => [s.wallet, s.pfl, String(100 + i), i % 2 ? "short" : "long"]));
     expect(open(d)).toEqual([]);
   });
-  it("a seat that owes more than it has goes by Core Op 12: the row names the wallet, not the seat", () => {
-    const d = decode(built(call(over(22, [A]), coreBroke(A))), lookup(A), brokeStates(SEAT, PFL));
-    expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "500", is_liquidation: true }]);
-    expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ actor: WALLET, subject: PFL, detail: { via: "CloseUnder", seat: SEAT } });
+  it("a seat that owes more than it has goes by Core Op 12: the row names the wallet, not the seat; the size is the controller's line, the side the record's", () => {
+    const d = decode(built(call(over(22, [A]), coreBroke(A))), lookup(A), marketState, record("short"));
+    expect(d.trades).toMatchObject([{ trader: WALLET, side: "short", size: "500", price: 60, is_liquidation: true }]);
+    expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ actor: WALLET, subject: PFL, amount: "500", detail: { via: "CloseUnder", seat: SEAT, victim_side: "short" } });
+    expect(open(d)).toEqual([]);
   });
-  it("on a side that was cut before, its size is the contracts that the controller names for this portfolio, not the units of the account", () => {
-    const c = call(over(22, [B, A]), coreBroke(B), coreBroke(A)), t = built(c); t.logs = logsOf([c], [7n, 315n]);
-    const d = decode(t, lookup(A, B), brokeStates(SEAT, PFL));
-    expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "315", is_liquidation: true }]);
-    expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ amount: "315", detail: { closed_raw: "500" } });
-  });
-  it("a log that was cut before the controller's line (somebody else's lines fill it first): the size is not known, and the account's units are not given for it", () => {
+  it("the side does not follow from the record: the row stands without it, and that is told", () => {
     const t = built(call(over(22, [A]), coreBroke(A)));
-    for (const logs of [[`Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, "Log truncated"], null]) {
-      t.logs = logs;
-      const d = decode(t, lookup(A), brokeStates(SEAT, PFL));
-      expect(d.trades).toEqual([]);
-      expect(open(d)).toMatchObject([{ op: "Liquidate", reason: "the log is cut before the controller's line with the size, or missing", scope: { slab: MARKET, portfolios: [PFL] } }]);
+    // accounts as a node shows them before and after: they decide nothing
+    for (const ctx of [record(null), undefined]) {
+      const d = decode(t, lookup(A), brokeStates(SEAT, PFL), ctx);
+      expect(d.trades).toMatchObject([{ trader: WALLET, side: null, size: "500", is_liquidation: true }]);
+      expect(d.events.find((e) => e.kind === "unresolved_fill")).toMatchObject({ slab_address: MARKET, detail: { op: "Liquidate", portfolios: [PFL], unknown: ["side"] } });
     }
-    t.logs = logsOf([call(over(22, [B]), coreBroke(B))]); // its line names another portfolio
-    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toEqual([]);
-    t.logs = logsOf([call(over(22, [A]), coreBroke(A))]).filter((x) => !x.startsWith("Program log")); // a whole log without that line: a controller from before it
-    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toMatchObject([{ size: "500" }]);
+  });
+  it("each seat has the contracts that the controller names for this portfolio", () => {
+    const c = call(over(22, [B, A]), coreBroke(B), coreBroke(A)), t = built(c); t.logs = logsOf([c], [7n, 315n]);
+    expect(decode(t, lookup(A, B), none, record("long")).trades.map((x) => [x.trader, x.side, x.size])).toEqual([[B.wallet, "long", "7"], [WALLET, "long", "315"]]);
+  });
+  it("a log that was cut before the controller's line (somebody else's lines fill it first), or without it, or with another portfolio's: the size is not known, and that is told", () => {
+    const t = built(call(over(22, [A]), coreBroke(A)));
+    for (const logs of [[`Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, "Log truncated"], null, logsOf([call(over(22, [B]), coreBroke(B))]), logsOf([call(over(22, [A]), coreBroke(A))]).filter((x) => !x.startsWith("Program log"))]) {
+      t.logs = logs;
+      const d = decode(t, lookup(A), brokeStates(SEAT, PFL), record("long"));
+      expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: null, is_liquidation: true }]);
+      expect(open(d)).toMatchObject([{ op: "Liquidate", reason: "the log is cut before the controller's line with the size, or missing", unknown: ["size"], scope: { slab: MARKET, portfolios: [PFL] } }]);
+    }
   });
   it("two broke seats in one call whose portfolio addresses begin with the same 8 bytes: each has its own size", () => {
     const like = new PublicKey(PFL).toBytes(); like[20] ^= 1; const T: Seat = { ...B, pfl: new PublicKey(like).toBase58() }, c = call(over(22, [T, A]), coreBroke(T), coreBroke(A)), t = built(c); t.logs = logsOf([c], [7n, 315n]);
-    const states: StateReader = (k) => (k === T.pfl ? { pre: portfolio(T.seat, 9n), post: portfolio(T.seat, 0n) } : brokeStates(SEAT, PFL)(k));
-    expect(decode(t, lookup(A, T), states).trades.map((x) => [x.trader, x.size])).toEqual([[T.wallet, "7"], [WALLET, "315"]]);
-  });
-  it("one call with a seat against the pool and a broke one: the first one's event has the same key whether the other can be sized or not", () => {
-    for (const t of [built(call(over(22, [B, A]), vsPool(B, false, 100n, 60_000_000n), coreBroke(A))), built(call(over(22, [A, B]), coreBroke(A), vsPool(B, false, 100n, 60_000_000n)))]) {
-    const keys = (d: ReturnType<typeof decode>) => d.events.filter((e) => e.kind === "liquidation").map((e) => `${e.actor} ${e.inner_index}`), both = keys(decode(t, lookup(A, B), brokeStates(SEAT, PFL))), one = keys(decode(t));
-    expect([new Set(both).size, new Set(both.map((k) => k.split(" ")[1])).size, one.length]).toEqual([2, 2, 1]);
-    expect(both).toContain(one[0]); }
+    expect(decode(t, lookup(A, T), none, record("long")).trades.map((x) => [x.trader, x.size])).toEqual([[T.wallet, "7"], [WALLET, "315"]]);
   });
   it("Core Op 12 of a seat whose wallet is not known: no row, and the seat account is asked for", () => {
-    const d = decode(built(call(over(22, [A]), coreBroke(A))), () => null, brokeStates(SEAT, PFL));
+    const d = decode(built(call(over(22, [A]), coreBroke(A))), () => null, none, record("long"));
     expect(d.trades).toEqual([]);
     expect(open(d)).toMatchObject([{ op: "Liquidate", seat: { address: SEAT, rcProgram: F.riskController } }]);
   });
   it("anybody's own Core Op 12 on a seat's portfolio, and the dead-leg clear in a wind-down, name the wallet too", () => {
     const t = built(call(over(22, [A]), coreBroke(A)));
     t.instructions = [{ ...t.instructions[0].inner[0], stackHeight: 1, inner: [] }];
-    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toMatchObject([{ trader: WALLET, is_liquidation: true }]);
-    const asked = decode(t, () => null, brokeStates(SEAT, PFL));
-    expect(asked.unresolved).toMatchObject([{ rowWritten: true, seat: { address: SEAT } }]);
+    // Core logs nothing, so neither size nor side is known, whatever the record says of the portfolio and whatever a node shows
+    const d = decode(t, lookup(A), brokeStates(SEAT, PFL), record("long"));
+    expect(d.trades).toMatchObject([{ trader: WALLET, is_liquidation: true, size: null, side: null }]);
+    expect(open(d)).toMatchObject([{ op: "Liquidate", unknown: ["size", "side"], scope: { slab: MARKET, portfolios: [PFL] } }]);
+    expect(decode(t, () => null, none, record("long")).unresolved).toMatchObject([{ rowWritten: true, seat: { address: SEAT } }, { unknown: ["size", "side"] }]);
+    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toEqual([]); // whose portfolio it is stands on no record: told only
     t.instructions = [{ programId: F.core, accounts: [MARKET, PFL], data: Uint8Array.from([13]), stackHeight: 1, inner: [] }];
-    const clear = decodeLeanTransaction(t, programs, brokeStates(SEAT, PFL), { ownsAccount: () => true, ownerOfPortfolio: () => SEAT, windDownSlot: () => 1, netPosition: () => null, marketOfLauncherRecord: () => null }, lookup(A));
+    const clear = decodeLeanTransaction(t, programs, brokeStates(SEAT, PFL), record(null), lookup(A));
     expect(clear.trades).toMatchObject([{ trader: WALLET, kind: "wind_down_close" }]);
     expect(clear.events.find((e) => e.kind === "dead_leg_cleared")).toMatchObject({ actor: WALLET });
   });
@@ -226,10 +229,9 @@ describe("through the ingest and the store", () => {
     const lie = Buffer.from(F.liveSeat.data, "base64"); lie.set(new PublicKey(WALLET).toBytes(), 16);
     const t = response([call(inLivePool(over(22, [LIVE])), inLivePool(coreBroke(LIVE)))]), core = t.response.meta.innerInstructions[0].instructions[0];
     t.response.transaction.message.instructions = [{ ...core, stackHeight: 1 }]; t.response.meta.innerInstructions = [];
-    const states: StateReader = (k) => (k === PFL2 ? { pre: portfolioIn(MARKET2, SEAT2, 500n), post: portfolioIn(MARKET2, SEAT2, 0n) } : k === MARKET2 ? { pre: marketBytes(), post: marketBytes() } : undefined);
-    const found = async (data: string) => { const store = new LocalLeanStore(":memory:"); await ingestLean({ rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [data, "base64"] } }).rpc, programs, sourceAddresses: [F.dex], deps: store.deps(), extraStates: async () => states }); return rows(store).map((x) => [x.trader, x.size]); };
-    expect(await found(F.liveSeat.data)).toEqual([[WALLET2, "500"]]);
-    expect(await found(lie.toString("base64"))).toEqual([[SEAT2, "500"]]); // the owner on the portfolio, as for any program address
+    const found = async (data: string) => { const store = new LocalLeanStore(":memory:"); await ingestLean({ rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [data, "base64"] } }).rpc, programs, sourceAddresses: [F.dex], deps: { ...store.deps(), positionContext: record(null, SEAT2) } }); return rows(store).map((x) => [x.trader, x.size]); };
+    expect(await found(F.liveSeat.data)).toEqual([[WALLET2, null]]);
+    expect(await found(lie.toString("base64"))).toEqual([[SEAT2, null]]); // the owner on the portfolio, as for any program address
   });
 
   it("a database with unresolved closes and a row under a seat: read again once, the volume is back and counted once, a second start does nothing", async () => {
@@ -241,11 +243,9 @@ describe("through the ingest and the store", () => {
     const event = (sig: string, kind: string, actor: string | null, detail: unknown) =>
       store.db.prepare("INSERT INTO lean_events VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(sig, 0, 0, kind, MARKET, actor, null, null, 1, at, JSON.stringify({ kind, actor, detail }));
     [16, 22, 23].forEach((op, i) => { event(list[i].signature, "unresolved_fill", null, { op: "Trade", reason: `Core Trade under RiskController op ${op} with 1 data bytes / 11 accounts: not a known RC trade` }); store.markSeen(list[i].signature, list[i].response.slot); });
-    // what Core Op 12 under CloseUnder wrote before: the seat as the trader. It cannot be sized again, so it stays, under the wallet
+    // what Core Op 12 under CloseUnder wrote before: the seat as the trader. Its transaction is not read again, so it stays, under the wallet
     event("broke", "liquidation", SEAT, {});
     store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, size, price, is_liquidation, row) VALUES ('broke',1000,?,?,'1',60,1,?)").run(MARKET, SEAT, JSON.stringify({ trader: SEAT }));
-    // a CloseUnder with both kinds in it: its Core Op 12 has a row, its Core Trade had none. The row stays, and stays one
-    store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, size, price, is_liquidation, row) VALUES (?,1000,?,?,'1',60,1,?)").run(list[1].signature, MARKET, B.wallet, JSON.stringify({ trader: B.wallet, was: "sized" }));
     store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
     const data = new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000);
     const c = chain(list);
@@ -258,7 +258,6 @@ describe("through the ingest and the store", () => {
     expect(rows(store).filter((t) => t.tx_signature).map((t) => t.trader).sort()).toEqual([WALLET, B.wallet, B.wallet].sort());
     expect(store.trades({ trader: SEAT, limit: 5 })).toEqual([]);
     expect(store.trades({ trader: WALLET, limit: 9 })).toContainEqual({ trader: WALLET, kind: "trade" }); // the old liquidation row
-    expect(rows(store).filter((t) => t.was === "sized")).toHaveLength(1);
     expect(data.stats(true).markets[MARKET]).toMatchObject({ volume24hE6: "180000000", trades24h: 3 });
     expect(store.rereadFastFills()).toBe(0);
     expect(make().behind).toBe(false);
@@ -272,7 +271,7 @@ describe("through the ingest and the store", () => {
   };
   const thin = { op: "Trade", reason: "Core Trade under RiskController op 22 with 1 data bytes / 13 accounts: not a known RC trade" };
 
-  it.each([["the thin seat first", true], ["the broke seat first", false]] as const)("an old CloseUnder with a thin seat and a broke one that has its row, %s: read again, both have one row and nothing is unknown", async (_n, first) => {
+  it.each([["the thin seat first", true], ["the broke seat first", false]] as const)("an old CloseUnder with a thin seat and a broke one that has its row, %s: read again, both have one row, and the broke one's is as the rule says", async (_n, first) => {
     const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A, B);
     const seats = first ? [B, A] : [A, B], t = response([call(over(22, seats), ...seats.map((x) => (x === B ? vsPool(B, false, 1_000_000n, 60_000_000n) : coreBroke(A))))]);
     old(store, t.signature, "unresolved_fill", "", "", thin); old(store, t.signature, "liquidation", WALLET, PFL, { mode: "broke" }); store.markSeen(t.signature, t.response.slot);
@@ -280,15 +279,17 @@ describe("through the ingest and the store", () => {
     const data = new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), indexer = new Indexer({ store, rpc: chain([t]).rpc, programs, sources: [F.dex], pollMs: 1, market: { data, dex: F.dex } });
     await indexer.pass();
     expect(rows(store).map((x) => [x.trader, x.size]).sort()).toEqual([[WALLET, "500"], [B.wallet, "1000000"]].sort());
-    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toEqual([]);
+    expect(rows(store).filter((x) => x.was === "sized")).toEqual([]);
+    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { portfolios: [PFL], unknown: ["side"] } }]); // this file has no fill of A's
     expect(store.events({ kind: "liquidation", limit: 5 })).toHaveLength(2);
-    expect((data.stats(true).markets[MARKET] as any).trades24h).toBe(2);
+    await indexer.pass();
+    expect(rows(store)).toHaveLength(2);
   });
 
-  it("a broke seat of the same call that has no row yet stays told as unknown, whoever else has one", async () => {
-    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A, B);
-    const t = response([call(over(22, [B, A]), coreBroke(B), coreBroke(A))]); old(store, t.signature, "liquidation", WALLET, PFL, { mode: "broke" });
-    await pass(store, chain([t]).rpc);
+  it("a broke seat whose wallet is not known is told, whoever else of the call has a row", async () => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A);
+    await ingestLean({ rpc: chain([response([call(over(22, [B, A]), coreBroke(B), coreBroke(A))])]).rpc, programs, sourceAddresses: [F.dex], deps: { ...store.deps(), positionContext: record("long") }, headState: false });
+    expect(rows(store).map((x) => [x.trader, x.side, x.size])).toEqual([[WALLET, "long", "500"]]);
     expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { op: "Liquidate", portfolios: [B.pfl] } }]);
   });
 
@@ -338,11 +339,19 @@ describe("through the ingest and the store", () => {
   });
 });
 
+/** the record of a seat: its portfolio, opened in `slot`, and one fill in the slot after, in a file that is complete */
+function recorded(store: LocalLeanStore, s: Seat, qty: bigint, slot: number) {
+  store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
+  const add = (sig: string, kind: string, slab: string | null, at: number, amount: string | null, detail: unknown) => store.db.prepare("INSERT INTO lean_events VALUES (?,0,0,?,?,?,?,?,?,NULL,?)").run(sig, kind, slab, s.seat, s.pfl, amount, at, JSON.stringify({ detail }));
+  add(`open${s.pfl}`, "portfolio_open", null, slot, null, {});
+  add(`fill${s.pfl}`, "fill", MARKET, slot + 1, String(qty < 0n ? -qty : qty), { long_portfolio: qty > 0n ? s.pfl : LP, short_portfolio: qty > 0n ? LP : s.pfl });
+}
+
 describe("a broke seat's liquidation that is found after a time without reads", () => {
   /** the node does not answer for 5 minutes (0.24 s a slot); the liquidation is in slot 900 of them. `prices`: [slot, mark] of the market; `reads`: the slots at which it is read */
   async function found(prices: [number, bigint][], reads: number[]) {
     const S0 = 500_000_000, store = new LocalLeanStore(":memory:"); let slot = S0;
-    await addMarket(store); seatsKnown(store, A);
+    await addMarket(store); seatsKnown(store, A); recorded(store, A, 500n, S0 - 9);
     const t = response([call(over(22, [A]), coreBroke(A))]); t.response.slot = S0 + 900; t.response.blockTime = BLOCK + 216;
     const now = () => BLOCK * 1000 + (slot - S0) * 240;
     const market = () => { const b = Buffer.from(marketBytes()), [at, mark] = prices.filter(([x]) => S0 + x <= slot).at(-1)!; b.writeBigUInt64LE(mark, RwMktOff.markPrice); b.writeBigUInt64LE(BigInt(S0 + at), RwMktOff.lastOracleSlot); return b; };
@@ -350,16 +359,15 @@ describe("a broke seat's liquidation that is found after a time without reads", 
       if (method === "getSignaturesForAddress") return slot > S0 + 900 && reads.at(-1) === slot - S0 ? [{ signature: t.signature, slot: t.response.slot, err: null }] : [];
       if (method === "getTransaction") return t.response;
       if (method === "getRecentPerformanceSamples") return [{ numSlots: 250, samplePeriodSecs: 60 }];
-      if (method === "getMultipleAccounts") return { context: { slot }, value: (params[0] as string[]).map((k) => (k === MARKET ? { owner: F.core, data: [market().toString("base64"), "base64"] } : k === PFL ? { owner: F.core, data: [Buffer.from(portfolio(SEAT, slot > S0 + 900 ? 0n : 500n)).toString("base64"), "base64"] } : null)) };
+      if (method === "getMultipleAccounts") return { context: { slot }, value: (params[0] as string[]).map((k) => (k === MARKET ? { owner: F.core, data: [market().toString("base64"), "base64"] } : null)) };
       throw new Error(method);
     };
     const data = new MarketData(store.db, {}, [], now), indexer = new Indexer({ store, rpc, programs, sources: [F.dex], pollMs: 1, market: { data, dex: F.dex }, now });
-    data.saveSnapshot(PFL, S0, portfolio(SEAT, 500n));
     for (const r of reads) { slot = S0 + r; await indexer.sample(); await indexer.pass(); }
-    return { rows: rows(store).map((x) => [x.trader, x.side, x.size, x.price]), unknown: (store.events({ kind: "unresolved_fill", limit: 5 }) as unknown[]).length };
+    return { rows: rows(store).map((x) => [x.trader, x.side, x.size, x.price]), unknown: (store.events({ kind: "unresolved_fill", limit: 5 }) as unknown[]).length, volume: (data.stats(true).markets[MARKET] as any).volume24hE6 as string | null };
   }
   const moved: [number, bigint][] = [[0, 60_000_000n], [600, 50_000_000n], [1200, 40_000_000n]];
-  const row = (px: number | null) => ({ rows: [[WALLET, "long", "500", px]], unknown: 0 }); // no price: the market's 24 h volume says unknown (slotTime.test.ts)
+  const row = (px: number | null) => ({ rows: [[WALLET, "long", "500", px]], unknown: 0, volume: px === null ? null : String(500 * px) }); // no price: the market's 24 h volume says unknown
   it("prices came and went unseen: none, not the one from before and not the one of now", async () => { expect(await found(moved, [0, 1500])).toEqual(row(null)); });
   it("read 100 slots before it and 310 after: another price can have come in between, so none", async () => { expect(await found(moved, [0, 610, 800, 1210, 1500])).toEqual(row(null)); });
   it("a crank in the very slot of the close: nobody knows here which came first, so none", async () => { expect(await found([[0, 60_000_000n], [900, 50_000_000n]], [0, 890, 901, 1500])).toEqual(row(null)); });
@@ -367,95 +375,183 @@ describe("a broke seat's liquidation that is found after a time without reads", 
   it("read right after it, before the next crank: the price of its own slot, though it is found later", async () => { expect(await found(moved, [0, 610, 905, 1210, 1500])).toEqual(row(50)); });
 });
 
-/** the service on an empty database, with the accounts of the chain. `late`: the next answer about portfolios is the one from a slot before, as the node says; `after`: what it answers at a close */
-function service(owners: Seat[]) {
-  const store = new LocalLeanStore(":memory:"), list: ReturnType<typeof response>[] = [], pos = new Map(owners.map((s) => [s.pfl, 0n])), node = { late: false, refuse: "", after: null as null | { slot: number; pos: Map<string, bigint> } }; let before = new Map(pos);
-  const coder = (b: Uint8Array) => ({ owner: F.core, data: [Buffer.from(b).toString("base64"), "base64"] });
+/** the service on an empty database */
+function service(owners: Seat[], env: Record<string, string> = {}) {
+  const store = new LocalLeanStore(":memory:"), list: ReturnType<typeof response>[] = [], node = { refuse: "", older: [] as string[] };
   const rpc: RpcCall = async (method, params) => {
-    if (method === "getSignaturesForAddress") return [...list].reverse().map((t) => ({ signature: t.signature, slot: t.response.slot, err: null }));
+    if (method === "getSignaturesForAddress") return [...[...list].reverse().map((t) => ({ signature: t.signature, slot: t.response.slot, err: null })), ...node.older.map((signature) => ({ signature, slot: 1, err: null }))].slice((params[1] as any)?.before ? 1e9 : 0, (params[1] as any)?.limit ?? 1000);
     if (method === "getTransaction") { if (params[0] === node.refuse) throw new Error("no answer"); return list.find((t) => t.signature === params[0])!.response; }
-    if (method !== "getMultipleAccounts") throw new Error(method);
-    const k = params[0] as string[], old = node.late && !k.includes(MARKET), back = k.includes(MARKET) ? node.after : null; if (old) node.late = false;
-    const of = (s: Seat) => { const q = (back?.pos ?? (old ? before : pos)).get(s.pfl)!; return portfolio(s.seat, q < 0n ? -q : q, q < 0n ? SIDE.SHORT : SIDE.LONG); };
-    return { context: { slot: back?.slot ?? list.at(-1)!.response.slot - (old ? 1 : 0) }, value: k.map((x) => { const s = owners.find((o) => o.pfl === x); return x === MARKET ? coder(marketBytes()) : s ? coder(of(s)) : null; }) };
+    if (method === "getMultipleAccounts") return { context: { slot: list.at(-1)!.response.slot }, value: (params[0] as string[]).map((x) => (x === MARKET ? { owner: F.core, data: [Buffer.from(marketBytes()).toString("base64"), "base64"] } : null)) };
+    throw new Error(method);
   };
   seatsKnown(store, ...owners);
   for (const s of owners) store.db.prepare("INSERT INTO lean_events VALUES (?,0,0,'portfolio_open',NULL,?,?,NULL,?,?,'{}')").run(`open${s.pfl}`, s.seat, s.pfl, F.live.response.slot - 1, new Date(BLOCK * 1000).toISOString());
-  const indexer = new Indexer({ store, rpc, programs, sources: [F.dex], pollMs: 1, market: { data: new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), dex: F.dex } });
-  const land = (t: ReturnType<typeof response>, next: [Seat, bigint][]) => { before = new Map(pos); for (const [s, q] of next) pos.set(s.pfl, q); list.push(t); return t; };
-  const trade = (s: Seat, by: bigint) => { const d = Buffer.alloc(24), q = by < 0n ? -by : by; d[0] = 1; d[1] = by > 0n ? 1 : 0; d.writeBigUInt64LE(q, 8); d.writeBigUInt64LE(60_000_000n, 16); return land(response([call({ accounts: [CFG, F.core, F.dex, MARKET, LP, PDA, s.pfl, s.seat, rec(s), "sys"], data: [...d] }, vsPool(s, by > 0n, q, 60_000_000n))]), [[s, pos.get(s.pfl)! + by]]); };
+  const indexer = new Indexer({ store, rpc, programs, sources: [F.dex], pollMs: 1, env, market: { data: new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), dex: F.dex } });
+  const land = (t: ReturnType<typeof response>) => { list.push(t); return t; };
+  const trade = (s: Seat, by: bigint) => { const d = Buffer.alloc(24), q = by < 0n ? -by : by; d[0] = 1; d[1] = by > 0n ? 1 : 0; d.writeBigUInt64LE(q, 8); d.writeBigUInt64LE(60_000_000n, 16); return land(response([call({ accounts: [CFG, F.core, F.dex, MARKET, LP, PDA, s.pfl, s.seat, rec(s), "sys"], data: [...d] }, vsPool(s, by > 0n, q, 60_000_000n))])); };
+  const broke = (sizes: [Seat, bigint][]) => { const c = call(over(22, sizes.map(([s]) => s)), ...sizes.map(([s]) => coreBroke(s))), t = response([c]); t.response.meta.logMessages = logsOf([c], sizes.map(([, q]) => q)) as never; return land(t); };
   const closes = (t: { signature: string }) => (store.db.prepare("SELECT trader, side, size FROM trades WHERE tx_signature=? ORDER BY leg_index").all(t.signature) as any[]).map((x) => [x.trader, x.side, x.size]);
-  const told = (t: { signature: string }) => (store.db.prepare("SELECT row FROM lean_events WHERE kind='unresolved_fill' AND signature=?").all(t.signature) as any[]).map((x) => JSON.parse(x.row).detail.portfolios?.[0]);
-  return { store, node, indexer, land, trade, closes, told };
+  const told = (t: { signature: string }) => (store.db.prepare("SELECT row FROM lean_events WHERE kind='unresolved_fill' AND signature=?").all(t.signature) as any[]).map((x) => JSON.parse(x.row).detail).map((d) => [d.portfolios?.[0], d.unknown]);
+  return { store, node, list, indexer, land, trade, broke, closes, told };
 }
+/** the same service with a complete file */
+const running = (...owners: Seat[]) => complete(service(owners));
+const complete = (s: ReturnType<typeof service>) => { s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x"); return s; };
 
-describe("a node that answers from before a portfolio's last change", () => {
-  it.each([[false], [true]])("two broke seats in one call while a new database reads its history the first time, late answer %s: each has one row or is told, none has two", async (late) => {
-    const C = more(), s = service([A, C]);
-    s.trade(C, 700n); const second = s.trade(A, 500n);
-    s.node.refuse = second.signature; await s.indexer.pass(); s.node.refuse = ""; // the first read stops there: C's portfolio is known, A's is not
-    const c = call(over(22, [A, C]), coreBroke(A), coreBroke(C)), t = response([c]); t.response.meta.logMessages = logsOf([c], [500n, 700n]) as never;
-    s.land(t, [[A, 0n], [C, 0n]]); s.node.late = late;
-    for (let i = 0; i < 3; i++) await s.indexer.pass(); // the end of the first full read opens the told ones again
-    expect([s.closes(t), s.told(t)]).toEqual([[[C.wallet, "long", "700"]], [A.pfl]]);
-  });
-
-  it("a position that has just turned: the close after it has the side and the size of now, not those of the late answer", async () => {
-    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
-    s.trade(A, 500n); await s.indexer.pass();
-    s.trade(A, -900n); s.node.late = true; await s.indexer.pass();
-    const c = call(over(22, [A]), coreBroke(A)), t = s.land(response([c]), [[A, 0n]]); t.response.meta.logMessages = logsOf([c], [400n]) as never;
+describe("the side of a broke seat comes from the recorded fills, or it is unknown and told", () => {
+  it("a new file: while its first full read runs nothing is known to be complete; the read after it has both sides, each seat has one row", async () => {
+    const C = more(), s = service([A, C]); s.trade(C, 700n); s.trade(A, -500n); const t = s.broke([[A, 500n], [C, 700n]]);
     await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, "500"], [C.wallet, null, "700"]], [[A.pfl, ["side"]], [C.pfl, ["side"]]]]);
+    await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", "500"], [C.wallet, "long", "700"]], []]);
+  });
+  it("a position that has turned has the side of now", async () => {
+    const s = running(A); s.trade(A, 500n); s.trade(A, -900n); const t = s.broke([[A, 400n]]); await s.indexer.pass();
     expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", "400"]], []]);
   });
-
-  it("somebody's own Core Op 12, the accounts after it read from a node that is behind the last fill too: told as unknown, no wrong size", async () => {
-    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
-    const first = s.trade(A, 300n); await s.indexer.pass(); s.trade(A, 200n); await s.indexer.pass();
-    const t = response([call(settle(A), coreBroke(A))]); t.response.transaction.message.instructions = [{ ...coreBroke(A), stackHeight: 1 }]; t.response.meta.innerInstructions = [];
-    s.land(t, [[A, 0n]]); s.node.after = { slot: first.response.slot, pos: new Map([[PFL, 300n]]) };
-    await s.indexer.pass();
-    expect([s.closes(t), s.told(t)]).toEqual([[], [PFL]]);
+  it("a size that the recorded fills do not allow: the side is unknown", async () => {
+    const s = running(A); s.trade(A, 500n); const t = s.broke([[A, 400n]]); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, "400"]], [[PFL, ["side"]]]]);
   });
-
-  it("an older transaction that is read again does not make an answer from before the last change good", () => {
-    const s = service([A]), touched = (slot: number) => (s.indexer as any).touched({ unresolved: [{ rowWritten: false, scope: { portfolios: [PFL] } }], events: [] }, slot);
-    touched(9); touched(5);
-    expect((s.indexer as any).dirty.get(PFL)).toBe(9);
+  it("an earlier broke close cuts the other side by a share that nobody says: a side that cannot have turned stays known, one that can is unknown", async () => {
+    const C = more(), s = running(A, B, C); s.trade(C, -300n); s.trade(A, 500n); s.trade(B, 500n); s.broke([[C, 300n]]);
+    s.trade(B, -300n); // B holds between 200 long and 300 short now
+    const t = s.broke([[A, 350n], [B, 150n]]); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "long", "350"], [B.wallet, null, "150"]], [[B.pfl, ["side"]]]]);
   });
-
-  it("such an answer is asked for again in the next pass", async () => {
-    const s = service([A]); s.store.setMeta("backfilled", "x"); s.store.setMeta("winddown_close_v2", "x");
-    s.trade(A, 500n); s.node.late = true; await s.indexer.pass();
-    const snap = () => s.store.db.prepare("SELECT slot FROM pfl_snap WHERE portfolio=?").all(PFL).length;
-    expect(snap()).toBe(0);
+  it("after its own broke close a seat begins at nothing, whatever was unknown before", async () => {
+    const s = running(A); s.land(response([call(settle(A), vsPool(A, true, 9n, 0n))])); const first = s.broke([[A, 9n]]); s.trade(A, -70n); const t = s.broke([[A, 70n]]); await s.indexer.pass();
+    expect([s.closes(first), s.closes(t)]).toEqual([[[WALLET, null, "9"]], [[WALLET, "short", "70"]]]);
+  });
+  // from here on a position turns into one of the same size on the other side, so the logged size gives nothing away
+  const NONE = (q: string) => [[[WALLET, null, q]], [[PFL, ["side"]]]];
+  it("a fill that cannot be read, one of an unexpected shape, one of the same slot or transaction, and one that was given up on: unknown", async () => {
+    const make = async (how: (s: ReturnType<typeof running>) => void, slot = 0) => { const s = running(A); s.trade(A, 500n); how(s); const t = s.broke([[A, 500n]]); if (slot) t.response.slot = s.list.at(-2)!.response.slot; await s.indexer.pass(); return [s.closes(t), s.told(t)]; };
+    expect(await make((s) => { s.trade(A, -1000n); }, 1)).toEqual(NONE("500"));
+    expect(await make((s) => { s.land(response([call(settle(A), vsPool(A, false, 1000n, 0n))])); })).toEqual(NONE("500"));
+    expect(await make((s) => { const x = vsPool(A, false, 1000n, 60_000_000n); s.land(response([call(settle(A), { ...x, accounts: [...x.accounts, "one more"] })])); })).toEqual(NONE("500"));
+    expect(await make((s) => { const x = s.trade(A, -1000n); s.store.markSeen(x.signature, 0); s.store.setMeta(`skipped:${x.signature}`, "null"); })).toEqual(NONE("500"));
+    const s = running(A); s.trade(A, 500n); const c = call(over(22, [A]), coreBroke(A)), t = response([call(settle(A), vsPool(A, false, 1000n, 60_000_000n)), c]); s.land(t); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", "1000"], [WALLET, null, "500"]], [[PFL, ["side"]]]]);
+  });
+  it("a fill that the node's listing left out and that comes only after the close takes the side back", async () => {
+    const s = running(A); s.trade(A, 500n); const missing = s.trade(A, -1000n), t = s.broke([[A, 500n]]); s.list.splice(1, 1); await s.indexer.pass();
+    expect(s.closes(t)).toEqual([[WALLET, "long", "500"]]); // nothing shows that one is missing
+    s.list.splice(1, 0, missing); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual(NONE("500"));
+  });
+  it("an own close, a cut by another seat, or a takeover that the listing left out and that comes only later takes the side back too", async () => {
+    const make = async (how: (s: ReturnType<typeof running>, C: Seat) => number, q: bigint) => {
+      const C = more(), s = running(A, B, C), at = how(s, C), missing = s.list[at], t = s.broke([[A, q]]); s.list.splice(at, 1); await s.indexer.pass(); const was = s.closes(t);
+      s.list.splice(at, 0, missing); await s.indexer.pass(); return [was, s.closes(t), s.told(t)];
+    };
+    const at = (s: ReturnType<typeof running>, t: { signature: string }) => s.list.findIndex((x) => x.signature === t.signature), wrong = (q: string) => [[[WALLET, "long", q]], ...NONE(q)];
+    // 300 long, closed, 150 short: without the close 300 - 150 = 150 long
+    expect(await make((s) => { s.trade(A, 300n); const x = s.broke([[A, 300n]]); s.trade(A, -150n); return at(s, x); }, 150n)).toEqual(wrong("150"));
+    // 100 long, cut to 20 by the close of C, 60 sold: 40 short; without the cut 40 long
+    expect(await make((s, C) => { s.trade(A, 100n); s.trade(C, -300n); const x = s.broke([[C, 300n]]); s.trade(A, -60n); return at(s, x); }, 40n)).toEqual(wrong("40"));
+    // 200 long, 150 of it taken over, 100 sold: 50 short is not 100 long
+    expect(await make((s) => { s.trade(A, 200n); const x = direct(s, [F.dex, PFL, B.pfl, B.seat, MARKET], ask(150n)); s.trade(A, -100n); return at(s, x); }, 100n)).toEqual(wrong("100"));
+  });
+  it("what comes late and cannot have moved the seat's side leaves the row alone: another seat's fill, a fill in another market, a cut in the slot of the close", async () => {
+    const make = async (late: (s: ReturnType<typeof running>, C: Seat) => { response: any }, sameSlot = false) => {
+      const C = more(), s = running(A, C); s.trade(A, 500n); s.trade(C, -300n); const x = late(s, C), at = s.list.length - 1, t = s.broke([[A, 500n]]); if (sameSlot) t.response.slot = x.response.slot;
+      const missing = s.list.splice(at, 1)[0]; await s.indexer.pass(); s.list.splice(at, 0, missing); await s.indexer.pass(); expect(s.store.seen(missing.signature)).toBe(true); return [s.closes(t), s.told(t)];
+    };
+    const same = [[[WALLET, "long", "500"]], []];
+    expect(await make((s, C) => s.trade(C, 70n))).toEqual(same);
+    expect(await make((s) => { const there = <T extends { accounts: string[] }>(c: T): T => ({ ...c, accounts: c.accounts.map((k) => elsewhere[k] ?? k) }); return s.land(response([call(there(settle(A)), there(vsPool(A, false, 1000n, 60_000_000n)))])); })).toEqual(same);
+    expect(await make((s, C) => s.broke([[C, 300n]]), true)).toEqual(same);
+  });
+  it("a listing that is longer than one full read takes (LEAN_BACKFILL_PAGES): older ones may be missing, so no side until a whole one has been read", async () => {
+    const s = complete(service([A], { LEAN_BACKFILL_PAGES: "1" })); s.node.older = Array.from({ length: 1000 }, (_, i) => `old${i}`); for (const x of s.node.older) s.store.markSeen(x, 1);
+    s.indexer.behind = true; s.trade(A, 500n); const t = s.broke([[A, 500n]]); await s.indexer.pass();
+    expect([s.closes(t), s.told(t), s.indexer.behind]).toEqual([...NONE("500"), true]);
+    s.node.older = []; await s.indexer.pass(); s.trade(A, 70n); const u = s.broke([[A, 70n]]); await s.indexer.pass();
+    expect([s.closes(u), s.told(u), s.indexer.behind]).toEqual([[[WALLET, "long", "70"]], [], false]);
+  });
+  it("a peek reads ahead of older transactions: it says no side, and the pass that comes to them writes the close anew", async () => {
+    const s = running(A); s.trade(A, 500n); await s.indexer.pass(); const turned = s.trade(A, -1000n), t = s.broke([[A, 500n]]); s.list.splice(1, 1);
+    await s.indexer.pass([F.dex], true);
+    expect([s.closes(t), s.told(t)]).toEqual(NONE("500"));
+    s.list.splice(1, 0, turned); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", "500"]], []]);
+  });
+  /** somebody's own call to Core */
+  const direct = (s: ReturnType<typeof running>, accounts: string[], data: ArrayLike<number>) => { const t = response([call(settle(A), coreBroke(A))]); t.response.transaction.message.instructions = [{ ...ix(F.core, accounts, data), stackHeight: 1 }]; t.response.meta.innerInstructions = []; return s.land(t); };
+  const ask = (q: bigint) => { const d = Buffer.alloc(9); d[0] = 15; d.writeBigUInt64LE(q, 1); return d; };
+  it("what a takeover, a Core Op 12 over several markets, and a close with a new trade in its slot leave behind is not taken for nothing", async () => {
+    const make = async (how: (s: ReturnType<typeof running>) => void, q: bigint) => { const s = running(A, B); how(s); const t = s.broke([[A, q]]); await s.indexer.pass(); return [s.closes(t), s.told(t)]; };
+    // the loser of a takeover keeps a part: 300 - 100 - 100 = 100 long, and 0 - 100 would be short
+    expect(await make((s) => { s.trade(A, 300n); direct(s, [F.dex, PFL, B.pfl, B.seat, MARKET], ask(100n)); s.trade(A, -100n); }, 100n)).toEqual(NONE("100"));
+    // the taker has what it took: 200 - 100. The loser is on record or not
+    for (const loser of [B.pfl, key()]) expect(await make((s) => { s.trade(B, 200n); direct(s, [F.dex, loser, PFL, SEAT, MARKET], ask(200n)); s.trade(A, -100n); }, 100n)).toEqual(NONE("100"));
+    // a Core Op 12 over two markets closed the other one: 200 - 100
+    expect(await make((s) => { s.trade(A, 200n); direct(s, [F.dex, PFL, MARKET, MARKET2], [12]); s.trade(A, -100n); }, 100n)).toEqual(NONE("100"));
+    // closed, and 100 bought in the same slot: 100 - 50
+    expect(await make((s) => { s.trade(A, 9n); const x = s.broke([[A, 9n]]); s.trade(A, 100n).response.slot = x.response.slot; s.trade(A, -50n); }, 50n)).toEqual(NONE("50"));
+  });
+  it("a buy, a cut and a sale in one slot, in an order that nobody recorded: (50 + 100) x 40 % - 100 is short, 50 long is not the answer", async () => {
+    const C = more(), s = running(A, C); s.trade(A, 50n); const x = s.trade(A, 100n); s.trade(C, -300n).response.slot = x.response.slot; s.broke([[C, 300n]]).response.slot = x.response.slot; s.trade(A, -100n).response.slot = x.response.slot;
+    const t = s.broke([[A, 40n]]); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual(NONE("40"));
+  });
+  it("on a side that was cut Core rounds the contracts of a fill down: an atom less is still that position", async () => {
+    const C = more(), s = running(A, C); s.trade(C, -300n); s.broke([[C, 300n]]); s.trade(A, 100n); const t = s.broke([[A, 99n]]); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "long", "99"]], []]);
+  });
+  it("somebody's own Core Op 12 beside a CloseUnder of the same seat: one row, the CloseUnder's; the other call is told", async () => {
+    const s = running(A); s.trade(A, 500n); const t = s.broke([[A, 500n]]); t.response.transaction.message.instructions.push({ ...coreBroke(A), stackHeight: 1 }); await s.indexer.pass();
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, "500"]], [[PFL, ["side"]], [PFL, undefined]]]);
+  });
+  it("a close that is read again: the row of the thin seat beside it is not written anew, and its fee stays known", async () => {
+    const s = running(A, B); s.trade(A, 500n); s.trade(B, 70n); const t = s.land(response([call(over(22, [B, A]), vsPool(B, false, 70n, 60_000_000n), coreBroke(A))]));
+    await s.indexer.sample(); await s.indexer.pass(); const thin = () => s.store.db.prepare("SELECT rowid r FROM trades WHERE tx_signature=? AND trader=?").all(t.signature, B.wallet);
+    expect((s.store.events({ kind: "fill", limit: 9 }) as any[]).find((e) => e.signature === t.signature)).toMatchObject({ detail: { fee_atoms: "0" } });
+    const was = thin(); s.trade(A, 9n); await s.indexer.pass(); s.store.db.prepare("DELETE FROM seen WHERE signature=?").run(t.signature); await s.indexer.pass();
+    expect([s.closes(t).length, thin()]).toEqual([2, was]);
+  });
+  it("a takeover: the side of the loser from its fills, never a size (Core may take less than was asked for)", async () => {
+    const s = running(A), t = s.land(response([call(settle(A), coreBroke(A))])), d = Buffer.alloc(9); d[0] = 15; d.writeBigUInt64LE(200n, 1); s.list.pop(); s.trade(A, -500n); s.land(t); t.response.slot += 9;
+    t.response.transaction.message.instructions = [{ ...ix(F.core, [F.dex, PFL, "taker", "owner", MARKET], d), stackHeight: 1 }]; t.response.meta.innerInstructions = [];
     await s.indexer.pass();
-    expect(snap()).toBe(1);
+    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, "short", null]], [[PFL, ["size"]]]]);
+  });
+  it("its volume counts though the side is unknown", async () => {
+    const s = running(A); await addMarket(s.store); await s.indexer.sample(); s.trade(A, 500n); const t = s.broke([[A, 400n]]); await s.indexer.pass();
+    expect(s.told(t)).toEqual([[PFL, ["side"]]]);
+    expect(new MarketData(s.store.db, {}, [], () => BLOCK * 1000 + 1000).stats(true).markets[MARKET]).toMatchObject({ trades24h: 2, volume24hE6: "54000" });
   });
 });
 
 describe("a row's key comes from the call, not from which of the others could be read", () => {
   it.each([["through the pool", (s: Seat) => vsPool(s, false, 9n, 60_000_000n)], ["by Core Op 12", coreBroke]] as const)("%s: the second of two seats has the same keys whether the first one's wallet is known or not", (_n, how) => {
     const C = more(), t = built(call(over(22, [A, C]), how(A), how(C)), call(over(22, [B]), how(B)));
-    const states: StateReader = (k) => { const s = [A, B, C].find((x) => x.pfl === k); return s ? { pre: portfolio(s.seat, 500n), post: portfolio(s.seat, 0n) } : k === MARKET ? { pre: marketBytes(), post: marketBytes() } : undefined; };
-    const keys = (look: ReturnType<typeof lookup>) => { const d = decode(t, look, states); return [B, C].map((s) => [d.trades.filter((x) => x.trader === s.wallet).map((x) => x.leg_index), d.events.filter((e) => e.actor === s.wallet).map((e) => [e.kind, e.ix_index, e.inner_index])]); };
+    const keys = (look: ReturnType<typeof lookup>) => { const d = decode(t, look, none, record("long")); return [B, C].map((s) => [d.trades.filter((x) => x.trader === s.wallet).map((x) => x.leg_index), d.events.filter((e) => e.actor === s.wallet).map((e) => [e.kind, e.ix_index, e.inner_index])]); };
     const all = keys(lookup(A, B, C));
     expect(all.flat(2).length).toBeGreaterThan(3);
     expect(keys(lookup(B, C))).toEqual(all);
   });
 
-  it("one Core Op 12 over two markets: two rows, each with its own key", () => {
-    const two = (qty: bigint) => { const b = portfolio(SEAT, qty), l = RwPflOff.headerSize, st = RwPflOff.legStride; b.copyWithin(l + st, l, l + st); if (qty > 0n) b.set(new PublicKey(MARKET2).toBytes(), l + st + RwLegOff.market); return b; };
+  it("one Core Op 12 over two markets: nothing says in which of them it closed a position, so it has no row and is told once", () => {
     const t = built(call({ accounts: ["w"], data: [99] })), one = { programId: F.core, accounts: [F.dex, PFL, MARKET, MARKET2], data: Uint8Array.from([12]), inner: [] }; t.instructions = [{ programId: F.riskController, accounts: ["w"], data: Uint8Array.from([99]), inner: [one] }] as never;
-    const d = decode(t, lookup(A), (k) => (k === PFL ? { pre: two(500n), post: two(0n) } : k === MARKET || k === MARKET2 ? { pre: marketBytes(), post: marketBytes() } : undefined));
-    expect(d.trades.map((x) => [x.slab_address, x.leg_index])).toEqual([[MARKET, 1000], [MARKET2, 1001]]);
-    expect(new Set(d.events.filter((e) => e.kind === "liquidation").map((e) => `${e.ix_index} ${e.inner_index}`)).size).toBe(2);
+    const d = decode(t, lookup(A), brokeStates(SEAT, PFL), record("long"));
+    expect([d.trades, open(d).map((u) => u.scope)]).toEqual([[], [{ slab: null, portfolios: [PFL] }]]);
+  });
+
+  it("13 Core Op 12 of 8 markets each before a CloseUnder with 8 broke seats: every close has its own key", () => {
+    const seats = [A, B, more(), more(), more(), more(), more(), more()], c = call(over(22, seats), ...seats.map(coreBroke)), t = built(c);
+    const wide = Array.from({ length: 13 }, () => ({ programId: F.core, accounts: [F.dex, key(), ...Array.from({ length: 8 }, () => MARKET2)], data: Uint8Array.from([12]), inner: [] }));
+    t.instructions = [...wide, ...t.instructions, { ...t.instructions[0] }] as never; t.logs = [...wide.flatMap(() => [`Program ${F.core} invoke [1]`, `Program ${F.core} success`]), ...logsOf([c, c])];
+    const d = decode(t, lookup(...seats), none, record("long"));
+    expect([new Set(d.trades.map((x) => x.leg_index)).size, new Set(d.events.filter((e) => e.kind === "liquidation").map((e) => `${e.ix_index} ${e.inner_index}`)).size]).toEqual([16, 16]);
   });
 
   it("a new database that learns a seat's wallet only after its first full read: both seats of the close have one row", async () => {
     const C = more(), s = service([A, C]), of = (x: Seat) => s.store.db.prepare("DELETE FROM seats WHERE seat=?").run(x.seat);
     s.trade(C, 700n); s.trade(A, 500n); of(A);
-    const t = s.land(response([call(over(22, [A, C]), vsPool(A, false, 500n, 60_000_000n), vsPool(C, false, 700n, 60_000_000n))]), [[A, 0n], [C, 0n]]);
+    const t = s.land(response([call(over(22, [A, C]), vsPool(A, false, 500n, 60_000_000n), vsPool(C, false, 700n, 60_000_000n))]));
     await s.indexer.pass();
     expect(s.closes(t)).toEqual([[C.wallet, "long", "700"]]);
     seatsKnown(s.store, A);

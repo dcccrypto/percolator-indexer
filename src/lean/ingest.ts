@@ -21,7 +21,7 @@
  *     CURRENT account is fetched, see `headState`), the market id of a created market, the amount of ClearDeadLeg / ClaimResolved,
  *     the account kind of CloseAccount.
  *   - NOT decoded, marked `unresolved` (and an `unresolved_fill` marker event for fills): Core Op 23 TradeWithMatcher (the executed
- *     price/size live only in the matcher ctx account), Core Op 12 Liquidate (size = victim leg PRE - POST), and a bilateral Op 11
+ *     price/size live only in the matcher ctx account), Core Op 12 Liquidate (size = victim leg PRE - POST; rewrite-v1: README.md, "Catching up"), and a bilateral Op 11
  *     with execPrice 0 (= at mark) unless the market's current mark is available.
  *   - RiskController FastFill (rewrite-v1) names the trader's seat, not the wallet. The wallet comes from the signed order, from an earlier transaction that names both,
  *     or from the seat account, read at most once per pass; when none of them has it the fill is `unresolved`.
@@ -93,7 +93,9 @@ export interface IngestOptions {
   /** after a first decode, fetch the CURRENT account of every market that has a fill row with an unknown fee, so RC fills can fall back to a tradeFeeBps estimate */
   headState?: boolean;
   commitment?: "confirmed" | "finalized";
-  /** rewrite-v1: account states only the caller can supply (the portfolio before a liquidation); asked when a Liquidate / Takeover is unresolved without them */
+  /** rewrite-v1: account states only the caller can supply: a matcher's answer, and the price in force at a liquidation; asked when one is missing */
+  /** the listing was cut: transactions older than the first one of this pass may be missing. Called before anything is recorded */
+  onTruncated?: () => void;
   extraStates?: (tx: LeanTx, first: LeanDecoded) => Promise<StateReader>;
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
@@ -167,6 +169,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
+  if (truncated && !opts.abortIfTruncated) opts.onTruncated?.();
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
   const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
@@ -269,14 +272,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
-      if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
-      // a liquidation that nobody's RiskController call names: that its portfolio is a seat's is known only from these states
-      const lateSeats = first.unresolved.some((u) => u.op === "Liquidate") ? decodeLeanTransaction(tx, programs, states, opts.deps?.positionContext, walletOfSeat).unresolved.map((u) => u.seat).filter((x): x is NonNullable<typeof x> => !!x) : [];
-      try { if (lateSeats.length) await readSeats(tx, lateSeats); } catch (e) {
-        report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
-        if (opts.stopOnFetchError) break;
-        continue;
-      }
+      if (opts.extraStates && (first.trades.some((t) => t.is_liquidation && t.price === null) || first.unresolved.some((u) => u.matcher))) states = overlay(states, await opts.extraStates(tx, first));
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);
@@ -368,7 +364,7 @@ async function settingsUnchanged(rpc: RpcCall, a: { ctx: string; program: string
   }
   return true;
 }
-const overlay = (base: StateReader, top: StateReader): StateReader => (k) => top(k) ?? base(k);
+const overlay = (base: StateReader, top: StateReader): StateReader => (k) => { const t = top(k), b = base(k); return t && b ? { ...b, ...t } : t ?? b; };
 
 // ---------------------------------------------------------------------------------------------------------------- CLI
 function parseArgs(argv: string[]): Record<string, string | boolean> {

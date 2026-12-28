@@ -377,7 +377,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat"> = {}) =>
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown"> = {}) =>
     out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
@@ -771,7 +771,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       fee: fee !== null && fee > 0n ? usd(fee) : 0,
       tx_signature: tx.signature,
       asset_index: 0,
-      leg_index: LIQ_LEG_BASE + l.ixIndex * 100 + Math.min(liqOrdinal, 99),
+      leg_index: LIQ_LEG_BASE + l.ixIndex * 100 + liqOrdinal, // counts through the transaction: no cap
       is_liquidation: true,
       size_provenance: null,
       created_at: blockTime ?? undefined,
@@ -1243,7 +1243,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, ownerOfPortfolio: (p) => ctx?.ownerOfPortfolio(p) ?? null, heldSide: (p, m, size) => ctx?.heldSide?.(p, m, size, { slot: tx.slot, signature: tx.signature }) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
@@ -1409,7 +1409,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       actor: null,
       subject: null,
       amount: null,
-      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}) },
+      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}) },
       slot: tx.slot,
       block_time: blockTime,
     });

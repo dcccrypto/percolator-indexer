@@ -10,7 +10,7 @@
  *   15 Takeover         [dex, loserPfl, takerPfl, taker(S), markets..]  data [15] + u64 contracts per market, one of them not 0
  *   14 16 17 19 22 26   no dex account
  */
-import { POSITION_CHANGING_OPS, RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
+import { POSITION_CHANGING_OPS, RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, u64 } from "./layout.js";
 import { classifyRcFill, type SolLog64Event } from "./events.js";
 import { PublicKey } from "@solana/web3.js";
 import { RC_FAST_FILL, signedOrder } from "./seats.js";
@@ -50,7 +50,7 @@ export interface RewriteContext {
   out: LeanDecoded;
   snap: (key: string | undefined) => AccountSnap;
   shape: (l: Loc, name: string, minData: number, minAccounts: number) => boolean;
-  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat">) => void;
+  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown">) => void;
   event: (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex?: number) => void;
   feeOf: (market: string) => { atoms: bigint | null; why: string | null };
   coreWords: (l: Loc) => bigint[] | null;
@@ -63,6 +63,9 @@ export interface RewriteContext {
   seatWallet: (seat: string, rcProgram: string, rcCfg: string, signer: string) => string | null;
   /** who a portfolio's owner stands for: the wallet if the owner is a seat, else the owner */
   holderOf: (l: Loc, owner: string) => string;
+  /** from the record of earlier transactions (PositionContext); null = not on record / does not follow from it */
+  ownerOfPortfolio: (portfolio: string) => string | null;
+  heldSide: (portfolio: string, market: string, size: bigint | null) => "long" | "short" | null;
   blockTime: string | null;
   /** take `n` numbers for the rows of one Core call and return the first. Taken before it is known whether the call can be read: a row's key must be the same when the transaction is decoded again and more of it can be read */
   nextFill: (n: number) => number;
@@ -132,10 +135,10 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   };
 
   /** the per-market rows of a trade's data, or null when the data and the account list do not fit */
-  const orders = (l: Loc, name: string, first: number) => {
+  const orders = (l: Loc, name: string, first: number, portfolios: string[]) => {
     const d = l.ix.data, markets = l.ix.accounts.slice(first);
     if (markets.length < 1 || markets.length > 16 || d.length !== 1 + 18 * markets.length) {
-      c.unresolved(l, name, `unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`);
+      c.unresolved(l, name, `unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`, false, { scope: { slab: null, portfolios } });
       return null;
     }
     return markets.map((market, i) => {
@@ -146,7 +149,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
 
   function trade(l: Loc): void {
     const a = l.ix.accounts;
-    const rows = orders(l, "Trade", 5);
+    const rows = orders(l, "Trade", 5, [a[1], a[2]]);
     if (!rows) return;
     const [dex, buyerPfl, sellerPfl, buyer, seller] = a;
     const traded = rows.filter((r) => r.qty > 0n);
@@ -287,7 +290,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
   function tradeWithMatcher(l: Loc): void {
     const name = "TradeWithMatcher";
     const a = l.ix.accounts;
-    const rows = orders(l, name, 7);
+    const rows = orders(l, name, 7, [a[1], a[3]]);
     if (!rows) return;
     const [dex, takerPfl, taker, makerPfl, matcherProg, matcherCtx] = a;
     const traded = rows.filter((r) => r.qty > 0n);
@@ -320,76 +323,71 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     });
   }
 
-  /** one position (or part of it) gone from `portfolio` by Op 12 / 15, read from the state before and after. `contracts`: its size, where a log line says it; the states count in units, which are more than contracts on a side that an earlier liquidation has cut */
-  const closedPosition = (l: Loc, n: number, portfolio: string, market: string, detail: Record<string, unknown>, contracts?: bigint): "row" | "unchanged" | "unknown" | "shared" => {
-    // PRE / POST are those of the whole transaction: another Core instruction naming the same portfolio makes the close not this call's alone (audit #576)
-    if (c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(portfolio))) return "shared";
-    const pre = readRwPortfolio(c.snap(portfolio).pre);
-    const post = readRwPortfolio(c.snap(portfolio).post);
-    const mk = readRwMarket(c.snap(market).post) ?? readRwMarket(c.snap(market).pre);
-    if (!pre || !post || !mk) return "unknown";
-    const before = pre.legs.find((x) => x.market === market && x.side !== SIDE.FLAT);
-    if (!before) return "unchanged";
-    const after = post.legs.find((x) => x.market === market && x.side !== SIDE.FLAT);
-    const closed = before.rawBasis - (after ? after.rawBasis : 0n);
-    if (closed <= 0n) return "unchanged";
-    const side = before.side === SIDE.LONG ? "long" : "short";
-    const size = (contracts ?? closed).toString();
-    const holder = c.holderOf(l, pre.owner);
+  /**
+   * The row of a position that Core Op 12 or 15 closed. Core logs nothing about it. ONE rule: size and side are written only when they follow from the transaction itself (the controller's log line)
+   * or from the fills that this file has recorded without a gap before it (`heldSide`). Otherwise the row stands with size / side null, and an `unresolved_fill` beside it says which (`detail.unknown`).
+   * No account that a node shows decides it.
+   */
+  const closeRow = (l: Loc, n: number, x: { portfolio: string; market: string; trader: string; size: bigint | null; side: "long" | "short" | null; portfolios: string[]; why: string[]; detail: Record<string, unknown> }): void => {
+    const s = c.snap(x.market), mark = s.mark ?? readRwMarket(s.pre)?.markPrice ?? 0n, unknown = [...(x.size === null ? ["size"] : []), ...(x.side === null ? ["side"] : [])], leg = LIQ_LEG_BASE + l.ixIndex * 100 + n;
     out.trades.push({
-      slab_address: market,
-      trader: holder,
-      side,
-      size,
-      price: mk.markPrice > 0n ? Number(mk.markPrice) / E6 : null, // null: the price in force is not proven (live.ts)
+      slab_address: x.market,
+      trader: x.trader,
+      side: x.side,
+      size: x.size === null ? null : x.size.toString(),
+      price: mark > 0n ? Number(mark) / E6 : null, // null: the price in force is not proven (live.ts)
       fee: 0,
       tx_signature: tx.signature,
       asset_index: 0,
-      leg_index: LIQ_LEG_BASE + l.ixIndex * 100 + Math.min(n, 99),
+      leg_index: leg, // `n` counts through the whole transaction, so it needs no cap: a later call's numbers are all higher
       is_liquidation: true,
       size_provenance: null,
       created_at: c.blockTime ?? undefined,
     });
     c.event(l, "liquidation", {
-      slab_address: market,
-      actor: holder,
-      subject: portfolio,
-      amount: size,
-      detail: { closed_raw: closed.toString(), victim_side: side, mark_price_e6: mk.markPrice > 0n ? mk.markPrice.toString() : null, victim_capital_before: pre.capital.toString(), victim_capital_after: post.capital.toString(), ...detail },
-    }, FILL_INNER_BASE + n); // one call may close several markets: the key is the liquidation's ordinal
-    return "row";
+      slab_address: x.market,
+      actor: x.trader,
+      subject: x.portfolio,
+      amount: x.size === null ? null : x.size.toString(),
+      detail: { victim_side: x.side, mark_price_e6: mark > 0n ? mark.toString() : null, leg_index: leg, call_inner: l.innerIndex, ...x.detail },
+    }, FILL_INNER_BASE + n);
+    if (unknown.length) c.unresolved(l, "Liquidate", x.why.join("; "), false, { scope: { slab: x.market, portfolios: x.portfolios }, unknown });
   };
+  /** another Core call of this transaction moves positions of the same portfolio: what it held before this call is not what it held before the transaction */
+  const shared = (l: Loc, portfolio: string) => c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(portfolio));
+  const NO_SIDE = "the side does not follow from the fills recorded before it";
 
   function liquidate(l: Loc): void {
     if (!c.shape(l, "Liquidate", 1, 3)) return;
-    const [dex, portfolio, ...markets] = l.ix.accounts, first = c.nextLiq(markets.length);
+    const [dex, portfolio, ...markets] = l.ix.accounts, n = c.nextLiq(markets.length), market = markets[0];
+    const scope = { slab: markets.length === 1 ? market : null, portfolios: [portfolio] };
     // CloseUnder liquidates a seat that owes more than it has: the call names the seat, and without its wallet there is no row
     const rc = l.parent && c.isRc(l.parent) && l.parent.data[0] === CLOSE_UNDER ? l.parent : null;
-    const seat = rc ? closeSeats(rc)?.find((x) => x.pfl === portfolio)?.seat : undefined;
-    if (rc && (!seat || !c.seatWallet(seat, rc.programId, rc.accounts[0], ""))) {
-      return void c.unresolved(l, "Liquidate", seat ? `the wallet of seat ${seat} is not known` : "CloseUnder names no seat for this portfolio", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] }, ...(seat ? { seat: { address: seat, rcProgram: rc.programId } } : {}) });
+    if (!rc) {
+      // somebody's own call: nothing says what it closed. Of several markets not even in which of them, and beside another call not that it was this one
+      const owner = c.ownerOfPortfolio(portfolio), why = markets.length !== 1 ? "a Core Op 12 over several markets: nothing says in which of them it closed a position" : shared(l, portfolio) ? SHARED : !owner ? "the owner of the portfolio is not on record" : null;
+      if (why !== null) return void c.unresolved(l, "Liquidate", why, false, { scope });
+      return closeRow(l, n, { portfolio, market, trader: c.holderOf(l, owner!), size: null, side: null, portfolios: [portfolio], why: ["a Core Op 12 outside the RiskController: nothing says the size or the side"], detail: { dex, mode: "broke" } });
+    }
+    const seat = closeSeats(rc)?.find((x) => x.pfl === portfolio)?.seat, wallet = seat ? c.seatWallet(seat, rc.programId, rc.accounts[0], "") : null;
+    if (!seat || !wallet || markets.length !== 1) {
+      return void c.unresolved(l, "Liquidate", !seat ? "CloseUnder names no seat for this portfolio" : !wallet ? `the wallet of seat ${seat} is not known` : "a Core Op 12 over several markets", false, { scope, ...(seat && !wallet ? { seat: { address: seat, rcProgram: rc.programId } } : {}) });
     }
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
     // the controller writes one line for each seat, in the order of its calls: the k-th line is the k-th Core Op 12's
-    const line = rc ? c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && x.ix.data[0] === l.ix.data[0]).indexOf(l)] : undefined;
-    const said = line?.fields.portfolio === first8 ? line.fields.qty : undefined;
-    if (rc && said === undefined && (line || !c.logsReliable)) {
-      return void c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size, or missing", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
-    }
-    const results = markets.map((m, j) => closedPosition(l, first + j, portfolio, m, { dex, mode: "broke", ...(seat ? { via: "CloseUnder", seat } : {}) }, said));
-    if (!results.includes("row")) {
-      c.unresolved(l, "Liquidate", results.includes("shared") ? SHARED : results.includes("unknown") ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
-    }
+    const line = c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && x.ix.data[0] === l.ix.data[0]).indexOf(l)];
+    const size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty : null, side = shared(l, portfolio) ? null : c.heldSide(portfolio, market, size);
+    closeRow(l, n, { portfolio, market, trader: wallet, size, side, portfolios: [portfolio], why: [...(size === null ? ["the log is cut before the controller's line with the size, or missing"] : []), ...(side === null ? [NO_SIDE] : [])], detail: { dex, mode: "broke", via: "CloseUnder", seat } });
   }
 
   function takeover(l: Loc): void {
     const d = l.ix.data;
-    const [dex, loser, takerPfl, taker, ...markets] = l.ix.accounts;
+    const [dex, loser, takerPfl, taker, ...markets] = l.ix.accounts, n = c.nextLiq(1);
     const asked = markets.length >= 1 && d.length === 1 + 8 * markets.length ? markets.map((market, i) => ({ market, qty: u64(d, 1 + 8 * i) })).filter((x) => x.qty > 0n) : [];
     if (asked.length !== 1) return void c.unresolved(l, "Liquidate", `takeover of unexpected shape: ${d.length} data bytes / ${l.ix.accounts.length} accounts`, false, { scope: { slab: null, portfolios: [loser, takerPfl] } });
-    const { market, qty } = asked[0];
-    const r = closedPosition(l, c.nextLiq(1), loser, market, { dex, mode: "takeover", requested_qty: qty.toString(), takeover_portfolio: takerPfl, takeover_owner: taker });
-    if (r !== "row") c.unresolved(l, "Liquidate", r === "shared" ? SHARED : r === "unknown" ? "takeover: portfolio before/after or market state not available" : "takeover: the position did not shrink", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
+    const { market, qty } = asked[0], owner = c.ownerOfPortfolio(loser), side = shared(l, loser) ? null : c.heldSide(loser, market, null);
+    if (!owner) return void c.unresolved(l, "Liquidate", "the owner of the portfolio is not on record", false, { scope: { slab: market, portfolios: [loser, takerPfl] } });
+    closeRow(l, n, { portfolio: loser, market, trader: c.holderOf(l, owner), size: null, side, portfolios: [loser, takerPfl], why: ["a takeover closes what Core works out, which can be less than was asked for", ...(side === null ? [NO_SIDE] : [])], detail: { dex, mode: "takeover", requested_qty: qty.toString(), takeover_portfolio: takerPfl, takeover_owner: taker } });
   }
 
   function createMarket(l: Loc): void {

@@ -186,23 +186,22 @@ async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?
 }
 
 describe.each(SPEEDS)("a liquidation found late, at %i ms a slot", (slotMs) => {
-  it.each([10_000, 55_000, 90_000, 3_600_000])("%i ms late, and the market still has its price from before: that one, the 24 h volume stays known", async (late) => {
-    const r = await lateLiquidation(slotMs, late);
-    expect(r).toMatchObject({ resolved: 1, unresolved: 0, price: expect.any(Number) });
-    expect(r.volume).not.toBeNull();
+  it.each([10_000, 55_000, 90_000, 3_600_000])("%i ms late, and the market still has its price from before: that one", async (late) => {
+    // unresolved: Core logs no size for a call that is not the controller's, so its row has none and the 24 h volume is unknown with or without a price (poolClose.test.ts has the volume of a CloseUnder)
+    expect(await lateLiquidation(slotMs, late)).toEqual({ resolved: 1, unresolved: 1, price: expect.any(Number), volume: null });
   });
 
   it.each([1_000, 10_000, 90_000])("%i ms late, and the market's price has moved since: the row has no price, the volume is unknown", async (late) => {
-    expect(await lateLiquidation(slotMs, late, { moved: true })).toEqual({ resolved: 1, unresolved: 0, price: null, volume: null });
+    expect(await lateLiquidation(slotMs, late, { moved: true })).toEqual({ resolved: 1, unresolved: 1, price: null, volume: null });
   });
 
   it("read from a node that is still before it: another price can come until then, so none", async () => {
-    expect(await lateLiquidation(slotMs, -2_000)).toEqual({ resolved: 1, unresolved: 0, price: null, volume: null });
+    expect(await lateLiquidation(slotMs, -2_000)).toEqual({ resolved: 1, unresolved: 1, price: null, volume: null });
   });
 
   it("no block time, no slot time, or a chain clock that lags change nothing in that", async () => {
     for (const o of [{ noBlockTime: true }, { samplesFail: true }, { chainClockLagMs: 120_000 }]) {
-      expect(await lateLiquidation(slotMs, 55_000, o)).toMatchObject({ resolved: 1, unresolved: 0, price: expect.any(Number) });
+      expect(await lateLiquidation(slotMs, 55_000, o)).toMatchObject({ resolved: 1, unresolved: 1, price: expect.any(Number) });
       expect(await lateLiquidation(slotMs, 55_000, { ...o, moved: true })).toMatchObject({ resolved: 1, price: null, ...("noBlockTime" in o ? {} : { volume: null }) }); // a row without a time is in no 24 h
     }
   });

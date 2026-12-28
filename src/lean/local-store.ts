@@ -12,6 +12,27 @@ import type { SeatOwner } from "./seats.js";
 import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
+const min0 = (x: bigint) => (x < 0n ? x : 0n);
+/** what one recorded event did to a portfolio's position: a signed number of contracts; "cut" = a share of it may be gone; "gone" = all of it; "lost" = nobody knows; "none" */
+type Move = bigint | "cut" | "gone" | "lost" | "none";
+function moveOf(r: { slab: string | null; kind: string; subject: string | null; amount: string | null; d: string }, pfl: string): Move {
+  const d = JSON.parse(r.d ?? "{}") as Record<string, unknown>;
+  if (r.kind === "fill") {
+    const q = BigInt(r.amount ?? "0"), buys = d.taker_is_buying;
+    if (d.long_portfolio === pfl) return q; // long_portfolio = who buys
+    if (d.short_portfolio === pfl) return -q;
+    if (typeof buys !== "boolean") return "lost";
+    return r.subject === pfl ? (buys ? q : -q) : d.lp_portfolio === pfl ? (buys ? -q : q) : "lost";
+  }
+  if (r.kind === "liquidation") return r.subject === pfl && d.mode === "broke" ? "gone" : "cut"; // a takeover is told too: "lost" for its taker, see below
+  if (r.kind === "dead_leg_cleared") return "gone";
+  if (r.kind !== "unresolved_fill") return "lost"; // an RC Split / Drain
+  const p = d.portfolios as string[] | undefined;
+  if (d.op !== "Liquidate") return !p || p.includes(pfl) ? "lost" : "none";
+  // a close that is told: [the loser] of a Core Op 12, [the loser, the taker] of a takeover. A Core Op 12 over several markets names none (slab null), and closed all of the position or nothing
+  return !p ? "lost" : p[1] === pfl ? "lost" : p[0] === pfl && p.length === 1 && r.slab !== null ? "gone" : "cut";
+}
+
 export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(path: string) {
@@ -50,6 +71,8 @@ export class LocalLeanStore {
       CREATE INDEX IF NOT EXISTS ev_subject ON lean_events (subject, slot DESC, ix_index DESC, inner_index DESC);
       CREATE INDEX IF NOT EXISTS ev_slab_v2 ON lean_events (slab_address, slot DESC, ix_index DESC, inner_index DESC);
       CREATE INDEX IF NOT EXISTS ev_kind_v2 ON lean_events (kind, slot DESC, ix_index DESC, inner_index DESC);
+      CREATE INDEX IF NOT EXISTS ev_short ON lean_events (json_extract(row,'$.detail.short_portfolio'), slot) WHERE kind='fill';
+      CREATE INDEX IF NOT EXISTS ev_lp ON lean_events (json_extract(row,'$.detail.lp_portfolio'), slot) WHERE kind='fill';
       CREATE INDEX IF NOT EXISTS ev_kind_slab ON lean_events (kind, slab_address, slot DESC);
       DROP INDEX IF EXISTS trades_trader; DROP INDEX IF EXISTS trades_slab; DROP INDEX IF EXISTS ev_actor; DROP INDEX IF EXISTS ev_slab;`);
     this.db.exec("ANALYZE");
@@ -71,14 +94,14 @@ export class LocalLeanStore {
   startReread(): boolean {
     if (this.getMeta("winddown_close_v2") !== null) return false;
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
-    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')`);
+    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill') AND json_extract(row,'$.detail.unknown') IS NULL`); // a close that has its row stays told until it is written anew (forgetCloses)
     if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
     return true;
   }
   /**
    * Re-read of the RiskController FastFills that an older decoder recorded as `unresolved_fill` + a false `rc_drain`, or without their order number: drops every row and the `seen` mark of those
    * transactions, the `seen` marks of the ones that opened their portfolios (they name the seats' wallets), and sets `catchup`, so the next full pass decodes them again, oldest first.
-   * The same for the closes that sent their Core Trade under op 16, 22 or 23. Liquidation rows stay: the state they were sized from is gone, and those under a seat are renamed to its wallet.
+   * The same for the closes that sent their Core Trade under op 16, 22 or 23. Rows of Core Op 12 in them are written anew then (`forgetCloses`); all others stay, and those under a seat are renamed to its wallet.
    * Called by the service at start-up. It needs no flag: what is decoded now does not match any more. Returns the number of transactions.
    */
   rereadFastFills(): number {
@@ -138,6 +161,16 @@ export class LocalLeanStore {
     // the stack's own accounts, from what was recorded under its dex (market_created / portfolio_open / vault_init are written only for it): a market, a portfolio, a vault registry, a Launcher record
     const own = q("SELECT 1 FROM lean_events WHERE (kind='market_created' AND slab_address=?1) OR (kind='portfolio_open' AND subject=?1) OR (kind='vault_init' AND subject=?1) OR (kind='market_created' AND json_extract(row,'$.detail.launcher_record')=?1) LIMIT 1");
     const byRecord = q("SELECT slab_address s FROM lean_events WHERE kind='market_created' AND json_extract(row,'$.detail.launcher_record')=? AND slab_address IS NOT NULL LIMIT 1");
+    const opened = q("SELECT MIN(slot) s FROM lean_events WHERE kind='portfolio_open' AND subject=?");
+    // all that can have moved this portfolio's position in the market, or cut it: fills that name it, every liquidation (its own row or `by_trade` = a fill too), fills that could not be read, clears
+    const col = (index: string) => `SELECT slot, slab_address slab, kind, subject, amount, json_extract(row,'$.detail') d FROM lean_events INDEXED BY ${index} WHERE signature<>?5 AND slot>=?1 AND slot<=?2 AND `, short = "json_extract(row,'$.detail.short_portfolio')", lp = "json_extract(row,'$.detail.lp_portfolio')";
+    // each part names its index: a market has hundreds of thousands of fills, a seat a few
+    const moves = q([
+      col("ev_subject") + "slab_address=?3 AND subject=?4 AND kind IN ('fill','rc_split','rc_drain','dead_leg_cleared')", // the fill of a taker, a buyer, a seat
+      col("ev_short") + `slab_address=?3 AND subject<>?4 AND kind='fill' AND ${short}=?4`, col("ev_lp") + `slab_address=?3 AND subject<>?4 AND kind='fill' AND ${short} IS NOT ?4 AND ${lp}=?4`, // of the other side
+      col("ev_kind_slab") + `slab_address=?3 AND subject<>?4 AND kind IN ('rc_split','rc_drain') AND ${lp}=?4`,
+      col("ev_kind_slab") + "slab_address=?3 AND kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL", col("ev_kind_slab") + "slab_address=?3 AND kind='unresolved_fill'", col("ev_kind_slab") + "slab_address IS NULL AND kind='unresolved_fill'",
+    ].join(" UNION ALL ") + " ORDER BY 1");
     return {
       marketOfLauncherRecord: (r) => (byRecord.get(r) as { s: string } | undefined)?.s ?? null,
       ownsAccount: (k) => !!own.get(k),
@@ -155,6 +188,28 @@ export class LocalLeanStore {
         // a liquidation row names the side of the closed position: the trade went the other way
         for (const f of rows) n += (f.side === "long" ? BigInt(f.size) : f.side === "short" ? -BigInt(f.size) : 0n) * (f.liq ? -1n : 1n);
         return n;
+      },
+      heldSide: (pfl, slab, size, at) => {
+        // the record is whole: a full backfill, nothing given up on, no listing cut; and it has the opening of this portfolio
+        if (this.getMeta("backfilled") === null || this.getMeta("hole") !== null || this.skipped() > 0) return null;
+        const from = (opened.get(pfl) as { s: number | null }).s; // null: no opening on record, then nothing below finds a row and no side follows
+        // where the position can be: a fill moves both ends. A liquidation of another portfolio cuts the other side of the market by a share that nothing says: an end that is not beyond 0 moves to 0, so a side never turns round
+        let lo = 0n, hi = 0n, known = true, fills = 0n;
+        const bySlot = new Map<number, Move[]>();
+        for (const r of moves.all(from, at.slot, slab, pfl, at.signature) as (Parameters<typeof moveOf>[0] & { slot: number })[]) bySlot.set(r.slot, [...(bySlot.get(r.slot) ?? []), moveOf(r, pfl)]);
+        for (const [slot, all] of bySlot) {
+          const by = all.filter((m): m is bigint => typeof m === "bigint"), cut = all.includes("cut"), gone = all.includes("gone"), lost = all.includes("lost") || (gone && by.length > 0); // the order inside a slot is not recorded
+          if (slot === at.slot) { if (by.length || gone || lost) return null; continue; }
+          if (lost) known = false;
+          else if (gone) { lo = hi = 0n; known = true; fills = 0n; }
+          else if (cut) { lo = min0(lo); hi = -min0(-hi); for (const q of by) if (q < 0n) lo += q; else hi += q; }
+          else for (const q of by) { lo += q; hi += q; }
+          fills += BigInt(by.length);
+        }
+        if (!known) return null;
+        // on a side that was cut Core rounds the contracts of each fill down: `fills` atoms of room
+        const fits = (a: bigint, b: bigint) => (size === null ? b + fills > 0n : b + fills >= size && a - fills <= size), long = fits(lo, hi), short = fits(-hi, -lo);
+        return long === short ? null : long ? "long" : "short";
       },
     };
   }
@@ -200,8 +255,26 @@ export class LocalLeanStore {
     const insT = this.st("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
-    const sized = this.st("SELECT 1 FROM lean_events WHERE signature=? AND kind='liquidation' AND subject=? AND json_extract(row,'$.detail.by_trade') IS NULL"); // read again after rereadFastFills: the row of a Core Op 12 stayed, though it cannot be sized again
-    const told = (e: LeanEventRow) => { const d = e.detail as { op?: string; portfolios?: string[] }; return e.kind === "unresolved_fill" && d.op === "Liquidate" && !!sized.get(e.signature, d.portfolios?.[0] ?? ""); };
+    const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 / 15
+    const dropT = this.st("DELETE FROM trades WHERE tx_signature=? AND is_liquidation=1 AND leg_index>=1000"), dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR (kind='unresolved_fill' AND json_extract(row,'$.detail.op')='Liquidate'))`);
+    // what moves a position (a fill, a close, a cut) and is recorded after a close that came after it on the chain (a listing had left it out): that close's side was read from a record without it, so it is unknown now, and told
+    const later = this.st(`SELECT row FROM lean_events WHERE ${ofCore} AND (slab_address=?1 OR ?1 IS NULL) AND slot>=?2 AND signature<>?3 AND json_extract(row,'$.detail.leg_index') IS NOT NULL AND json_extract(row,'$.detail.victim_side') IS NOT NULL`);
+    const noSideT = this.st("UPDATE trades SET side=NULL, row=json_set(row,'$.side',NULL) WHERE tx_signature=? AND leg_index=? AND slab_address=?"), noSideE = this.st("UPDATE lean_events SET row=json_set(row,'$.detail.victim_side',NULL) WHERE signature=? AND ix_index=? AND inner_index=? AND kind='liquidation'");
+    const dropMark = this.st("DELETE FROM lean_events WHERE signature=? AND ix_index=? AND inner_index=? AND kind='unresolved_fill'");
+    const lateFill = (e: LeanEventRow): void => {
+      const d = e.detail as Record<string, unknown>;
+      if (!["fill", "rc_split", "rc_drain", "dead_leg_cleared", "liquidation", "unresolved_fill"].includes(e.kind) || d.by_trade) return;
+      const names = new Set([e.subject, d.long_portfolio, d.short_portfolio, d.lp_portfolio, ...((d.portfolios as string[] | undefined) ?? [])]), all = json(d);
+      for (const r of later.all(e.slab_address, e.slot, e.signature) as { row: string }[]) {
+        const x = JSON.parse(r.row) as LeanEventRow, y = x.detail as { leg_index: number; call_inner: number; takeover_portfolio?: string }, own = names.has(x.subject);
+        const m = own || !["fill", "rc_split", "rc_drain", "dead_leg_cleared"].includes(e.kind) ? moveOf({ slab: e.slab_address, kind: e.kind, subject: e.subject, amount: e.amount, d: all }, x.subject!) : "none";
+        if (m === "none" || (m === "cut" && x.slot === e.slot)) continue; // as `heldSide` reads it
+        noSideT.run(x.signature, y.leg_index, x.slab_address); noSideE.run(x.signature, x.ix_index, x.inner_index);
+        const t: LeanEventRow = { ...x, inner_index: y.call_inner, kind: "unresolved_fill", actor: null, subject: null, amount: null, detail: { op: "Liquidate", reason: "what came before it was recorded only after it: the side is not known", portfolios: [x.subject, ...(y.takeover_portfolio ? [y.takeover_portfolio] : [])], unknown: [...(x.amount === null ? ["size"] : []), "side"] } };
+        dropMark.run(t.signature, t.ix_index, t.inner_index);
+        insE.run(t.signature, t.ix_index, t.inner_index, t.kind, t.slab_address, null, null, null, t.slot, t.block_time, json(t));
+      }
+    };
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
@@ -210,10 +283,11 @@ export class LocalLeanStore {
       walletOfSeat: (seat) => (seatOf.get(seat) as { wallet: string } | undefined)?.wallet ?? null,
       rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) this.nameSeats(s.seat); },
       transaction: (fn) => this.transaction(fn),
+      forgetCloses: (sig) => { dropT.run(sig); dropE.run(sig); },
       insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,
       insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => bump(Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes)) > 0),
-      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) if (!told(e)) n += Number(insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes); return bump(n); },
+      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) if (insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes) { n++; lateFill(e); } return bump(n); },
       upsertLpVaultEvents: async (_network: string, events: readonly LpVaultEvent[]) => { for (const e of events) insL.run(e.signature, e.ixIndex, json(e)); },
     };
   }
