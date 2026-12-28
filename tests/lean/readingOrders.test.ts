@@ -540,4 +540,23 @@ describe("one transaction read twice, late, or in another order", () => {
     await ixer.pass();
     expect(rows()).toEqual([{ trader: A.wallet }]);
   });
+
+  it("the first owner's own second opening comes late, and somebody else opened the address after the clear: the clear keeps its row", async () => {
+    const w = makeWorld({ complete: true });
+    const A = mkSeat(), B = { ...mkSeat(), pfl: A.pfl };
+    windDown(w); bought(w, A, "300");
+    w.land([openSeatTx(A)], null);
+    const again = w.land([openSeatTx(A)], null);
+    const { sig } = w.land([{ top: ix(F.core, [MARKET, A.pfl], [13], 1) }], null, [F.dex]);
+    w.land([openSeatTx(B)], null);
+    w.hidden.add(again.sig);
+    const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader, size FROM trades WHERE tx_signature=?").all(sig);
+    await ixer.pass();
+    expect(rows()).toEqual([{ trader: A.wallet, size: "300" }]);
+    w.hidden.delete(again.sig);
+    w.txs.push(...w.txs.splice(1, 1)); // the listing has it on top
+    await ixer.pass();
+    expect(w.store.db.prepare("SELECT COUNT(*) c FROM lean_events WHERE kind='portfolio_open' AND subject=?").get(A.pfl)).toEqual({ c: 3 });
+    expect(rows()).toEqual([{ trader: A.wallet, size: "300" }]);
+  });
 });

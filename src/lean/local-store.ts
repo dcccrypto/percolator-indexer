@@ -108,8 +108,8 @@ export class LocalLeanStore {
   }
   /** an opening of this portfolio by another owner came onto the record late (the node's list had left it out): whose dead legs were cleared from there on is not known any more (PositionContext.ownerOfPortfolio) */
   private reopened(portfolio: string, slot: number): void {
-    if (this.st("SELECT COUNT(DISTINCT actor) c FROM lean_events WHERE kind='portfolio_open' AND subject=?").get(portfolio)!.c as number < 2) return;
-    const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=?";
+    // of those clears, the ones with two owners up to their own slot, as ownerOfPortfolio counts them
+    const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=? AND (SELECT COUNT(DISTINCT o.actor) FROM lean_events o WHERE o.kind='portfolio_open' AND o.subject=lean_events.subject AND o.slot<=lean_events.slot) > 1";
     this.st(`DELETE FROM trades WHERE kind='wind_down_close' AND (tx_signature, leg_index) IN (SELECT signature, COALESCE(json_extract(row,'$.detail.leg_index'), ${WIND_DOWN_LEG_BASE} + ix_index) FROM lean_events WHERE ${clears})`).run(portfolio, slot);
     this.st(`UPDATE lean_events SET actor=NULL, row=json_set(row,'$.actor',NULL) WHERE ${clears}`).run(portfolio, slot);
   }
