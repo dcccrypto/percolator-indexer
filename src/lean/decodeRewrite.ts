@@ -12,6 +12,7 @@
  */
 import { POSITION_CHANGING_OPS, RW_CORE_OP, RwReqOff, RwReqRow, SIDE, keyAt, readCtxQuotes, readRwMarket, readRwPortfolio, u64 } from "./layout.js";
 import { classifyRcFill, type SolLog64Event } from "./events.js";
+import { PublicKey } from "@solana/web3.js";
 import { RC_FAST_FILL, signedOrder } from "./seats.js";
 import type { Loc } from "./decode.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx } from "./types.js";
@@ -317,8 +318,8 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     });
   }
 
-  /** one position (or part of it) gone from `portfolio` by Op 12 / 15, read from the state before and after */
-  const closedPosition = (l: Loc, portfolio: string, market: string, detail: Record<string, unknown>): "row" | "unchanged" | "unknown" | "shared" => {
+  /** one position (or part of it) gone from `portfolio` by Op 12 / 15, read from the state before and after. `contracts`: its size, where a log line says it; the states count in units, which are more than contracts on a side that an earlier liquidation has cut */
+  const closedPosition = (l: Loc, portfolio: string, market: string, detail: Record<string, unknown>, contracts?: bigint): "row" | "unchanged" | "unknown" | "shared" => {
     // PRE / POST are those of the whole transaction: another Core instruction naming the same portfolio makes the close not this call's alone (audit #576)
     if (c.locs.some((x) => x !== l && programs.core.has(x.ix.programId) && POSITION_CHANGING_OPS.has(x.ix.data[0]) && x.ix.accounts.includes(portfolio))) return "shared";
     const pre = readRwPortfolio(c.snap(portfolio).pre);
@@ -332,12 +333,13 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     if (closed <= 0n) return "unchanged";
     const side = before.side === SIDE.LONG ? "long" : "short";
     const n = c.nextLiq();
+    const size = (contracts ?? closed).toString();
     const holder = c.holderOf(l, pre.owner);
     out.trades.push({
       slab_address: market,
       trader: holder,
       side,
-      size: closed.toString(),
+      size,
       price: Number(mk.markPrice) / E6,
       fee: 0,
       tx_signature: tx.signature,
@@ -351,7 +353,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       slab_address: market,
       actor: holder,
       subject: portfolio,
-      amount: closed.toString(),
+      amount: size,
       detail: { closed_raw: closed.toString(), victim_side: side, mark_price_e6: mk.markPrice.toString(), victim_capital_before: pre.capital.toString(), victim_capital_after: post.capital.toString(), ...detail },
     }, FILL_INNER_BASE + n); // one call may close several markets: the key is the liquidation's ordinal
     return "row";
@@ -366,7 +368,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     if (rc && (!seat || !c.seatWallet(seat, rc.programId, rc.accounts[0], ""))) {
       return void c.unresolved(l, "Liquidate", seat ? `the wallet of seat ${seat} is not known` : "CloseUnder names no seat for this portfolio", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] }, ...(seat ? { seat: { address: seat, rcProgram: rc.programId } } : {}) });
     }
-    const results = markets.map((m) => closedPosition(l, portfolio, m, { dex, mode: "broke", ...(seat ? { via: "CloseUnder", seat } : {}) }));
+    const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
+    const said = rc ? c.frameEvents(c.locs.find((x) => x.ix === rc)!).find((e) => e.name === "EVT_UNDER" && e.fields.how === 2n && e.fields.portfolio === first8)?.fields.qty : undefined;
+    const results = markets.map((m) => closedPosition(l, portfolio, m, { dex, mode: "broke", ...(seat ? { via: "CloseUnder", seat } : {}) }, said));
     if (!results.includes("row")) {
       c.unresolved(l, "Liquidate", results.includes("shared") ? SHARED : results.includes("unknown") ? "portfolio before/after or market state not available" : "no position of this portfolio shrank", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
     }

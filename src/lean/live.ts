@@ -30,7 +30,7 @@ export interface SocketLike {
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
-/** a liquidation older than this has moved too far from the mark of now to be priced with it */
+/** a liquidation older than this has moved too far from the mark of now to be priced with it, and a mark last seen longer than this before it says nothing about it */
 const MARK_OF_NOW_MS = 60_000;
 
 /** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
@@ -366,7 +366,7 @@ export class Indexer {
       const a = now.value[i];
       if (!a) return;
       const post = Uint8Array.from(a.data);
-      const mark = data.markAt(k, tx.slot);
+      const mark = data.markAt(k, tx.slot, MARK_OF_NOW_MS / data.slotMs);
       if (mark === null && readRwMarket(post) && lateMs > MARK_OF_NOW_MS) unpriced = true;
       if (mark !== null && post.length > RwMktOff.markPrice + 8) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, mark, true);
       states.set(k, { post });

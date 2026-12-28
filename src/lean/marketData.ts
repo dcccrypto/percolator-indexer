@@ -65,8 +65,8 @@ export class MarketData {
   /** ms a slot on this network: set by the service from the chain */
   slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
-  /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
-  private readonly recent = new Map<string, [number, bigint][]>();
+  /** recent (oracle slot, mark, slot at which it was last seen in force) per market, so a liquidation is priced at the mark of its own slot */
+  private readonly recent = new Map<string, [number, bigint, number][]>();
 
   /** the newest writes of each watched matcher account, by request number */
   private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
@@ -212,7 +212,7 @@ export class MarketData {
       this.ops.push(() => up.run(key, t, at, m, oracleSlot));
       this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
       const ring = this.recent.get(key) ?? [];
-      ring.push([oracleSlot, mark]);
+      ring.push([oracleSlot, mark, slot]);
       if (ring.length > 600) ring.shift();
       this.recent.set(key, ring);
       if (prev && prev.mark !== "0") {
@@ -220,14 +220,17 @@ export class MarketData {
         const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
         this.ops.push(() => fund.run(add, slots, from, key, t));
       }
+    } else {
+      const last = this.recent.get(key)?.at(-1);
+      if (last && last[0] === oracleSlot) last[2] = slot; // still the same price
     }
     this.save(key, next);
   }
 
-  /** the mark in force at `slot`, when this process saw it */
-  markAt(market: string, slot: number): bigint | null {
+  /** the mark in force at `slot`, when this process saw it: seen in force at most `within` slots before. After a time without reads (the node did not answer) other prices may have come and gone in between. */
+  markAt(market: string, slot: number, within: number): bigint | null {
     const ring = this.recent.get(market);
-    for (let i = (ring?.length ?? 0) - 1; i >= 0; i--) if (ring![i][0] <= slot) return ring![i][1];
+    for (let i = (ring?.length ?? 0) - 1; i >= 0; i--) if (ring![i][0] <= slot) return slot - ring![i][2] <= within ? ring![i][1] : null;
     return null;
   }
 

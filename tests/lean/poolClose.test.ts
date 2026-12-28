@@ -103,6 +103,13 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "500", is_liquidation: true }]);
     expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ actor: WALLET, subject: PFL, detail: { via: "CloseUnder", seat: SEAT } });
   });
+  it("on a side that was cut before, its size is the contracts that the controller names for this portfolio, not the units of the account", () => {
+    const t = built(call(over(22, [B, A]), coreBroke(B), coreBroke(A))), line = (s: Seat, qty: bigint) => `Program log: 0xac, 0x2, 0x0, 0x${qty.toString(16)}, 0x${Buffer.from(new PublicKey(s.pfl).toBytes()).readBigUInt64LE(0).toString(16)}`;
+    t.logs = [`Program ${F.riskController} invoke [1]`, ...[[B, 7n], [A, 315n]].flatMap(([s, q]) => [`Program ${F.core} invoke [2]`, `Program ${F.core} success`, line(s as Seat, q as bigint)]), `Program ${F.riskController} success`];
+    const d = decode(t, lookup(A, B), brokeStates(SEAT, PFL));
+    expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "315", is_liquidation: true }]);
+    expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ amount: "315", detail: { closed_raw: "500" } });
+  });
   it("Core Op 12 of a seat whose wallet is not known: no row, and the seat account is asked for", () => {
     const d = decode(built(call(over(22, [A]), coreBroke(A))), () => null, brokeStates(SEAT, PFL));
     expect(d.trades).toEqual([]);
@@ -217,4 +224,30 @@ describe("through the ingest and the store", () => {
     await pass(store, chain(list).rpc);
     expect([net(PFL), net(B.pfl)]).toEqual([null, 5n]); // op 23: the long's sale has no row of its own, so its position is not read from fills; the short's is
   });
+});
+
+describe("a broke seat's liquidation that is found after a time without reads", () => {
+  /** the node does not answer for 5 minutes (0.24 s a slot); the liquidation is in slot 900 of them. `prices`: [slot, mark] of the market; `reads`: the slots at which it is read */
+  async function found(prices: [number, bigint][], reads: number[]) {
+    const S0 = 500_000_000, store = new LocalLeanStore(":memory:"); let slot = S0;
+    await addMarket(store); seatsKnown(store, A);
+    const t = response([call(over(22, [A]), coreBroke(A))]); t.response.slot = S0 + 900; t.response.blockTime = BLOCK + 216;
+    const now = () => BLOCK * 1000 + (slot - S0) * 240;
+    const market = () => { const b = Buffer.from(marketBytes()), [at, mark] = prices.filter(([x]) => S0 + x <= slot).at(-1)!; b.writeBigUInt64LE(mark, RwMktOff.markPrice); b.writeBigUInt64LE(BigInt(S0 + at), RwMktOff.lastOracleSlot); return b; };
+    const rpc: RpcCall = async (method, params) => {
+      if (method === "getSignaturesForAddress") return slot > S0 + 900 && reads.at(-1) === slot - S0 ? [{ signature: t.signature, slot: t.response.slot, err: null }] : [];
+      if (method === "getTransaction") return t.response;
+      if (method === "getRecentPerformanceSamples") return [{ numSlots: 250, samplePeriodSecs: 60 }];
+      if (method === "getMultipleAccounts") return { context: { slot }, value: (params[0] as string[]).map((k) => (k === MARKET ? { owner: F.core, data: [market().toString("base64"), "base64"] } : k === PFL ? { owner: F.core, data: [Buffer.from(portfolio(SEAT, slot > S0 + 900 ? 0n : 500n)).toString("base64"), "base64"] } : null)) };
+      throw new Error(method);
+    };
+    const data = new MarketData(store.db, {}, [], now), indexer = new Indexer({ store, rpc, programs, sources: [F.dex], pollMs: 1, market: { data, dex: F.dex }, now });
+    data.saveSnapshot(PFL, S0, portfolio(SEAT, 500n));
+    for (const r of reads) { slot = S0 + r; await indexer.sample(); await indexer.pass(); }
+    return { rows: rows(store).map((x) => [x.trader, x.side, x.size, x.price]), unknown: (store.events({ kind: "unresolved_fill", limit: 5 }) as unknown[]).length };
+  }
+  const moved: [number, bigint][] = [[0, 60_000_000n], [600, 50_000_000n], [1200, 40_000_000n]];
+  it("prices came and went unseen: unknown, never the price from before", async () => { expect(await found(moved, [0, 1500])).toEqual({ rows: [], unknown: 1 }); });
+  it("the market still stands at the price from before: that is the price", async () => { expect(await found(moved.slice(0, 1), [0, 1500])).toEqual({ rows: [[WALLET, "long", "500", 60]], unknown: 0 }); });
+  it("read all along: the price of its own slot", async () => { expect(await found(moved, [0, 610, 800, 1210, 1500])).toEqual({ rows: [[WALLET, "long", "500", 50]], unknown: 0 }); });
 });

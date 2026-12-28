@@ -110,7 +110,8 @@ A websocket silent for 10 s is replaced. While it is down the Launcher is polled
 every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
 Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
 A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
-catching up may stay unresolved.
+catching up may stay unresolved. Under CloseUnder the controller logs the size in contracts (`EVT_UNDER`), and that one is taken: on a side that an earlier
+liquidation has cut, the account's units are more. Its price is the mark of its slot, if the market was seen at it less than a minute before.
 
 ### The read path (data-path-1224)
 What the API sends, how fresh it is, and what to set.
