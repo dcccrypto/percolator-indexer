@@ -111,7 +111,10 @@ every 10 s. With it up, a full pass runs every 60 s and the accounts are read ev
 Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
 A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
 catching up may stay unresolved. Under CloseUnder the controller logs the size in contracts (`EVT_UNDER`), and that one is taken: on a side that an earlier
-liquidation has cut, the account's units are more. With a log that is cut before that line it stays unresolved. Its price is the mark of its slot, if the market was seen at it less than a minute before.
+liquidation has cut, the account's units are more. With a log that is cut before that line, or missing, it stays unresolved.
+Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null` and the market's 24 h volume says unknown: when the price
+was moved between the close and the next read (without the websocket often, after a gap mostly), or in the very slot of the close.
+A database written by a decoder from before this has such rows with sizes and prices that were not proven. They are not repaired: start with a new `--db` file (step 2 of the switch), the history is read again from the chain.
 
 ### The read path (data-path-1224)
 What the API sends, how fresh it is, and what to set.

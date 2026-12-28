@@ -56,6 +56,11 @@ const rec = (s: Seat) => `rec${s.pfl}`.slice(0, 40);
 const settle = (s: Seat, data: number[] = [16]) => ({ accounts: [CFG, F.core, F.dex, MARKET, LP, PDA, s.pfl, s.seat, rec(s), "relayCfg", "price"], data });
 const over = (op: number, seats: Seat[]) => ({ accounts: [CFG, F.core, F.dex, MARKET, LP, PDA, "relayCfg", "source", ...seats.flatMap((s) => [s.pfl, s.seat, rec(s)])], data: [op] });
 
+const isBroke = (i: Ix) => i.programId === F.core && i.data === b58(Uint8Array.from([12]));
+const line = (pfl: string, qty: bigint) => `Program log: 0xac, 0x2, 0x0, 0x${qty.toString(16)}, 0x${Buffer.from(new PublicKey(pfl).toBytes()).readBigUInt64LE(0).toString(16)}`;
+/** what the controller logs: a line for each seat that went by Core Op 12, right after it. `sizes`: in contracts, 500 if not given */
+const logsOf = (calls: { inner: Ix[] }[], sizes: bigint[] = []) => { let n = 0; return calls.flatMap((c) => [`Program ${F.riskController} invoke [1]`, ...c.inner.flatMap((i) => [`Program ${i.programId} invoke [2]`, `Program ${i.programId} success`, ...(isBroke(i) ? [line(i.accounts[1], sizes[n++] ?? 500n)] : [])]), `Program ${F.riskController} success`]); };
+
 let count = 0;
 const BLOCK = F.buy.response.blockTime as number;
 function response(calls: { accounts: string[]; data: number[]; inner: Ix[] }[]) {
@@ -63,7 +68,7 @@ function response(calls: { accounts: string[]; data: number[]; inner: Ix[] }[]) 
   const keys = [...new Set([key(), ...top.flatMap((i) => i.accounts), ...calls.flatMap((c) => c.inner.flatMap((i) => [i.programId, ...i.accounts])), F.riskController])];
   const signature = `close${++count}`;
   return { signature, response: { slot: F.live.response.slot + count, blockTime: BLOCK, transaction: { signatures: [signature], message: { accountKeys: keys.map((pubkey) => ({ pubkey })), instructions: top } },
-    meta: { err: null, logMessages: null, innerInstructions: calls.map((c, index) => ({ index, instructions: c.inner })) } } };
+    meta: { err: null, logMessages: calls.some((c) => c.inner.some(isBroke)) ? logsOf(calls) : null, innerInstructions: calls.map((c, index) => ({ index, instructions: c.inner })) } } };
 }
 const call = (c: { accounts: string[]; data: number[] }, ...inner: Ix[]) => ({ ...c, inner });
 const built = (...calls: ReturnType<typeof call>[]) => { const r = response(calls); return leanTxFromParsed(r.signature, r.response); };
@@ -105,18 +110,34 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ actor: WALLET, subject: PFL, detail: { via: "CloseUnder", seat: SEAT } });
   });
   it("on a side that was cut before, its size is the contracts that the controller names for this portfolio, not the units of the account", () => {
-    const t = built(call(over(22, [B, A]), coreBroke(B), coreBroke(A))), line = (s: Seat, qty: bigint) => `Program log: 0xac, 0x2, 0x0, 0x${qty.toString(16)}, 0x${Buffer.from(new PublicKey(s.pfl).toBytes()).readBigUInt64LE(0).toString(16)}`;
-    t.logs = [`Program ${F.riskController} invoke [1]`, ...[[B, 7n], [A, 315n]].flatMap(([s, q]) => [`Program ${F.core} invoke [2]`, `Program ${F.core} success`, line(s as Seat, q as bigint)]), `Program ${F.riskController} success`];
+    const c = call(over(22, [B, A]), coreBroke(B), coreBroke(A)), t = built(c); t.logs = logsOf([c], [7n, 315n]);
     const d = decode(t, lookup(A, B), brokeStates(SEAT, PFL));
     expect(d.trades).toMatchObject([{ trader: WALLET, side: "long", size: "315", is_liquidation: true }]);
     expect(d.events.find((e) => e.kind === "liquidation")).toMatchObject({ amount: "315", detail: { closed_raw: "500" } });
   });
   it("a log that was cut before the controller's line (somebody else's lines fill it first): the size is not known, and the account's units are not given for it", () => {
     const t = built(call(over(22, [A]), coreBroke(A)));
-    t.logs = [`Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, "Log truncated"];
-    const d = decode(t, lookup(A), brokeStates(SEAT, PFL));
-    expect(d.trades).toEqual([]);
-    expect(open(d)).toMatchObject([{ op: "Liquidate", reason: "the log is cut before the controller's line with the size", scope: { slab: MARKET, portfolios: [PFL] } }]);
+    for (const logs of [[`Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, "Log truncated"], null]) {
+      t.logs = logs;
+      const d = decode(t, lookup(A), brokeStates(SEAT, PFL));
+      expect(d.trades).toEqual([]);
+      expect(open(d)).toMatchObject([{ op: "Liquidate", reason: "the log is cut before the controller's line with the size, or missing", scope: { slab: MARKET, portfolios: [PFL] } }]);
+    }
+    t.logs = logsOf([call(over(22, [B]), coreBroke(B))]); // its line names another portfolio
+    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toEqual([]);
+    t.logs = logsOf([call(over(22, [A]), coreBroke(A))]).filter((x) => !x.startsWith("Program log")); // a whole log without that line: a controller from before it
+    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toMatchObject([{ size: "500" }]);
+  });
+  it("two broke seats in one call whose portfolio addresses begin with the same 8 bytes: each has its own size", () => {
+    const like = new PublicKey(PFL).toBytes(); like[20] ^= 1; const T: Seat = { ...B, pfl: new PublicKey(like).toBase58() }, c = call(over(22, [T, A]), coreBroke(T), coreBroke(A)), t = built(c); t.logs = logsOf([c], [7n, 315n]);
+    const states: StateReader = (k) => (k === T.pfl ? { pre: portfolio(T.seat, 9n), post: portfolio(T.seat, 0n) } : brokeStates(SEAT, PFL)(k));
+    expect(decode(t, lookup(A, T), states).trades.map((x) => [x.trader, x.size])).toEqual([[T.wallet, "7"], [WALLET, "315"]]);
+  });
+  it("one call with a seat against the pool and a broke one: the first one's event has the same key whether the other can be sized or not", () => {
+    for (const t of [built(call(over(22, [B, A]), vsPool(B, false, 100n, 60_000_000n), coreBroke(A))), built(call(over(22, [A, B]), coreBroke(A), vsPool(B, false, 100n, 60_000_000n)))]) {
+    const keys = (d: ReturnType<typeof decode>) => d.events.filter((e) => e.kind === "liquidation").map((e) => `${e.actor} ${e.inner_index}`), both = keys(decode(t, lookup(A, B), brokeStates(SEAT, PFL))), one = keys(decode(t));
+    expect([new Set(both).size, new Set(both.map((k) => k.split(" ")[1])).size, one.length]).toEqual([2, 2, 1]);
+    expect(both).toContain(one[0]); }
   });
   it("Core Op 12 of a seat whose wallet is not known: no row, and the seat account is asked for", () => {
     const d = decode(built(call(over(22, [A]), coreBroke(A))), () => null, brokeStates(SEAT, PFL));
@@ -277,7 +298,10 @@ describe("a broke seat's liquidation that is found after a time without reads", 
     return { rows: rows(store).map((x) => [x.trader, x.side, x.size, x.price]), unknown: (store.events({ kind: "unresolved_fill", limit: 5 }) as unknown[]).length };
   }
   const moved: [number, bigint][] = [[0, 60_000_000n], [600, 50_000_000n], [1200, 40_000_000n]];
-  it("prices came and went unseen: unknown, never the price from before", async () => { expect(await found(moved, [0, 1500])).toEqual({ rows: [], unknown: 1 }); });
-  it("the market still stands at the price from before: that is the price", async () => { expect(await found(moved.slice(0, 1), [0, 1500])).toEqual({ rows: [[WALLET, "long", "500", 60]], unknown: 0 }); });
-  it("read all along: the price of its own slot", async () => { expect(await found(moved, [0, 610, 800, 1210, 1500])).toEqual({ rows: [[WALLET, "long", "500", 50]], unknown: 0 }); });
+  const row = (px: number | null) => ({ rows: [[WALLET, "long", "500", px]], unknown: 0 }); // no price: the market's 24 h volume says unknown (slotTime.test.ts)
+  it("prices came and went unseen: none, not the one from before and not the one of now", async () => { expect(await found(moved, [0, 1500])).toEqual(row(null)); });
+  it("read 100 slots before it and 310 after: another price can have come in between, so none", async () => { expect(await found(moved, [0, 610, 800, 1210, 1500])).toEqual(row(null)); });
+  it("a crank in the very slot of the close: nobody knows here which came first, so none", async () => { expect(await found([[0, 60_000_000n], [900, 50_000_000n]], [0, 890, 901, 1500])).toEqual(row(null)); });
+  it("the market still stands at the price from before: that is the price", async () => { expect(await found(moved.slice(0, 1), [0, 1500])).toEqual(row(60)); });
+  it("read right after it, before the next crank: the price of its own slot, though it is found later", async () => { expect(await found(moved, [0, 610, 905, 1210, 1500])).toEqual(row(50)); });
 });

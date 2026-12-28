@@ -30,8 +30,6 @@ export interface SocketLike {
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
-/** a liquidation older than this has moved too far from the mark of now to be priced with it, and a mark last seen longer than this before it says nothing about it */
-const MARK_OF_NOW_MS = 60_000;
 
 /** one programSubscribe: every account of `program` that passes the filters (dataSize / memcmp), pushed when it changes */
 export interface ProgramWatch { program: string; filters: ({ dataSize: number } | { memcmp: { offset: number; bytes: string } })[] }
@@ -359,19 +357,15 @@ export class Indexer {
     const keys = [...new Set(tx.instructions.flatMap((i) => [i, ...i.inner]).filter((i) => programs.core.has(i.programId)).flatMap((i) => i.accounts))].slice(0, 100);
     const now = await this.accounts(keys);
     const states = new Map<string, { pre?: Uint8Array; post?: Uint8Array }>();
-    let unpriced = false; // no sample from the time of the liquidation, and too late to take the mark of now
-    // late on the clock: by the slots at the measured slot time, or by the block time. Recent by either counts: the chain's clock can lag, and a slot time not yet read overstates.
-    const lateMs = Math.min((now.slot - tx.slot) * data.slotMs, tx.blockTime ? this.now() - tx.blockTime * 1000 : Infinity);
     keys.forEach((k, i) => {
       const a = now.value[i];
       if (!a) return;
       const post = Uint8Array.from(a.data);
-      const mark = data.markAt(k, tx.slot, MARK_OF_NOW_MS / data.slotMs);
-      if (mark === null && readRwMarket(post) && lateMs > MARK_OF_NOW_MS) unpriced = true;
-      if (mark !== null && post.length > RwMktOff.markPrice + 8) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, mark, true);
+      // the price of the close: only one that was in force in all of its slot. Else 0, and the row has none
+      if (readRwMarket(post) && !(now.slot >= tx.slot && u64(post, RwMktOff.lastOracleSlot) < BigInt(tx.slot))) new DataView(post.buffer).setBigUint64(RwMktOff.markPrice, data.markAt(k, tx.slot) ?? 0n, true);
       states.set(k, { post });
     });
-    for (const p of unpriced ? [] : victims) {
+    for (const p of victims) {
       const post = states.get(p)?.post;
       const snap = data.snapshot(p);
       let pre = snap && snap.slot < tx.slot ? snap.data : undefined;
@@ -385,7 +379,6 @@ export class Indexer {
       states.set(p, { pre, post });
       store.setMeta(`liquidation:${tx.signature}`, snap && pre === snap.data ? "snapshot" : "fills");
     }
-    if (unpriced) for (const p of victims) states.delete(p);
     return (k) => states.get(k);
   }
 

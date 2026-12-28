@@ -126,7 +126,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       subject: f.portfolio,
       amount: f.qty.toString(),
       detail: { by_trade: true, victim_side: f.buys ? "short" : "long", exec_price_e6: f.priceE6.toString(), ...f.detail },
-    }, FILL_INNER_BASE + c.nextLiq());
+    }, 2 * FILL_INNER_BASE + ordinal); // apart from the keys of Core Op 12 in the same call
   };
 
   /** the per-market rows of a trade's data, or null when the data and the account list do not fit */
@@ -340,7 +340,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       trader: holder,
       side,
       size,
-      price: Number(mk.markPrice) / E6,
+      price: mk.markPrice > 0n ? Number(mk.markPrice) / E6 : null, // null: the price in force is not proven (live.ts)
       fee: 0,
       tx_signature: tx.signature,
       asset_index: 0,
@@ -354,7 +354,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       actor: holder,
       subject: portfolio,
       amount: size,
-      detail: { closed_raw: closed.toString(), victim_side: side, mark_price_e6: mk.markPrice.toString(), victim_capital_before: pre.capital.toString(), victim_capital_after: post.capital.toString(), ...detail },
+      detail: { closed_raw: closed.toString(), victim_side: side, mark_price_e6: mk.markPrice > 0n ? mk.markPrice.toString() : null, victim_capital_before: pre.capital.toString(), victim_capital_after: post.capital.toString(), ...detail },
     }, FILL_INNER_BASE + n); // one call may close several markets: the key is the liquidation's ordinal
     return "row";
   };
@@ -369,9 +369,11 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       return void c.unresolved(l, "Liquidate", seat ? `the wallet of seat ${seat} is not known` : "CloseUnder names no seat for this portfolio", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] }, ...(seat ? { seat: { address: seat, rcProgram: rc.programId } } : {}) });
     }
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
-    const said = rc ? c.frameEvents(c.locs.find((x) => x.ix === rc)!).find((e) => e.name === "EVT_UNDER" && e.fields.how === 2n && e.fields.portfolio === first8)?.fields.qty : undefined;
-    if (rc && said === undefined && tx.logs?.includes("Log truncated")) {
-      return void c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
+    // the controller writes one line for each seat, in the order of its calls: the k-th line is the k-th Core Op 12's
+    const line = rc ? c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && x.ix.data[0] === l.ix.data[0]).indexOf(l)] : undefined;
+    const said = line?.fields.portfolio === first8 ? line.fields.qty : undefined;
+    if (rc && said === undefined && (line || !c.logsReliable)) {
+      return void c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size, or missing", false, { scope: { slab: markets.length === 1 ? markets[0] : null, portfolios: [portfolio] } });
     }
     const results = markets.map((m) => closedPosition(l, portfolio, m, { dex, mode: "broke", ...(seat ? { via: "CloseUnder", seat } : {}) }, said));
     if (!results.includes("row")) {

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
 import { Indexer } from "../../src/lean/live.js";
+import { RwMktOff } from "../../src/lean/layout.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 
@@ -134,7 +135,7 @@ describe("the slot time is measured, kept fresh and survives a failing read", ()
 });
 
 /** the recorded scenario up to its liquidation, then a fresh process (no marks in memory) that finds the liquidation `lateMs` after it landed */
-async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?: boolean; samplesFail?: boolean; chainClockLagMs?: number } = {}) {
+async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?: boolean; samplesFail?: boolean; chainClockLagMs?: number; /** a crank in the slot after it, before anybody reads the market */ moved?: boolean } = {}) {
   const liq = W.txs.findIndex((t: any) => t.label === "liquidate") as number, sig = W.txs[liq].signature;
   let n = 0, late = 0;
   const keys = (t: any): string[] => t.response.transaction.message.accountKeys.map((k: any) => k.pubkey ?? k);
@@ -160,6 +161,7 @@ async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?
       const value = (params[0] as string[]).map((k) => {
         for (let i = seen.length - 1; i >= 0; i--) {
           const s = seen[i].states[k];
+          if (s?.post && o.moved && late && k === W.markets.one) { const b = Buffer.from(s.post, "base64"); b.writeBigUInt64LE(b.readBigUInt64LE(RwMktOff.markPrice) * 2n, RwMktOff.markPrice); b.writeBigUInt64LE(BigInt(W.txs[liq].response.slot + 1), RwMktOff.lastOracleSlot); return { data: [b.toString("base64"), "base64"], owner: W.programs.core }; }
           if (s) return s.post ? { data: [s.post, "base64"], owner: Buffer.from(s.post, "base64").length === 272 ? W.programs.propAmm : W.programs.core } : null;
         }
         return null;
@@ -179,30 +181,29 @@ async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?
   await after.indexer.pass();
   const of = (kind: string) => (store.events({ kind, limit: 10 }) as any[]).filter((e) => e.signature === sig).length;
   const volume = (after.data.stats(true).markets[W.markets.one] as any).volume24hE6 as string | null;
-  return { resolved: of("liquidation"), unresolved: of("unresolved_fill"), volume };
+  const row = (store.trades({ limit: 100 }) as any[]).find((t) => t.tx_signature === sig && t.is_liquidation);
+  return { resolved: of("liquidation"), unresolved: of("unresolved_fill"), price: row?.price, volume };
 }
 
 describe.each(SPEEDS)("a liquidation found late, at %i ms a slot", (slotMs) => {
-  it.each([45_000, 55_000])("%i ms late is priced: the 24 h volume stays known", async (late) => {
+  it.each([10_000, 55_000, 90_000, 3_600_000])("%i ms late, and the market still has its price from before: that one, the 24 h volume stays known", async (late) => {
     const r = await lateLiquidation(slotMs, late);
-    expect(r).toMatchObject({ resolved: 1, unresolved: 0 });
+    expect(r).toMatchObject({ resolved: 1, unresolved: 0, price: expect.any(Number) });
     expect(r.volume).not.toBeNull();
   });
 
-  it("90 s late is not priced with the mark of now: unknown, as before", async () => {
-    expect(await lateLiquidation(slotMs, 90_000)).toEqual({ resolved: 0, unresolved: 1, volume: null });
+  it.each([1_000, 10_000, 90_000])("%i ms late, and the market's price has moved since: the row has no price, the volume is unknown", async (late) => {
+    expect(await lateLiquidation(slotMs, late, { moved: true })).toEqual({ resolved: 1, unresolved: 0, price: null, volume: null });
   });
 
-  it("without a block time the slots are counted at the measured slot time", async () => {
-    expect(await lateLiquidation(slotMs, 45_000, { noBlockTime: true })).toMatchObject({ resolved: 1, unresolved: 0 });
-    expect(await lateLiquidation(slotMs, 90_000, { noBlockTime: true })).toMatchObject({ resolved: 0, unresolved: 1 });
+  it("read from a node that is still before it: another price can come until then, so none", async () => {
+    expect(await lateLiquidation(slotMs, -2_000)).toEqual({ resolved: 1, unresolved: 0, price: null, volume: null });
   });
 
-  it("with no slot time ever read, the block time still says how late it is", async () => {
-    expect(await lateLiquidation(slotMs, 55_000, { samplesFail: true })).toMatchObject({ resolved: 1, unresolved: 0 });
-  });
-
-  it("a chain clock that lags does not make a fresh liquidation old", async () => {
-    expect(await lateLiquidation(slotMs, 10_000, { chainClockLagMs: 120_000 })).toMatchObject({ resolved: 1, unresolved: 0 });
+  it("no block time, no slot time, or a chain clock that lags change nothing in that", async () => {
+    for (const o of [{ noBlockTime: true }, { samplesFail: true }, { chainClockLagMs: 120_000 }]) {
+      expect(await lateLiquidation(slotMs, 55_000, o)).toMatchObject({ resolved: 1, unresolved: 0, price: expect.any(Number) });
+      expect(await lateLiquidation(slotMs, 55_000, { ...o, moved: true })).toMatchObject({ resolved: 1, price: null, ...("noBlockTime" in o ? {} : { volume: null }) }); // a row without a time is in no 24 h
+    }
   });
 });

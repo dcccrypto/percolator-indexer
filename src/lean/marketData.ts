@@ -227,11 +227,9 @@ export class MarketData {
     this.save(key, next);
   }
 
-  /** the mark in force at `slot`, when this process saw it: seen in force at most `within` slots before. After a time without reads (the node did not answer) other prices may have come and gone in between. */
-  markAt(market: string, slot: number, within: number): bigint | null {
-    const ring = this.recent.get(market);
-    for (let i = (ring?.length ?? 0) - 1; i >= 0; i--) if (ring![i][0] <= slot) return slot - ring![i][2] <= within ? ring![i][1] : null;
-    return null;
+  /** the mark that was in force in all of `slot`, or null: set before it, and seen unchanged in it or later. Between two reads other prices can come and go, and in the slot of a crank nobody knows here which came first */
+  markAt(market: string, slot: number): bigint | null {
+    return this.recent.get(market)?.find(([set, , seen]) => set < slot && slot <= seen)?.[1] ?? null;
   }
 
   snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
