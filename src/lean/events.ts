@@ -151,6 +151,8 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
   for (let i = 0; i < logs.length; i++) {
     const line = logs[i];
     if (typeof line !== "string") continue;
+    // written by the validator itself (a program's text begins with "Program log: "). Up to it no line is missing; behind it a shorter line can still stand, and whose it is nobody knows
+    if (line === "Log truncated") break;
     const inv = INVOKE.exec(line);
     if (inv) {
       invokes++;

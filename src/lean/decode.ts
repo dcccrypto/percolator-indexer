@@ -1243,7 +1243,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, ownerOfPortfolio: (p) => ctx?.ownerOfPortfolio(p) ?? null, heldSide: (p, m, size) => ctx?.heldSide?.(p, m, size, { slot: tx.slot, signature: tx.signature }) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, ownerOfPortfolio: (p) => ctx?.ownerOfPortfolio(p) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];

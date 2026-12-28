@@ -12,10 +12,10 @@
 import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, slotMsOf, type Account } from "./marketData.js";
-import { RwMktOff, RwReqOff, readRwMarket, u64 } from "./layout.js";
+import { RwReqOff, u64 } from "./layout.js";
 import { propAmmAnswer } from "./propAmm.js";
 import { red } from "./rpc-util.js";
-import type { LeanDecoded, LeanPrograms, LeanTx, StateReader } from "./types.js";
+import type { LeanDecoded, LeanPrograms, StateReader } from "./types.js";
 
 export interface SocketLike {
   send(data: string): void;
@@ -212,8 +212,8 @@ export class Indexer {
     return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
-  /** a peek reads transactions ahead of older ones, so the record says nothing about a position there. The pass that reads them in their turn writes their closes anew (`forgetCloses`) */
-  private get ahead() { const d = this.o.store.deps(); return { ...d, positionContext: { ...d.positionContext!, heldSide: () => null, netPosition: () => null } }; }
+  /** a peek reads transactions ahead of older ones, so the record says nothing about a position there */
+  private get ahead() { const d = this.o.store.deps(); return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null } }; }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
     const { store, programs, market } = this.o;
@@ -224,9 +224,8 @@ export class Indexer {
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
-        extraStates: market ? (tx, d) => this.extraStates(tx, d) : undefined,
+        extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
-        onTruncated: () => { if (full) store.setMeta("hole", new Date().toISOString()); }, // before the first row: a position read from the record needs all of it
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
           if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
@@ -239,7 +238,7 @@ export class Indexer {
       if (!full && r.truncated) { this.behind = true; store.setMeta("catchup", new Date().toISOString()); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        store.deleteMeta("catchup"); store.deleteMeta("hole");
+        store.deleteMeta("catchup");
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
       }
@@ -311,8 +310,8 @@ export class Indexer {
     } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`sample failed: ${this.lastErr}`); }
   }
 
-  /** what only this process has: matcher answers it was pushed, and the price of a market in the slot of a liquidation */
-  private async extraStates(tx: LeanTx, first: LeanDecoded): Promise<StateReader> {
+  /** what only this process has: matcher answers it was pushed */
+  private async extraStates(first: LeanDecoded): Promise<StateReader> {
     const { data } = this.o.market!;
     const answers = new Map<string, Uint8Array>();
     for (const u of first.unresolved) {
@@ -322,17 +321,7 @@ export class Indexer {
       const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
       if (answer) answers.set(a.ctx, answer);
     }
-    // the price of a close by Core Op 12 / 15: only one that was in force in all of its slot. Else none, and the row has none
-    const marks = new Map<string, bigint>(), markets = [...new Set(first.trades.filter((t) => t.is_liquidation && t.price === null).map((t) => t.slab_address))];
-    if (markets.length) {
-      const now = await this.accounts(markets);
-      markets.forEach((k, i) => {
-        const m = readRwMarket(now.value[i]?.data);
-        const mark = m && now.slot >= tx.slot && u64(now.value[i]!.data, RwMktOff.lastOracleSlot) < BigInt(tx.slot) ? m.markPrice : data.markAt(k, tx.slot);
-        if (mark) marks.set(k, mark);
-      });
-    }
-    return (k) => (answers.has(k) ? { post: answers.get(k) } : marks.has(k) ? { mark: marks.get(k) } : undefined);
+    return (k) => (answers.has(k) ? { post: answers.get(k) } : undefined);
   }
 
   // ------------------------------------------------------------------------------------------------ scheduling

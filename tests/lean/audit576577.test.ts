@@ -85,7 +85,7 @@ describe("#576 rewrite-v1: the same close in one transaction", () => {
     const refresh: LeanTopIx = { programId: core.b58, accounts: [dex.b58, victim.b58, mkt.b58], data: new Uint8Array([RW_CORE_OP.RefreshLeg]), stackHeight: 1, inner: [] };
     const d = decodeLeanTransaction(mkTx([refresh, liq()]), programs, states, ctx);
     expect(d.trades.filter((t) => t.is_liquidation).map((t) => [t.trader, t.size, t.side])).toEqual([[owner.b58, null, null]]);
-    expect(d.unresolved).toMatchObject([{ op: "Liquidate", unknown: ["size", "side"] }]);
+    expect(d.unresolved).toMatchObject([{ op: "Liquidate", unknown: ["size"] }]);
   });
   it("two Liquidates of the same portfolio: no row, a marker each", () => {
     const d = decodeLeanTransaction(mkTx([liq(), liq()]), programs, states, ctx);

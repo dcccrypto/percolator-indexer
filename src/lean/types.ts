@@ -47,8 +47,6 @@ export interface LeanTx {
 export interface AccountSnap {
   pre?: Uint8Array | null;
   post?: Uint8Array | null;
-  /** a market: the price that was in force in all of the transaction's slot (live.ts proves it) */
-  mark?: bigint;
 }
 export type StateReader = (pubkey: string) => AccountSnap | undefined;
 
@@ -143,9 +141,9 @@ export interface LeanUnresolved {
   innerIndex: number;
   op: string;
   reason: string;
-  /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction, or (`unknown`) one with null fields */
+  /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction, or (`unknown` = size) one without a size */
   rowWritten: boolean;
-  /** a liquidation that HAS its row, and these of its fields are null */
+  /** a close by Core Op 12 / 15: "size" = it has its row, without a size; "row" = it has none. It is no trade, so no volume is missing by it */
   unknown?: string[];
   /** what the unproven instruction may have moved (rewrite-v1; older rules read it from the account positions) */
   scope?: { slab: string | null; portfolios: string[] };
@@ -196,11 +194,6 @@ export interface PositionContext {
    * or another event of it sits in the same slot. The decoder then writes no row.
    */
   netPosition(portfolio: string, slab: string, at: { slot: number; signature: string }): bigint | null;
-  /**
-   * The side that ONE portfolio held on the market right before `at`, from the fills this store recorded, or null = it does not follow from them. `size` = what the log says was closed (null: nothing says it);
-   * a side is given only when the recorded fills allow this size on that side and not on the other one. See local-store.ts for what breaks the record and what does not.
-   */
-  heldSide?(portfolio: string, slab: string, size: bigint | null, at: { slot: number; signature: string }): "long" | "short" | null;
   /** the market a Launcher record was made for (from the `market_created` event that names it), or null: a plain Unverify names only the record */
   marketOfLauncherRecord?(record: string): string | null;
   /**

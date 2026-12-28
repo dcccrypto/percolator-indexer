@@ -27,6 +27,8 @@ const ZERO_KEY = "11111111111111111111111111111111";
 
 export interface Account { data: Uint8Array; owner: string }
 interface SlowStats { high24hE6: string | null; low24hE6: string | null; open24hE6: string | null; since: number | null; volume24hE6: string | null; trades24h: number | null; funding8hE6: string | null; fundingPaidLast8hE6: string | null; createdAt: number | null }
+/** a liquidation without a price was no trade: Core took the position away (Op 12 / 15) */
+const TRADED = "NOT (is_liquidation=1 AND price IS NULL)";
 const SLOW_NONE: SlowStats = { high24hE6: null, low24hE6: null, open24hE6: null, since: null, volume24hE6: null, trades24h: null, funding8hE6: null, fundingPaidLast8hE6: null, createdAt: null };
 /** summed minute candles of one market over a window (see MarketData.window) */
 interface Agg { since: number | null; h: number | null; l: number | null; f: number; n: number; g: number | null }
@@ -65,8 +67,6 @@ export class MarketData {
   /** ms a slot on this network: set by the service from the chain */
   slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
-  /** recent (oracle slot, mark, slot at which it was last seen in force) per market, so a liquidation is priced at the mark of its own slot */
-  private readonly recent = new Map<string, [number, bigint, number][]>();
 
   /** the newest writes of each watched matcher account, by request number */
   private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
@@ -210,31 +210,19 @@ export class MarketData {
         first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`);
       this.ops.push(() => up.run(key, t, at, m, oracleSlot));
       this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
-      const ring = this.recent.get(key) ?? [];
-      ring.push([oracleSlot, mark, slot]);
-      if (ring.length > 600) ring.shift();
-      this.recent.set(key, ring);
       if (prev && prev.mark !== "0") {
         const paid = longsPaid(prev, next);
         const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
         this.ops.push(() => fund.run(add, slots, from, key, t));
       }
-    } else {
-      const last = this.recent.get(key)?.at(-1);
-      if (last && last[0] === oracleSlot) last[2] = slot; // still the same price
     }
     this.save(key, next);
   }
 
-  /** the mark that was in force in all of `slot`, or null: set before it, and seen unchanged in it or later. Between two reads other prices can come and go, and in the slot of a crank nobody knows here which came first */
-  markAt(market: string, slot: number): bigint | null {
-    return this.recent.get(market)?.find(([set, , seen]) => set < slot && slot <= seen)?.[1] ?? null;
-  }
-
-  /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
+  /** trade rows of a market since `since` (ms): one per fill, closes and liquidations by a trade included. `complete` = false when a fill could not be read. */
   private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
     const iso = new Date(since).toISOString();
-    const rows = this.st("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[];
+    const rows = this.st(`SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=? AND ${TRADED}`).all(market, iso) as { size: string | null; price: number; created_at: string }[];
     const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
     return this.fillsFrom(rows, unknown);
   }
@@ -337,7 +325,7 @@ export class MarketData {
     const created = new Map<string, number | null>();
     for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='market_created' AND slab_address IS NOT NULL ORDER BY slot DESC").all() as { s: string; b: string | null }[]) created.set(r.s, r.b ? Date.parse(r.b) : null); // newest first, so the earliest wins
     const tradesBy = new Map<string, { size: string | null; price: number; created_at: string }[]>();
-    for (const r of this.st("SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=?").all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
+    for (const r of this.st(`SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=? AND ${TRADED}`).all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
     const unresolvedBy = new Map<string | null, number[]>();
     for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
     const open = this.st("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1");
