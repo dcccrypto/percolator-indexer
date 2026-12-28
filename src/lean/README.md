@@ -89,18 +89,19 @@ A FastFill names the trader's seat (PDA `["seat", rcCfg, wallet]`), not the wall
 `GET /lean/trades?trader=<wallet>` has these fills; `trader` is never a seat. The fill event's `detail` has `via: "FastFill"`, `seat`, `order_number`, `order_key`, `requested_qty`, `limit_px_e6`, `covered_exit`.
 When nothing names the wallet (a trading key signed, the seat was opened before this database's history and is closed now) there is no trade row but an `unresolved_fill` event with the reason, so volumes say unknown (`null`) and not less.
 A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`. At start the service reads again the FastFills that an older decoder recorded as unresolved or without `order_number`.
-Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), side, size and price the Core call's, trader the seat's wallet. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Rows that an older decoder recorded as unresolved are read again at the next start.
+Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), size and price the Core call's, trader the seat's wallet (not known: no row, an `unresolved_fill`). `side` is the direction of the trade; under 22, as for every liquidation, the side of the closed position. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Rows that an older decoder recorded as unresolved are read again at the next start; its rows for a Core Op 12 stay as they are.
+A Core Op 12 or a dead-leg clear that anybody sends directly names the seat's address as `trader` when the seat is closed and no transaction read so far names its wallet; it goes under the wallet as soon as one does.
 
 ### Market data
 `GET /lean/market-stats`, `GET /lean/candles?market=&secs=&before=`, `GET /lean/markets?since=` (unix ms; compare with `indexedAt`).
 Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fundingPaidLast8hE6`) is millionths of notional per 8 h
 (100 = 0.01%), positive = longs pay; the first is what was charged over the last 5 minutes, scaled to 8 h. `null` = unknown:
-- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`);
+- volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`), or a row in it has no price or no size (`volume24hE6`, `trades24h`, and `v` of its candle);
 - funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
 - index: no oracle cfg found for the market, or the feed was never read.
 
 **Slot time.** A slot is not 0.4 s everywhere (devnet about 0.24 s, mainnet about 0.216 s). The service reads `getRecentPerformanceSamples` once a minute
-and uses that for the age of a price (`markAgeMs`, the candle it falls in), for `funding8hE6` and for how late a liquidation was found (with its block time).
+and uses that for the age of a price (`markAgeMs`, the candle it falls in) and for `funding8hE6`.
 A failed read keeps the last measured value, also across a restart; 0.4 s is used only by a database that never had an answer.
 Candles stored by an earlier version stay as they are: a price read some slots after its update may sit in an earlier minute than it belongs to
 (0.4 s was assumed for each of those slots).
@@ -108,15 +109,17 @@ Candles stored by an earlier version stay as they are: a price read some slots a
 ### Catching up
 A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
 every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that.
-Every (re)connect runs both at once. Trades are never lost this way (they are read from signatures); prices between two samples are.
+Every (re)connect runs both at once. A silent websocket loses no trades (they are read from signatures); prices between two samples it does.
+A transaction that cannot be fetched in 20 passes and 10 minutes is given up on, with `ALARM` in the log; the 24 h figures then say unknown for a day.
 A Liquidate / Takeover logs nothing: its size needs the portfolio as it was before, which only a running instance has. One found while
 catching up may stay unresolved. Under CloseUnder the controller logs the size in contracts (`EVT_UNDER`), and that one is taken: on a side that an earlier
-liquidation has cut, the account's units are more. With a log that is cut before that line, or missing, it stays unresolved.
-Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null` and the market's 24 h volume says unknown: when the price
-was moved between the close and the next read (without the websocket often, after a gap mostly), or in the very slot of the close.
+liquidation has cut, the account's units are more. Side and owner still come from the portfolio as it was before. With a log that is cut before that line, or missing, or with another Core call in the transaction that moves positions
+of the same portfolio, it stays unresolved. A Core Op 12 that anybody sends directly logs nothing: on a side that was cut its row has the account's units.
+Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null`:
+when the price was moved between the close and the next read, or in the very slot of the close. After a restart the reads count only from the next change of the price on, and only the last 600 prices of a market are kept.
 Not covered, and nothing says so: a fork past "confirmed". A signature is read once, at "confirmed", and its rows stay as they were read then. If such a transaction is taken back, every one of its rows can be wrong:
-one too many (it never lands again, or fails then), one missing (it had failed at first), or with the old price or size (it lands again later). The price of a liquidation (Core Op 12) and the candles can also come from a slot
-that was only read and then dropped. Reading at "finalized" would end that, about 13 s later. A node that shows an account in the middle of a slot can give such a price too.
+one too many (it never lands again, or fails then), one missing (it had failed at first), or with the old price or size (it lands again later). The price of a liquidation (Core Op 12), the candles, the 24 h high, low and open, and the funding can also come from a slot
+that was only read and then dropped. Reading at "finalized" would end that, 32 slots later. A node that shows an account in the middle of a slot can give such a price too.
 A database written by a decoder from before this has such rows with sizes and prices that were not proven. They are not repaired: start with a new `--db` file (step 2 of the switch), the history is read again from the chain.
 
 ### The read path (data-path-1224)

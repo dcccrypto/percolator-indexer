@@ -264,6 +264,60 @@ describe("through the ingest and the store", () => {
     expect(make().behind).toBe(false);
   });
 
+  /** a row and an event as an older decoder left them */
+  const old = (store: LocalLeanStore, sig: string, kind: "liquidation" | "unresolved_fill", trader: string, pfl: string, detail: unknown, market = MARKET) => {
+    const at = new Date(BLOCK * 1000).toISOString(), liq = kind === "liquidation";
+    store.db.prepare("INSERT INTO lean_events VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(sig, 0, liq ? 1 : 0, kind, market, liq ? trader : null, liq ? pfl : null, liq ? "500" : null, 1, at, JSON.stringify({ kind, actor: liq ? trader : null, detail }));
+    if (liq) store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, is_liquidation, created_at, row) VALUES (?,1000,?,?,'long','500',60,1,?,?)").run(sig, market, trader, at, JSON.stringify({ trader, size: "500", price: 60, was: "sized" }));
+  };
+  const thin = { op: "Trade", reason: "Core Trade under RiskController op 22 with 1 data bytes / 13 accounts: not a known RC trade" };
+
+  it.each([["the thin seat first", true], ["the broke seat first", false]] as const)("an old CloseUnder with a thin seat and a broke one that has its row, %s: read again, both have one row and nothing is unknown", async (_n, first) => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A, B);
+    const seats = first ? [B, A] : [A, B], t = response([call(over(22, seats), ...seats.map((x) => (x === B ? vsPool(B, false, 1_000_000n, 60_000_000n) : coreBroke(A))))]);
+    old(store, t.signature, "unresolved_fill", "", "", thin); old(store, t.signature, "liquidation", WALLET, PFL, { mode: "broke" }); store.markSeen(t.signature, t.response.slot);
+    store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
+    const data = new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), indexer = new Indexer({ store, rpc: chain([t]).rpc, programs, sources: [F.dex], pollMs: 1, market: { data, dex: F.dex } });
+    await indexer.pass();
+    expect(rows(store).map((x) => [x.trader, x.size]).sort()).toEqual([[WALLET, "500"], [B.wallet, "1000000"]].sort());
+    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toEqual([]);
+    expect(store.events({ kind: "liquidation", limit: 5 })).toHaveLength(2);
+    expect((data.stats(true).markets[MARKET] as any).trades24h).toBe(2);
+  });
+
+  it("a broke seat of the same call that has no row yet stays told as unknown, whoever else has one", async () => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A, B);
+    const t = response([call(over(22, [B, A]), coreBroke(B), coreBroke(A))]); old(store, t.signature, "liquidation", WALLET, PFL, { mode: "broke" });
+    await pass(store, chain([t]).rpc);
+    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { op: "Liquidate", portfolios: [B.pfl] } }]);
+  });
+
+  it("a forced close in a market that takes no fee: its fee is known, 0", async () => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A);
+    const r = await pass(store, chain([response([call(over(22, [A]), vsPool(A, false, 9n, 60_000_000n))])], { [MARKET]: { owner: F.core, data: [Buffer.from(marketBytes()).toString("base64"), "base64"] } }).rpc);
+    expect(store.events({ kind: "fill", limit: 5 })).toMatchObject([{ detail: { fee_atoms: "0" } }]);
+    expect(r.unresolved).toEqual([]);
+  });
+
+  it("somebody's own Core Op 12 on a seat that a CloseUnder closes in the same transaction: the close has its row, what the other call did is told as unknown", async () => {
+    const store = new LocalLeanStore(":memory:"); await addMarket(store); seatsKnown(store, A);
+    const t = response([call(over(22, [A]), vsPool(A, false, 9n, 60_000_000n))]); t.response.transaction.message.instructions.push({ ...coreBroke(A), stackHeight: 1 });
+    await pass(store, chain([t]).rpc);
+    expect(rows(store).map((x) => [x.trader, x.size])).toEqual([[WALLET, "9"]]);
+    expect(store.events({ kind: "unresolved_fill", limit: 5 })).toMatchObject([{ detail: { op: "Liquidate", portfolios: [PFL] } }]);
+  });
+
+  it("old rows under a seat whose wallet is learned only by the first pass: under the wallet after it, no second start is needed", async () => {
+    const store = new LocalLeanStore(":memory:"), t = response([call(inLivePool(over(22, [LIVE])), inLivePool(vsPool(LIVE, false, 9n, 60_000_000n)))]);
+    old(store, t.signature, "unresolved_fill", "", "", thin, MARKET2); store.markSeen(t.signature, t.response.slot); old(store, "older", "liquidation", SEAT2, PFL2, {}, MARKET2);
+    store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
+    const data = new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000), indexer = new Indexer({ store, rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [F.liveSeat.data, "base64"] } }).rpc, programs, sources: [F.dex], pollMs: 1, market: { data, dex: F.dex } });
+    await indexer.pass();
+    expect(rows(store).map((x) => [x.trader, x.size]).sort()).toEqual([[WALLET2, "500"], [WALLET2, "9"]]);
+    expect(store.events({ actor: SEAT2, limit: 5 })).toEqual([]);
+    expect(store.events({ actor: WALLET2, kind: "liquidation", limit: 5 })).toHaveLength(2);
+  });
+
   it("a forced close counts in the fills of its portfolio, and does not make the market's other positions unknown", async () => {
     const store = new LocalLeanStore(":memory:");
     seatsKnown(store, A, B);
