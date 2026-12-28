@@ -4,6 +4,8 @@
  * keys: trades (tx_signature, leg_index, slab_address); markets slab_address; events (signature, ix_index, inner_index, kind); lp events (signature, ix_index).
  * Rows are stored as JSON next to the columns the API filters on; nothing is recomputed here (accounting lives in decode.ts).
  */
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
@@ -13,11 +15,35 @@ import { WIND_DOWN_LEG_BASE } from "./decode.js";
 import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
+/** Who writes the rows: in every file from its first transaction on (meta `decoder`). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
+export const DECODER = "1";
+
+/**
+ * A file that another decoder wrote is refused, and it and its -wal stay as they are, byte for byte. With a -wal it is read with it (a kill can leave the file itself half written);
+ * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table: a new one.
+ */
+function refuseForeign(path: string): void {
+  if (path === ":memory:") return;
+  if (fs.existsSync(path)) path = fs.realpathSync(path); // the -wal lies beside the real file
+  const size = (f: string) => (fs.existsSync(f) ? fs.statSync(f).size : 0), log = size(`${path}-wal`) > 0;
+  let by = log ? "unknown, a -wal without its file" : null; // the file was moved away without it, and SQLite would delete it
+  if (size(path)) {
+    const url = pathToFileURL(path); url.search = log ? "" : "immutable=1";
+    const db = new DatabaseSync(url, { readOnly: true });
+    try {
+      const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE ?").get(name);
+      by = has("%") ? String((has("meta") ? db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v : null) ?? "none") : null;
+    } finally { db.close(); }
+  }
+  if (by !== null && by !== DECODER) throw new Error(`the database file was not made by this version of the indexer (its decoder: ${by}; this one's: ${DECODER}): refusing, it was left as it is; start with a new --db file, the history is read again from the chain`);
+}
+
 export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(path: string) {
+    refuseForeign(path);
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000; BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
       CREATE INDEX IF NOT EXISTS trades_trader ON trades (trader, created_at);
       CREATE INDEX IF NOT EXISTS trades_slab ON trades (slab_address, created_at);
@@ -28,7 +54,8 @@ export class LocalLeanStore {
       CREATE TABLE IF NOT EXISTS lp_vault_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index));
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
       CREATE TABLE IF NOT EXISTS seats (seat TEXT PRIMARY KEY, wallet TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`);
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+      INSERT OR IGNORE INTO meta (k,v) VALUES ('decoder','${DECODER}'); COMMIT;`); // the tables and the mark at once: a kill leaves a file with both or with neither
     this.migrate();
     this.indexes();
   }

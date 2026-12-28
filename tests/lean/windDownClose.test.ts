@@ -6,7 +6,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@percolatorct/shared", async (orig) => {
@@ -172,18 +171,12 @@ describe("F15 wind-down close in the history", () => {
   });
 
   it("the re-read is the service's, not the opener's: another tool opening the DB first changes nothing; the flag is set only after a clean full pass", () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "f15-")), "old.sqlite");
-    const db = new DatabaseSync(file);
-    db.exec(`CREATE TABLE trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
-      CREATE TABLE lean_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, inner_index INTEGER NOT NULL, kind TEXT NOT NULL, slab_address TEXT, actor TEXT, subject TEXT, amount TEXT, slot INTEGER, block_time TEXT, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index, inner_index, kind));
-      CREATE TABLE seen (signature TEXT PRIMARY KEY, slot INTEGER); CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
-      INSERT INTO trades VALUES ('s1',0,'m','w','long','5',1.5,0,0,'2026-12-21T03:00:00Z','{"trader":"w","side":"long","size":"5","price":1.5}');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "f15-")), "x.sqlite");
+    const tool = new LocalLeanStore(file); // any process opening the file first (a tool, a test)
+    tool.db.exec(`INSERT INTO trades (tx_signature,leg_index,slab_address,trader,side,size,price,fee,is_liquidation,created_at,row) VALUES ('s1',0,'m','w','long','5',1.5,0,0,'2026-12-21T03:00:00Z','{"trader":"w","side":"long","size":"5","price":1.5}');
       INSERT INTO lean_events VALUES ('${CLOSE_SIG}',4,-1,'dead_leg_cleared','m',NULL,'p',NULL,9,NULL,'{}');
       INSERT INTO lean_events VALUES ('um',0,-1,'unresolved_fill',NULL,NULL,NULL,NULL,8,NULL,'{}');
       INSERT INTO seen VALUES ('${CLOSE_SIG}',9); INSERT INTO seen VALUES ('um',8); INSERT INTO seen VALUES ('other',7); INSERT INTO meta VALUES ('backfilled','x');`);
-    db.close();
-    const tool = new LocalLeanStore(file); // any process opening the file first (a tool, a test, the old service's neighbour)
-    expect((tool.db.prepare("PRAGMA table_info(trades)").all() as { name: string }[]).map((c) => c.name)).toContain("kind");
     expect(tool.trades({ trader: "w", limit: 5 })).toEqual([{ trader: "w", side: "long", size: "5", price: 1.5, kind: "trade" }]);
     expect(tool.seen(CLOSE_SIG)).toBe(true); // nothing consumed
     expect(tool.getMeta("catchup")).toBeNull();

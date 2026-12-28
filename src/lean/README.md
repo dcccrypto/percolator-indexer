@@ -62,7 +62,13 @@ Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL
 
 ## The rewritten Core (`coreRules: "rewrite-v1"`)
 Older stacks are served as before. A rewrite stack gets its own instance: own database file, own port, own manifest. A database holds one
-Core, one Dex and one cluster; the service refuses to start on another's.
+Core, one Dex and one cluster; the service refuses to start on another's. It is written by one version of the decoder only (`DECODER` in `local-store.ts`, `meta.decoder` in the file):
+a file with tables that has no such mark, or another one, is refused at the start with one sentence and exit code 1, and stays as it is; so is a `-wal` whose file was moved away. SQLite may make the `-shm` beside a `-wal` anew, as for any reader.
+A missing or empty file is made new, tables and mark in one transaction. So a version that writes rows otherwise needs a new file:
+
+1. Start it beside the running one, with a new `--db` and another port. It reads the whole history from the chain (devnet, 20,790 transactions: 18 minutes).
+2. When its `/health` says `ok`, send the readers there and stop the old one. Do not move, copy over or delete the old file. Going back is the old version with the old file.
+3. Only what was sampled while the old one ran is not in the new file, because the chain does not keep it: candles, the prices and funding in them, and the 24 h high, low and change that come from them. They begin when the new one starts, and the funding paid over 8 h is `null` until it has run for 8 h, so start it early.
 
 ### Start a second instance
 1. Manifest (public JSON): `schema: "percolator-lean-stack/1"`, `network: "devnet"`, `genesisHash`, `coreRules: "rewrite-v1"`, `dex`,
@@ -88,16 +94,16 @@ A FastFill names the trader's seat (PDA `["seat", rcCfg, wallet]`), not the wall
 
 `GET /lean/trades?trader=<wallet>` has these fills; `trader` is never a seat. The fill event's `detail` has `via: "FastFill"`, `seat`, `order_number`, `order_key`, `requested_qty`, `limit_px_e6`, `covered_exit`.
 When nothing names the wallet (a trading key signed, the seat was opened before this database's history and is closed now) there is no trade row but an `unresolved_fill` event with the reason, so volumes say unknown (`null`) and not less.
-A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`. At start the service reads again the FastFills that an older decoder recorded as unresolved or without `order_number`.
-Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), size and price the Core call's, trader the seat's wallet (not known: no row, an `unresolved_fill`). For its Core Op 12 see "Catching up". `side` is the direction of the trade; under 22, as for every liquidation, the side of the closed position. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat. Core Trades under these ops that an older decoder recorded as unresolved are read again at the next start, but such a database is not promised to come out right (see Catching up).
+A seat read that fails, or that an endpoint behind the fill answers, is retried like a failed `getTransaction`.
+Closes by the pool: one row for each Core Trade under 16 SettleClose, 22 CloseUnder (`is_liquidation`, as is its Core Op 12) and 23 CloseTwo (not a liquidation), size and price the Core call's, trader the seat's wallet (not known: no row, an `unresolved_fill`). For its Core Op 12 see "Catching up". `side` is the direction of the trade; under 22, as for every liquidation, the side of the closed position. CloseTwo is two seats against each other and has one row, the buyer's (the short seat): the long seat's close has no row. Op 21 CloseWinner only marks a seat.
 A close that is told because no transaction read so far names the wallet of its seat is read again once after one does, by a pass over the whole list; if the node's list leaves it out just then, it stays told until the next such pass.
 **A dead-leg clear in a wind-down** names no wallet, side or size. Its row is worked out from what is on record when the clear is read, so it is the one row that can be missing, or wrong, with nothing that tells it. There is a row only if
 - the history is read from its start and no transaction was given up on; the start of the wind-down is on record, in an earlier slot or before it in the same transaction, or is found among the market's 100 transactions before the clear (only while the market's account exists);
 - one single owner has ever opened the portfolio's address up to then, and the net of its recorded fills is not zero and is the units that Core (and the controller) logs, if the log has that line;
-- nothing moved the position without a row of its own: up to the clear's slot no close by Core Op 12 and no takeover in that market, whoever sent it (such a call that was told without a market counts for every market), nothing told as unknown that names this portfolio or none, no fill of it in the slot of the clear or of its clear before that, and it was never the pool's or the long seat of a CloseTwo.
+- nothing moved the position without a row of its own: up to the clear's slot no close by Core Op 12 and no takeover in that market, whoever sent it (such a call that was told without a market counts for every market), nothing told as unknown that names this portfolio or none, no fill of it in the slot of the clear or of its clear before that, and it was never the pool's or another maker's, the long seat of a CloseTwo or the seller of a Core Trade that somebody sent directly.
 
 What comes late does not mend it. If the node's list had left out an opening, a fill, a close or the start of the wind-down, the row stays missing, or keeps a wrong side or size. If only one of two owners' openings was on record, the row names that one, right or wrong, until the other opening comes; then the row goes.
-A right row can go too: when somebody else opened the address after the clear and another opening by the owner, from before the clear, is listed only after that; or when the clear's transaction is read a second time (it waited for a seat's wallet, or was read ahead) and also holds a close by Core Op 12 in the same market.
+A right row can go too: when somebody else opened the address after the clear and another opening by the owner, from before the clear, is listed only after that; or when the clear's transaction is read a second time (it waited for a seat's wallet, or was read ahead) and one of the conditions above no longer holds: a close by Core Op 12 or a takeover in that market, or a fill of the portfolio, that came on record since, in the clear's own transaction or later in its slot, something told as unknown that names the portfolio or none, or a transaction that was given up on.
 A clear whose transaction names none of the listed addresses (Dex, Launcher, RiskController, insurance program) is not read at all. Of the others without a row there is only the `dead_leg_cleared` event. A new `--db` file reads right what came late, under the same conditions.
 A clear's row has the seat's address as `trader` when the seat is closed and no transaction read so far names its wallet; it goes under the wallet as soon as one does.
 
@@ -112,8 +118,6 @@ Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fun
 **Slot time.** A slot is not 0.4 s everywhere (devnet about 0.24 s, mainnet about 0.216 s). The service reads `getRecentPerformanceSamples` once a minute
 and uses that for the age of a price (`markAgeMs`, the candle it falls in) and for `funding8hE6`.
 A failed read keeps the last measured value, also across a restart; 0.4 s is used only by a database that never had an answer.
-Candles stored by an earlier version stay as they are: a price read some slots after its update may sit in an earlier minute than it belongs to
-(0.4 s was assumed for each of those slots).
 
 ### Catching up
 A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
@@ -127,7 +131,7 @@ Until then a full pass records nothing newer, and `/ready` says so ("a transacti
 - `size` (contracts) is the controller's log line `EVT_UNDER`, if it stands before the validator's "Log truncated"; behind that marker no line counts (a shorter one can still be written there by somebody else). Otherwise it is `null`, and an
   `unresolved_fill` event beside the row says so (`detail.unknown: ["size"]`). A node can answer with less of the log one time and more the next. Once a row has its size, a later answer with less does not take it away, and a row without one gets it when the transaction is read again and the answer has the line (a new file reads it twice, a complete one usually once); row, event and what is told change together.
   Two exceptions. (1) A size that an answer proved while the seat's wallet was not known yet is not kept: there was no row to hold it. If the next answer has less of the log, the row has `size: null` for good, and that is told.
-  (2) While the websocket is down, transactions on the Launcher's list are read ahead. If one of them clears a dead leg that has its row already, and closes two broke seats, one without a size and one that waited for its wallet, then the event that tells the missing size is gone until the next pass; the row says `null` all the time.
+  (2) While the websocket is down, transactions on the Launcher's list are read ahead. If one of them clears a dead leg that has its row already, and closes a broke seat without a size and another seat, broke or not, that waited for its wallet, then the event that tells the missing size is gone until the next pass; the row says `null` all the time.
 - A row changes in place: `/lean/stream` has sent it once and does not send it again, neither when its size becomes known nor when a row under a seat's address goes under the wallet (a client that asks for that wallet does not get it from the stream). `/lean/trades` has it.
 **A Core Op 12 that anybody sends directly, and a takeover (Core Op 15), never have a row.** Such a call names a portfolio but no wallet, and a portfolio's address can be closed and opened again by somebody else. It is told: `unresolved_fill` with the market, the portfolio and `detail.unknown: ["row"]`
 (no market if the call names several). So a trader whose broke seat a stranger closes directly does not find that close in their history.
@@ -136,8 +140,6 @@ A liquidation through the pool (CloseUnder with a Core Trade) is a trade and has
 Not covered, and nothing says so: a fork past "confirmed". A signature is read at "confirmed" and not again when a fork takes it back: its rows stay as they were read then. If such a transaction is taken back, every one of its rows can be wrong:
 one too many (it never lands again, or fails then), one missing (it had failed at first), or with the old price or size (it lands again later). The candles, the 24 h high, low and open, and the funding can also come from a slot
 that was only read and then dropped. Reading at "finalized" would end that, 32 slots later. A node that shows an account in the middle of a slot can give such a price too.
-A database written by a decoder from before this is not promised to come out right: start with a new `--db` file (step 2 of "Start a second instance"), the history is read again from the chain. What can be wrong in the old file, with nothing that says so:
-sizes, sides and prices of its Core Op 12 rows were not proven and stay; a row under a seat's address stays there while no transaction names the wallet; of several seats that one CloseUnder closed by Core Op 12, one can be there twice and another missing, also one that was recorded as unresolved before.
 
 ### The read path (data-path-1224)
 What the API sends, how fresh it is, and what to set.
@@ -172,4 +174,4 @@ Markets of other stacks under the same Core are filtered by the server (memcmp o
 | `LEAN_WS_STREAM` | program | | `accounts` = one subscription per account |
 
 **Database.** SQLite (WAL, `synchronous=NORMAL`), one writer, one database transaction per decoded transaction, market samples written behind (quarter second) in one transaction,
-statements prepared once, an index for every read (newest first, so a request reads `limit` index entries). Indexes are created at start, in place, on an existing file.
+statements prepared once, an index for every read (newest first, so a request reads `limit` index entries).

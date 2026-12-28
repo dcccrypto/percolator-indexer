@@ -11,7 +11,7 @@ The same `src/lean/service.ts` serves devnet and mainnet-beta. Only the stack ma
 ## What mainnet-beta adds (all refuse to start, before the database file is opened)
 - the manifest has no `UNSET` / `<placeholder>` value and no `mock` mode (use `deploy/config/validate-manifest.mjs --strict` first);
 - `LEAN_RPC_URL` is set (there is no public default on mainnet) and every endpoint is `https://` (loopback excepted, for a local test validator);
-- the SQLite file is bound to the cluster (`meta.genesis`). A file that served devnet is refused on mainnet and the other way round; a file from before the binding that has history is treated as devnet.
+- the SQLite file is bound to the cluster (`meta.genesis`). A file that served devnet is refused on mainnet and the other way round; a file that another version of the decoder wrote is refused on both.
   Use one `--db` per cluster.
 - CORS: no `Access-Control-Allow-Origin` unless `LEAN_INDEXER_CORS_ORIGINS` names origins (or `*` on purpose). Devnet keeps the open default.
 
