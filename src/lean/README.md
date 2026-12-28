@@ -114,6 +114,8 @@ catching up may stay unresolved. Under CloseUnder the controller logs the size i
 liquidation has cut, the account's units are more. With a log that is cut before that line, or missing, it stays unresolved.
 Its row has a price only if the market was read in that slot or later with a price from before that slot. Otherwise `price` is `null` and the market's 24 h volume says unknown: when the price
 was moved between the close and the next read (without the websocket often, after a gap mostly), or in the very slot of the close.
+Not covered: a transaction that was already "confirmed" is taken back by a fork. If that was the close itself (it lands again in a later slot) or a crank before it, the row can keep a price of the state that
+was taken back, and nothing says so. The same holds for a node that shows an account in the middle of a slot.
 A database written by a decoder from before this has such rows with sizes and prices that were not proven. They are not repaired: start with a new `--db` file (step 2 of the switch), the history is read again from the chain.
 
 ### The read path (data-path-1224)
