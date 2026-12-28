@@ -183,8 +183,13 @@ export interface LeanMarketStatusChange {
 /** What the decoder cannot read from one transaction and a caller that has recorded the earlier ones can answer (the local store does, from its own rows).
  *  Every answer is a lookup of RECORDED rows: `null` = not known, and the decoder then writes no trade row (never a guess). */
 export interface PositionContext {
-  /** wallet that owns a Core portfolio (from the `portfolio_open` event that created it) */
-  ownerOfPortfolio(portfolio: string): string | null;
+  /**
+   * Who owns a Core portfolio at `slot`, from the `portfolio_open` events up to it: the address can be closed and opened again by somebody else.
+   * null = the history is not known complete, or its openings name nobody or more than one owner.
+   */
+  ownerOfPortfolio(portfolio: string, slot: number): string | null;
+  /** the size of a Core Op 12 close as an earlier reading of the same transaction proved it (the log can be missing or cut in a later one), or null */
+  closeSize?(signature: string, legIndex: number, slab: string): string | null;
   /** slot of a recorded StartWindDown of this market, or null (the first one: the market stays wound down) */
   windDownSlot(slab: string): number | null;
   /**

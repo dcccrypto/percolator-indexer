@@ -85,11 +85,11 @@ async function life(seed: number, honest: boolean) {
       truth.push(...t.map((x) => ({ ...x, sig, cut: !before.includes(lines[inner.findIndex((y) => y.accounts.includes(x.s.pfl))]!) })));
     } else if (k < 0.86 && held.length) { // somebody's own Core Op 12, one in four over two markets
       const x = held[R(held.length)], two = rnd() < 0.25, was = x.pos, sig = land([{ top: ix(F.core, [F.dex, x.pfl, MARKET, ...(two ? [LP] : [])], [12]) }], [`Program ${F.core} invoke [1]`, `Program ${F.core} success`], { launcher });
-      truth.push({ sig, s: x, size: abs(was), side: was > 0n ? "long" : "short", how: "direct", cut: false, seen: !two }); x.pos = 0n; cutOther(was);
+      truth.push({ sig, s: x, size: abs(was), side: was > 0n ? "long" : "short", how: "direct", cut: false, seen: false }); x.pos = 0n; cutOther(was);
     } else if (k < 0.93 && held.length > 1) { // a takeover by another of them: Core gives less than was asked for
       const [x, y] = held, d = Buffer.alloc(9), all = abs(x.pos), q = 1n + BigInt(R(Number(all))); if (x.pos > 0n !== y.pos > 0n) return; d[0] = 15; d.writeBigUInt64LE(all, 1);
       const sig = land([{ top: ix(F.core, [F.dex, x.pfl, y.pfl, y.seat, MARKET], d) }], [`Program ${F.core} invoke [1]`, `Program ${F.core} success`], { launcher });
-      truth.push({ sig, s: x, size: q, side: x.pos > 0n ? "long" : "short", how: "takeover", cut: false, seen: true }); const m = x.pos > 0n ? q : -q; x.pos -= m; y.pos += m;
+      truth.push({ sig, s: x, size: q, side: x.pos > 0n ? "long" : "short", how: "takeover", cut: false, seen: false }); const m = x.pos > 0n ? q : -q; x.pos -= m; y.pos += m;
     } else if (s.pos !== 0n) { // two seats against each other (op 23): the short one has the row
       const y = seats.find((o) => o.pos !== 0n && o.pos > 0n !== s.pos > 0n); if (!y) return; const [long, short] = s.pos > 0n ? [s, y] : [y, s], q = abs(long.pos) < abs(short.pos) ? abs(long.pos) : abs(short.pos);
       const inner = [core11([short.pfl, short.seat], [long.pfl, long.seat], q)]; land([{ top: over(23, [long, short]), inner }], rcLogs(inner)); long.pos -= q; short.pos += q; trades++; sold += q * 60n;
@@ -108,7 +108,12 @@ async function life(seed: number, honest: boolean) {
       if (!honest && l.length && rnd() < 0.1) l = [l[0], ...l]; // says one twice
       return l.slice(0, o.limit ?? 1000).map((t) => ({ signature: t.sig, slot: t.slot, err: null }));
     }
-    if (method === "getTransaction") return params[0] === dead || (!honest && rnd() < 0.03) ? null : structuredClone(txs.find((t) => t.sig === params[0])!.response);
+    if (method === "getTransaction") {
+      if (params[0] === dead || (!honest && rnd() < 0.03)) return null;
+      const r = structuredClone(txs.find((t) => t.sig === params[0])!.response) as any, k = rnd(); // one answer in five has no log or a cut one: the next can have it whole
+      if (!honest && k < 0.2 && truth.some((x) => x.sig === params[0] && x.how === "broke")) r.meta.logMessages = k < 0.1 ? null : ["Log truncated", ...r.meta.logMessages];
+      return r;
+    }
     if (method === "getRecentPerformanceSamples") return [{ numSlots: 250, samplePeriodSecs: 60 }];
     // portfolios as they were at any time, and sometimes none
     const st = honest ? past.at(-1) : past[R(past.length)];
@@ -123,12 +128,12 @@ async function life(seed: number, honest: boolean) {
   };
 
   // ---------------------------------------------------------------- the indexer
-  const store = new LocalLeanStore(":memory:"); let indexer!: Indexer, runs = false; const first = new Map<string, number>();
+  const store = new LocalLeanStore(":memory:"); let indexer!: Indexer, runs = false; const first = new Map<string, { i: number; size: string | null }>();
   store.db.prepare("INSERT INTO markets (slab_address,status,row) VALUES (?,'active',?)").run(MARKET, JSON.stringify({ slab_address: MARKET }));
   store.deps().rememberSeats!(seats.map(({ seat, wallet }) => ({ seat, wallet })));
   for (const s of seats) store.db.prepare("INSERT INTO lean_events VALUES (?,0,0,'portfolio_open',NULL,?,?,NULL,?,NULL,'{}')").run(`open${s.pfl}`, s.seat, s.pfl, S0 - 1);
   const boot = () => { runs = true; indexer = new Indexer({ store, rpc, programs, sources: [F.dex, LAUNCHER, F.riskController], pollMs: 1, env: { LEAN_GIVE_UP_MS: "0", LEAN_MAX_FETCH_FAILS: "6" }, market: { data: new MarketData(store.db, { launcher: LAUNCHER }, [], now), dex: F.dex, launcher: LAUNCHER }, now }); };
-  const wrong: string[] = [], known: Record<string, number> = {}, count = (k: string) => { known[k] = (known[k] ?? 0) + 1; };
+  const wrong: string[] = [], proven = new Set<string>(), known: Record<string, number> = {}, count = (k: string) => { known[k] = (known[k] ?? 0) + 1; };
   /** `whole`: every listed transaction must have been read */
   const check = (whole: boolean) => {
     const used = new Map<string, number>();
@@ -137,16 +142,18 @@ async function life(seed: number, honest: boolean) {
       const rows = (store.db.prepare("SELECT trader, side, size, price, is_liquidation l FROM trades WHERE tx_signature=? AND trader=?").all(t.sig, t.s.wallet) as any[]); used.set(t.sig, (used.get(t.sig) ?? 0) + rows.length);
       const told = (store.db.prepare("SELECT row FROM lean_events WHERE signature=? AND kind='unresolved_fill'").all(t.sig) as any[]).map((x) => JSON.parse(x.row).detail).filter((d) => d.op === "Liquidate" && d.portfolios?.[0] === t.s.pfl).flatMap((d) => d.unknown ?? ["row"]);
       const say = (why: string) => wrong.push(`seed ${seed} ${t.sig} ${t.how} ${t.side} ${t.size}: ${why} ${JSON.stringify(rows)} told ${JSON.stringify(told)}`);
-      if (rows.length > 1) say("twice"); else if (!rows.length && (t.seen ? whole || store.seen(t.sig) : whole && !told.length)) say("missing");
+      if (rows.length > 1) say("twice"); else if (!rows.length && (t.seen ? whole || store.seen(t.sig) : whole && JSON.stringify(told) !== '["row"]')) say("missing"); else if (rows.length && !t.seen) say("a row for a call that names no wallet");
+      if (whole && !t.seen) count(`${t.how}: told`);
       for (const r of rows) {
         // a close by a trade has everything; one by Core never a side or a price, and the size when the controller's line stands before the cut
         const size = t.how === "thin" || (t.how === "broke" && !t.cut) ? String(t.size) : null, side = t.how === "thin" ? t.side : null, px = t.how === "thin" ? 60 : null;
-        if (r.size !== size) say("size"); if (r.side !== side) say("side"); if (r.price !== px) say("price"); if (!r.l) say("not a liquidation");
-        if (JSON.stringify(told) !== (size === null ? '["size"]' : "[]")) say("what is unknown is not what is told");
-        if (whole) count(`${t.how}${t.cut ? " cut" : ""}: ${r.size === null ? "no size" : "size"}`);
+        const key = `${t.sig} ${t.s.pfl}`, lost = !honest && t.how === "broke" && !t.cut && r.size === null && !proven.has(key); if (r.size !== null) proven.add(key); // no answer had the line so far: not known, and once known it stays
+        if (r.size !== size && !lost) say("size"); if (r.side !== side) say("side"); if (r.price !== px) say("price"); if (!r.l) say("not a liquidation");
+        if (JSON.stringify(told) !== (r.size === null ? '["size"]' : "[]")) say("what is unknown is not what is told");
+        if (whole) count(`${t.how}${t.cut ? " cut" : lost ? " answered without its line" : ""}: ${r.size === null ? "no size" : "size"}`);
       }
     }
-    for (const r of store.db.prepare("SELECT rowid i, tx_signature || ' ' || leg_index k FROM trades").all() as any[]) { if ((first.get(r.k) ?? r.i) !== r.i) wrong.push(`seed ${seed} ${r.k}: written again, a client of the stream gets it twice`); first.set(r.k, r.i); }
+    for (const r of store.db.prepare("SELECT rowid i, size, tx_signature || ' ' || leg_index k FROM trades").all() as any[]) { const was = first.get(r.k); if (was && was.i !== r.i && !(was.size === null && r.size !== null)) wrong.push(`seed ${seed} ${r.k}: written again and nothing new in it, a client of the stream gets it twice`); first.set(r.k, r); }
     for (const r of store.db.prepare("SELECT tx_signature s, COUNT(*) c FROM trades WHERE is_liquidation=1 GROUP BY 1").all() as any[]) if (r.s !== dead && r.c !== (used.get(r.s) ?? 0)) wrong.push(`seed ${seed} ${r.s}: ${r.c} rows, ${used.get(r.s) ?? 0} closes`);
   };
   const total = 14 + R(16), begin = R(total + 1);
@@ -180,6 +187,6 @@ describe("random lives", () => {
     if (process.env.LIVES_LOG) appendFileSync(process.env.LIVES_LOG, `${_n}, from seed ${SEED}: ${LIVES} lives ${JSON.stringify(known)} wrong ${wrong.length}\n`);
     expect(wrong.slice(0, 8)).toEqual([]);
     // the lives are about something: each kind has been there
-    for (const k of ["broke: size", "broke cut: no size", "thin: size", "thin cut: size", "direct: no size", "takeover: no size", "volume known", "volume unknown"]) expect([k, known[k] ?? 0]).toEqual([k, expect.toSatisfy((x: number) => x > 0)]);
+    for (const k of ["broke: size", "broke cut: no size", "thin: size", "thin cut: size", "direct: told", "takeover: told", "volume known", "volume unknown"]) expect([k, known[k] ?? 0]).toEqual([k, expect.toSatisfy((x: number) => x > 0)]);
   }, 120_000);
 });

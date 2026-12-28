@@ -147,15 +147,15 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     expect(d.trades).toEqual([]);
     expect(open(d)).toMatchObject([{ op: "Liquidate", seat: { address: SEAT, rcProgram: F.riskController } }]);
   });
-  it("anybody's own Core Op 12 on a seat's portfolio, and the dead-leg clear in a wind-down, name the wallet too", () => {
+  it("anybody's own Core Op 12 on a seat's portfolio has no row and is told; the dead-leg clear in a wind-down names the wallet", () => {
     const t = built(call(over(22, [A]), coreBroke(A)));
     t.instructions = [{ ...t.instructions[0].inner[0], stackHeight: 1, inner: [] }];
-    // Core logs nothing, so the size is not known, whatever a node shows
-    const d = decode(t, lookup(A), brokeStates(SEAT, PFL), record());
-    expect(d.trades).toMatchObject([{ trader: WALLET, is_liquidation: true, size: null, side: null }]);
-    expect(open(d)).toMatchObject([{ op: "Liquidate", unknown: ["size"], scope: { slab: MARKET, portfolios: [PFL] } }]);
-    expect(decode(t, () => null, none, record()).unresolved).toMatchObject([{ rowWritten: true, seat: { address: SEAT } }, { unknown: ["size"] }]);
-    expect(decode(t, lookup(A), brokeStates(SEAT, PFL)).trades).toEqual([]); // whose portfolio it is stands on no record: told only
+    // the call names no wallet and Core logs nothing: whatever a node shows or the record says of the portfolio
+    for (const ctx of [record(), undefined]) {
+      const d = decode(t, lookup(A), brokeStates(SEAT, PFL), ctx);
+      expect([d.trades, d.events.filter((e) => e.kind === "liquidation")]).toEqual([[], []]);
+      expect(open(d)).toMatchObject([{ op: "Liquidate", unknown: ["row"], scope: { slab: MARKET, portfolios: [PFL] } }]);
+    }
     t.instructions = [{ programId: F.core, accounts: [MARKET, PFL], data: Uint8Array.from([13]), stackHeight: 1, inner: [] }];
     const clear = decodeLeanTransaction(t, programs, brokeStates(SEAT, PFL), record(), lookup(A));
     expect(clear.trades).toMatchObject([{ trader: WALLET, kind: "wind_down_close" }]);
@@ -230,11 +230,10 @@ describe("through the ingest and the store", () => {
 
   it("a seat account that names a wallet from which the seat's address does not come: that wallet gets no row", async () => {
     const lie = Buffer.from(F.liveSeat.data, "base64"); lie.set(new PublicKey(WALLET).toBytes(), 16);
-    const t = response([call(inLivePool(over(22, [LIVE])), inLivePool(coreBroke(LIVE)))]), core = t.response.meta.innerInstructions[0].instructions[0];
-    t.response.transaction.message.instructions = [{ ...core, stackHeight: 1 }]; t.response.meta.innerInstructions = [];
-    const found = async (data: string) => { const store = new LocalLeanStore(":memory:"); await ingestLean({ rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [data, "base64"] } }).rpc, programs, sourceAddresses: [F.dex], deps: { ...store.deps(), positionContext: record(SEAT2) } }); return rows(store).map((x) => [x.trader, x.size]); };
-    expect(await found(F.liveSeat.data)).toEqual([[WALLET2, null]]);
-    expect(await found(lie.toString("base64"))).toEqual([[SEAT2, null]]); // the owner on the portfolio, as for any program address
+    const t = response([call(inLivePool(over(22, [LIVE])), inLivePool(coreBroke(LIVE)))]);
+    const found = async (data: string) => { const store = new LocalLeanStore(":memory:"); await ingestLean({ rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [data, "base64"] } }).rpc, programs, sourceAddresses: [F.dex], deps: { ...store.deps(), positionContext: record(SEAT2) } }); return [rows(store).map((x) => x.trader), (store.events({ kind: "unresolved_fill", limit: 9 }) as any[]).map((e) => e.detail.unknown)]; };
+    expect(await found(F.liveSeat.data)).toEqual([[WALLET2], []]);
+    expect(await found(lie.toString("base64"))).toEqual([[], [["row"]]]);
   });
 
   it("a database with unresolved closes and a row under a seat: read again once, the volume is back and counted once, a second start does nothing", async () => {
@@ -383,11 +382,11 @@ describe("a broke seat's close through the service", () => {
   it("it is no trade: the 24 h volume, the count and the candle's volume are those of the trades, whatever is not known of the closes", async () => {
     const s = running(A, B); await addMarket(s.store); await s.indexer.sample(); s.trade(A, 500n); s.broke([[A, 500n]]);
     const cut = s.broke([[B, 70n]]); cut.response.meta.logMessages = ["Log truncated"] as never; // no size
-    direct(s, [F.dex, PFL, MARKET], [12]); direct(s, [F.dex, PFL, B.pfl, B.seat, MARKET], ask(200n)); // no size
+    direct(s, [F.dex, PFL, MARKET], [12]); direct(s, [F.dex, PFL, B.pfl, B.seat, MARKET], ask(200n)); // no row
     direct(s, [F.dex, PFL, MARKET, MARKET2], [12]); direct(s, [F.dex, key(), MARKET], [12]); direct(s, [F.dex, key(), B.pfl, B.seat, MARKET], ask(200n)); direct(s, [F.dex, PFL, B.pfl, B.seat, MARKET, MARKET2], ask(200n)); // no row, so somebody could make every market's volume unknown with one call
     await s.indexer.pass();
-    expect(s.store.db.prepare("SELECT COUNT(*) c FROM trades WHERE is_liquidation=1 AND side IS NULL AND price IS NULL").get()).toEqual({ c: 4 });
-    expect(s.list.map((t) => s.told(t).map(([, u]) => u))).toEqual([[], [], [["size"]], [["size"]], [["size"]], [["row"]], [["row"]], [["row"]], [["row"]]]);
+    expect(s.store.db.prepare("SELECT COUNT(*) c FROM trades WHERE is_liquidation=1 AND side IS NULL AND price IS NULL").get()).toEqual({ c: 2 });
+    expect(s.list.map((t) => s.told(t).map(([, u]) => u))).toEqual([[], [], [["size"]], ...Array(6).fill([["row"]])]);
     expect(stats(s).stats(true).markets[MARKET]).toMatchObject({ trades24h: 1, volume24hE6: "30000" });
     s.store.db.prepare("INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?2,1,1,1,1,1,1)").run(MARKET, Math.floor(BLOCK / 60) * 60_000);
     expect(stats(s).candles(MARKET, 3600, undefined, true).map((c) => c.v)).toEqual(["30000"]);
@@ -409,9 +408,63 @@ describe("a broke seat's close through the service", () => {
     const was = thin(); s.trade(A, 9n); await s.indexer.pass(); s.store.db.prepare("DELETE FROM seen WHERE signature=?").run(t.signature); await s.indexer.pass();
     expect([s.closes(t).length, thin()]).toEqual([2, was]);
   });
-  it("a takeover: a row for the loser, never a size (Core may take less than was asked for), and that is told", async () => {
-    const s = running(A), t = direct(s, [F.dex, PFL, "taker", "owner", MARKET], ask(200n)); await s.indexer.pass();
-    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, null]], [[PFL, ["size"]]]]);
+  /** somebody opens this portfolio address (again): in the slot before `t`, or in its own */
+  const reopen = (s: ReturnType<typeof running>, owner: string, t?: { response: { slot: number } }) => s.store.deps().insertLeanEvents!([{ signature: `again${owner}`, ix_index: 0, inner_index: 0, kind: "portfolio_open", slab_address: null, actor: owner, subject: PFL, amount: null, slot: t?.response.slot ?? F.live.response.slot, block_time: null, detail: {} }] as any);
+  it.each([["Core Op 12", [12], [F.dex, PFL, MARKET]], ["a takeover", ask(200n), [F.dex, PFL, "taker", "owner", MARKET]]] as const)("%s that somebody sends themselves: never a row, told with market and portfolio, whoever opened the portfolio, in every reading order", async (_n, data, accounts) => {
+    for (const s of [service([A, B]), running(A, B)]) for (const again of [false, true]) {
+      if (again) await reopen(s, B.seat);
+      const t = direct(s, [...accounts], data); await s.indexer.pass([F.dex], true); await s.indexer.pass(); await s.indexer.pass();
+      expect([s.closes(t), s.told(t)]).toEqual([[], [[PFL, ["row"]]]]);
+      expect(s.store.db.prepare("SELECT kind, slab_address m, actor FROM lean_events WHERE kind IN ('liquidation','unresolved_fill') AND signature=?").all(t.signature)).toEqual([{ kind: "unresolved_fill", m: MARKET, actor: null }]);
+    }
+  });
+  it("a row of it that an earlier decoder wrote goes when the transaction is read again", async () => {
+    const s = running(A), t = direct(s, [F.dex, PFL, MARKET], [12]);
+    s.store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, is_liquidation, row) VALUES (?,1000,?,?,NULL,NULL,NULL,1,'{}')").run(t.signature, MARKET, WALLET);
+    s.store.db.prepare("INSERT INTO lean_events VALUES (?,0,1000000,'liquidation',?,?,?,NULL,1,NULL,'{\"detail\":{\"leg_index\":1000}}')").run(t.signature, MARKET, WALLET, PFL);
+    await s.indexer.pass(); expect([s.closes(t), s.told(t), s.store.events({ kind: "liquidation", limit: 5 })]).toEqual([[], [[PFL, ["row"]]], []]);
+  });
+  const LOGS = ["whole", "cut", "none"] as const;
+  it.each(LOGS.flatMap((a) => LOGS.map((b) => [a, b] as const)))("a node that answers twice about one close, its log %s and then %s: the size stands as soon as one of them proves it; row, event and what is told say the same", async (a, b) => {
+    for (const order of ["ahead, then the pass", "twice in a new file", "twice in a complete one"]) {
+      const s = order === "twice in a new file" ? service([A]) : running(A); s.trade(A, 500n); if (order !== "twice in a new file") await s.indexer.pass();
+      const t = s.broke([[A, 500n]]), whole = t.response.meta.logMessages as unknown as string[], log = (x: typeof a) => { t.response.meta.logMessages = (x === "whole" ? whole : x === "cut" ? ["Log truncated", ...whole] : null) as never; };
+      const now = () => ({ rows: s.closes(t), told: s.told(t), event: (s.store.db.prepare("SELECT amount, actor FROM lean_events WHERE kind='liquidation' AND signature=?").all(t.signature) as any[]).map((e) => [e.actor, e.amount]) });
+      const is = (size: string | null) => ({ rows: [[WALLET, null, size]], told: size === null ? [[PFL, ["size"]]] : [], event: [[WALLET, size]] });
+      const id = () => s.store.db.prepare("SELECT rowid r FROM trades WHERE tx_signature=?").all(t.signature);
+      log(a); await s.indexer.pass([F.dex], order.startsWith("ahead")); expect([order, now()]).toEqual([order, is(a === "whole" ? "500" : null)]);
+      const was = id(); log(b); if (!order.startsWith("ahead")) { s.store.db.prepare("DELETE FROM seen WHERE signature=?").run(t.signature); s.indexer.behind = true; }
+      await s.indexer.pass(); const end = is(a === "whole" || b === "whole" ? "500" : null); expect([order, now()]).toEqual([order, end]);
+      if (a === "whole" || b !== "whole") expect(id()).toEqual(was); // nothing new is known: the very row
+      await s.indexer.pass(); await s.indexer.pass(); expect([order, now()]).toEqual([order, end]);
+    }
+  });
+  it("two broke seats in one call, only the second one's line behind the cut at first: each has its own size in the end", async () => {
+    const s = running(A, B), t = s.broke([[A, 500n], [B, 70n]]), whole = t.response.meta.logMessages as unknown as string[], cut = [...whole]; cut.splice(cut.indexOf(line(B.pfl, 70n)), 1, "Log truncated"); t.response.meta.logMessages = cut as never;
+    await s.indexer.pass([F.dex], true); expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, "500"], [B.wallet, null, null]], [[B.pfl, ["size"]]]]);
+    t.response.meta.logMessages = whole as never; await s.indexer.pass(); expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, "500"], [B.wallet, null, "70"]], []]);
+  });
+  /** a dead leg of A's portfolio, cleared by Core Op 13 after a purchase of 500 */
+  const cleared = async () => {
+    const s = running(A); s.trade(A, 500n); await s.indexer.pass(); for (const kind of ["market_created", "market_winddown"]) s.store.db.prepare("INSERT INTO lean_events VALUES ('w',0,0,?,?,NULL,NULL,NULL,1,NULL,'{}')").run(kind, MARKET);
+    return { ...s, clear: () => direct(s, [MARKET, PFL], [13]), owner: () => (s.store.events({ kind: "dead_leg_cleared", limit: 5 }) as any[]).map((e) => e.actor), pass: (peek = false) => s.indexer.pass([F.dex, MARKET], peek) };
+  };
+  it("a dead-leg clear of a portfolio address that two owners have opened: the event names nobody and there is no row, whichever opening comes when", async () => {
+    const one = await cleared(), t1 = one.clear(); await one.pass(); expect([one.closes(t1), one.owner()]).toEqual([[[WALLET, "short", "500"]], [WALLET]]);
+    await reopen(one, SEAT); expect([one.closes(t1).length, one.owner()]).toEqual([1, [WALLET]]); // the same owner again
+    for (const when of ["before", "in its slot", "late", "late, in its slot"]) {
+      const s = await cleared(); if (when === "before") await reopen(s, B.seat); const t = s.clear(); if (when === "in its slot") await reopen(s, B.seat, t);
+      await s.pass(); if (when.startsWith("late")) await reopen(s, B.seat, when === "late" ? undefined : t);
+      expect([when, s.closes(t), s.owner()]).toEqual([when, [], [null]]);
+    }
+    const s = await cleared(), t = s.clear(); await s.pass(); await reopen(s, B.seat, { response: { slot: t.response.slot + 1 } }); expect([s.closes(t).length, s.owner()]).toEqual([1, [WALLET]]); // opened by another only after it
+  });
+  it("a dead-leg clear read ahead, or with a transaction given up on: nobody's, until the pass comes to it with the whole record", async () => {
+    const s = await cleared(), t = s.clear(); await s.pass(true); expect([s.closes(t), s.owner()]).toEqual([[], [null]]); await s.pass(); expect([s.closes(t), s.owner()]).toEqual([[[WALLET, "short", "500"]], [WALLET]]);
+    const row = () => s.store.db.prepare("SELECT rowid r FROM trades WHERE tx_signature=?").all(t.signature), was = row(); s.store.deleteMeta("winddown_close_v2"); s.store.startReread(); // a second reading that was broken off
+    s.store.db.prepare("INSERT INTO lean_events VALUES ('w',0,0,'market_winddown',?,NULL,NULL,NULL,1,NULL,'{}')").run(MARKET); // written by hand, so nothing reads it again
+    (s.indexer as any).peeked.clear(); await s.pass(true); expect(row()).toEqual(was); s.indexer.behind = true; await s.pass(); expect([row(), s.closes(t), s.owner()]).toEqual([was, [[WALLET, "short", "500"]], [WALLET]]); // the very row
+    const g = await cleared(), u = g.clear(); g.store.setMeta("skipped:x", "gone"); await g.pass(); expect([g.closes(u), g.owner()]).toEqual([[], [null]]);
   });
   it("a dead-leg clear read ahead of older transactions: its size is not taken from a record that is behind", async () => {
     const s = running(A); s.trade(A, 500n); await s.indexer.pass(); for (const kind of ["market_created", "market_winddown"]) s.store.db.prepare("INSERT INTO lean_events VALUES ('w',0,0,?,?,NULL,NULL,NULL,1,NULL,'{}')").run(kind, MARKET);
@@ -419,12 +472,6 @@ describe("a broke seat's close through the service", () => {
     expect([s.closes(t), s.store.events({ kind: "dead_leg_cleared", limit: 5 })]).toMatchObject([[], [{ subject: PFL }]]);
     s.list.splice(1, 0, older); await s.indexer.pass([F.dex, MARKET]);
     expect(s.closes(t)).toEqual([[WALLET, "short", "300"]]); // the sale of 300
-  });
-  it("read ahead before the portfolio's opening is on record: told, and the pass that comes to it gives the row and takes the word back", async () => {
-    const s = running(A); s.store.db.exec("DELETE FROM lean_events WHERE kind='portfolio_open'"); const t = direct(s, [F.dex, PFL, MARKET], [12]); await s.indexer.pass([F.dex], true);
-    expect([s.closes(t), s.told(t)]).toEqual([[], [[PFL, ["row"]]]]);
-    s.store.db.prepare("INSERT INTO lean_events VALUES ('o',0,0,'portfolio_open',NULL,?,?,NULL,1,NULL,'{}')").run(SEAT, PFL); await s.indexer.pass();
-    expect([s.closes(t), s.told(t)]).toEqual([[[WALLET, null, null]], [[PFL, ["size"]]]]);
   });
 });
 

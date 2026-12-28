@@ -32,8 +32,8 @@ export interface LeanRecorderDeps {
   /** the wallet of a RiskController seat recorded earlier, and the writer that records one (the local store); without them only the seats of one ingest pass are known */
   walletOfSeat?: SeatLookup;
   rememberSeats?: (seats: readonly SeatOwner[]) => void;
-  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 15 (rewrite-v1): the new reading replaces it */
-  forgetCloses?: (signature: string) => void;
+  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. Row, event and what is told as unknown change together; a row that is in `now` as it stands stays */
+  forgetCloses?: (signature: string, now: readonly IndexerTradeRow[]) => void;
 }
 
 export interface RecordLeanResult {
@@ -57,7 +57,7 @@ export async function recordLeanTransaction(
 ): Promise<RecordLeanResult> {
   const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext, opts.walletOfSeat ?? deps.walletOfSeat);
   if (decoded.seats.length) deps.rememberSeats?.(decoded.seats);
-  if (programs.coreRules === "rewrite-v1" && (decoded.unresolved.some((u) => u.op === "Liquidate") || decoded.events.some((e) => e.kind === "liquidation" && !(e.detail as { by_trade?: boolean }).by_trade))) deps.forgetCloses?.(tx.signature);
+  if (programs.coreRules === "rewrite-v1" && (decoded.unresolved.some((u) => u.op === "Liquidate") || decoded.events.some((e) => e.kind === "dead_leg_cleared" || (e.kind === "liquidation" && !(e.detail as { by_trade?: boolean }).by_trade)))) deps.forgetCloses?.(tx.signature, decoded.trades);
   const known = new Set<string>();
   let marketsInserted = 0;
   for (const m of decoded.markets) {

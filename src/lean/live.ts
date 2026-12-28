@@ -212,8 +212,11 @@ export class Indexer {
     return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
-  /** a peek reads transactions ahead of older ones, so the record says nothing about a position there */
-  private get ahead() { const d = this.o.store.deps(); return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null } }; }
+  /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
+  private get ahead() {
+    const d = this.o.store.deps(), cleared = this.o.store.db.prepare("SELECT 1 FROM trades WHERE tx_signature=? AND kind='wind_down_close' LIMIT 1");
+    return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => { if (!cleared.get(sig)) d.forgetCloses!(sig, now); } }; // a wind-down close that the pass has written already stays
+  }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
     const { store, programs, market } = this.o;

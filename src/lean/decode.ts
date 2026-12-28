@@ -69,7 +69,7 @@ const E6 = 1_000_000;
 /** trades.leg_index of a liquidation row: the v2.2 marker convention (services/v22LogEvents.ts `liquidationMarkers`). */
 const LIQ_LEG_BASE = 1000;
 /** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction) */
-const WIND_DOWN_LEG_BASE = 100_000;
+export const WIND_DOWN_LEG_BASE = 100_000;
 /** lean_events.inner_index of a `fill` event: one instruction (a k-leg TradeWithMatcher) holds k fills, so the fill ordinal is the key
  *  (same idea as v22FillEvents.LOG_EVENT_INNER_BASE: it cannot collide with a real inner-instruction position). */
 export const FILL_INNER_BASE = 1_000_000;
@@ -993,7 +993,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
-    const opened = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
+    const opened = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2], tx.slot) ?? null;
     const owner = opened && holderOf(l, opened);
     // wind-down evidence: a StartWindDown of this market earlier in this transaction, or a recorded one in an EARLIER slot (the ingest looks one up and records it when the
     // clear is not known to follow one). The instruction alone is no evidence: Core's handleClearDeadLeg (TradeAndLiqOps.lean:382) accepts STATUS_ACTIVE and STATUS_WINDDOWN.
@@ -1243,7 +1243,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, holderOf, ownerOfPortfolio: (p) => ctx?.ownerOfPortfolio(p) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, closeSize: (leg, slab) => ctx?.closeSize?.(tx.signature, leg, slab) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
