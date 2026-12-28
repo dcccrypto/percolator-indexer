@@ -5,6 +5,7 @@
  * Rows are stored as JSON next to the columns the API filters on; nothing is recomputed here (accounting lives in decode.ts).
  */
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { IndexerMarketRow } from "../db/insertMarketRow.js";
@@ -18,21 +19,38 @@ import type { LpVaultEvent } from "../lpVault/decoder.js";
 /** Who writes the rows: in every file from its first transaction on (meta `decoder`). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
 export const DECODER = "1";
 
+/** `application_id` of a file that this indexer began, written before there is a -wal: a file whose making was cut short is known by it */
+const BEGUN = 0x4c49584d;
+
+/**
+ * The one path under which both the look and SQLite open the file: SQLite takes `file:` for an address and has its own way with links and with a slash at the end, so it could open another file than the one looked at.
+ * Only a plain path is taken: no scheme, no `..` behind a name (behind a link that is another folder than it reads like), a name at the end, a folder that exists, no link that leads nowhere.
+ */
+function realFile(given: string): string {
+  const names = String(given ?? "").split("/"), end = names.at(-1)!, back = names.findIndex((n) => n !== "." && n !== "..");
+  if (!/^[a-z][\w+.-]*:/i.test(given) && !["", ".", ".."].includes(end) && !names.slice(back).includes("..")) try {
+    const file = path.join(fs.realpathSync.native(path.dirname(given)), end), there = fs.lstatSync(file, { throwIfNoEntry: false }) && fs.realpathSync.native(file); // the -wal lies beside the real file
+    if (!there || fs.statSync(there).isFile()) return there || file;
+  } catch { /* a folder or a link that leads nowhere */ }
+  throw new Error(`--db takes the plain path of a file (no "file:", no ".." behind a name) in a folder that exists, and no link that leads nowhere: refusing, nothing was touched: ${JSON.stringify(given ?? "")}`);
+}
+
 /**
  * A file that another decoder wrote is refused, and it and its -wal stay as they are, byte for byte. With a -wal it is read with it (a kill can leave the file itself half written);
- * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table (but for those of Litestream, which copies the file on AWS): a new one.
+ * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table (but for those of Litestream, which copies the file on AWS): a new one,
+ * unless it was not begun here and something is beside it that SQLite would delete or write over: a -wal that shows no table, a -journal with somebody's pages, a second name (its -wal would be beside that).
  */
-function refuseForeign(path: string): void {
-  if (path === ":memory:") return;
-  if (fs.existsSync(path)) path = fs.realpathSync(path); // the -wal lies beside the real file
-  const size = (f: string) => (fs.existsSync(f) ? fs.statSync(f).size : 0), log = size(`${path}-wal`) > 0;
-  let by = log ? "unknown, a -wal without its file" : null; // the file was moved away without it, and SQLite would delete it
-  if (size(path)) {
-    const url = pathToFileURL(path); url.search = log ? "" : "immutable=1";
+function refuseForeign(file: string): void {
+  const size = (f: string) => (fs.existsSync(f) ? fs.statSync(f).size : 0), log = size(`${file}-wal`) > 0, held = size(`${file}-journal`) >= 20 && fs.readFileSync(`${file}-journal`).readUInt32BE(16) > 0;
+  const beside = log ? "a -wal" : held ? "a -journal" : size(file) && fs.statSync(file).nlink > 1 ? "a second name" : null;
+  let by = beside && `unknown, ${beside} but no table`;
+  if (size(file)) {
+    const url = pathToFileURL(file); url.search = log ? "" : "immutable=1";
     const db = new DatabaseSync(url, { readOnly: true });
     try {
-      const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE ? AND name NOT LIKE '\\_litestream\\_%' ESCAPE '\\'").get(name);
-      by = has("%") ? String((has("meta") ? db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v : null) ?? "none") : null;
+      const all = db.prepare("SELECT tbl_name t FROM sqlite_master").all().map((x) => String(x.t)), tables = all.filter((t) => !t.startsWith("_litestream_"));
+      if (tables.length) by = String((tables.includes("meta") ? db.prepare("SELECT * FROM meta").all().find((r) => r.k === "decoder")?.v : null) ?? "none");
+      else if (all.length || db.prepare("PRAGMA application_id").get()!.application_id === BEGUN) by = null;
     } finally { db.close(); }
   }
   if (by !== null && by !== DECODER) throw new Error(`the database file was not made by this version of the indexer (its decoder: ${by}; this one's: ${DECODER}): refusing, it was left as it is; start with a new --db file, the history is read again from the chain`);
@@ -40,10 +58,12 @@ function refuseForeign(path: string): void {
 
 export class LocalLeanStore {
   readonly db: DatabaseSync;
-  constructor(path: string) {
-    refuseForeign(path);
-    this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000; BEGIN IMMEDIATE;
+  constructor(given: string) {
+    const memory = given === ":memory:", file = memory ? given : realFile(given);
+    if (!memory) refuseForeign(file);
+    this.db = new DatabaseSync(file);
+    this.db.exec(`PRAGMA busy_timeout=1000; PRAGMA application_id=${BEGUN}`);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
       CREATE INDEX IF NOT EXISTS trades_trader ON trades (trader, created_at);
       CREATE INDEX IF NOT EXISTS trades_slab ON trades (slab_address, created_at);
@@ -104,7 +124,7 @@ export class LocalLeanStore {
     return true;
   }
   /**
-   * Re-read of the RiskController FastFills that an older decoder recorded as `unresolved_fill` + a false `rc_drain`, or without their order number: drops every row and the `seen` mark of those
+   * Re-read of the RiskController FastFills recorded as `unresolved_fill` + a false `rc_drain`, or without their order number: drops every row and the `seen` mark of those
    * transactions, the `seen` marks of the ones that opened their portfolios (they name the seats' wallets), and sets `catchup`, so the next full pass decodes them again, oldest first.
    * The same for the closes that sent their Core Trade under op 16, 22 or 23. Rows of Core Op 12 in them are written anew then (`forgetCloses`); all others stay, and those under a seat are renamed to its wallet.
    * Called by the service at start-up. It needs no flag: what is decoded now does not match any more. Returns the number of transactions.
@@ -156,7 +176,7 @@ export class LocalLeanStore {
   /** Lookups of what this store recorded earlier (see PositionContext). */
   positionContext(): PositionContext {
     const owners = this.st("SELECT DISTINCT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND slot<=? LIMIT 2");
-    const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=? AND leg_index=? AND slab_address=? AND side IS NULL AND price IS NULL"); // an older decoder's row has both, and its size is not proven
+    const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=? AND leg_index=? AND slab_address=? AND side IS NULL AND price IS NULL"); // a row with one of them is no close of a broke seat
     const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
     const q = (sql: string) => this.st(sql);
     // ANY liquidation of the market (not only of this portfolio): its ADL cuts the effective size of every leg on the other side with no row and no event naming them
@@ -239,7 +259,7 @@ export class LocalLeanStore {
     const insT = this.st("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
-    const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15: rows of an earlier decoder)
+    const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15)
     const closesOf = this.st("SELECT rowid r, leg_index, slab_address, created_at FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
     const setT = this.st("UPDATE trades SET trader=?, side=?, size=?, price=?, fee=?, is_liquidation=?, created_at=?, kind=?, row=? WHERE rowid=?");
     const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR kind='dead_leg_cleared')`), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
