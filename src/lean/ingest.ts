@@ -270,6 +270,13 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
       if (opts.extraStates && first.unresolved.some((u) => u.op === "Liquidate" || u.matcher)) states = overlay(states, await opts.extraStates(tx, first));
+      // a liquidation that nobody's RiskController call names: that its portfolio is a seat's is known only from these states
+      const lateSeats = first.unresolved.some((u) => u.op === "Liquidate") ? decodeLeanTransaction(tx, programs, states, opts.deps?.positionContext, walletOfSeat).unresolved.map((u) => u.seat).filter((x): x is NonNullable<typeof x> => !!x) : [];
+      try { if (lateSeats.length) await readSeats(tx, lateSeats); } catch (e) {
+        report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+        if (opts.stopOnFetchError) break;
+        continue;
+      }
       if (!opts.dry && opts.deps) {
         for (const m of new Set(clears)) {
           const view = readMarket(states(m)?.post);

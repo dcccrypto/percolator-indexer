@@ -72,9 +72,10 @@ const decode = (t: ReturnType<typeof built>, look = lookup(A, B), states: StateR
 const open = (d: ReturnType<typeof decode>) => d.unresolved.filter((u) => !u.rowWritten);
 
 /** portfolio and market bytes, for the Core Op 12 whose size is read from them */
-function portfolio(owner: string, qty: bigint, side: number = SIDE.LONG): Uint8Array {
+const portfolio = (owner: string, qty: bigint, side: number = SIDE.LONG) => portfolioIn(MARKET, owner, qty, side);
+function portfolioIn(market: string, owner: string, qty: bigint, side: number = SIDE.LONG): Uint8Array {
   const b = Buffer.alloc(904); b.writeUInt32LE(MAGIC.PORTFOLIO, 0); b.set(new PublicKey(F.dex).toBytes(), RwPflOff.dex); b.set(new PublicKey(owner).toBytes(), RwPflOff.owner);
-  if (qty > 0n) { const l = RwPflOff.headerSize; b[l + RwLegOff.active] = 1; b[l + RwLegOff.side] = side; b.set(new PublicKey(MARKET).toBytes(), l + RwLegOff.market); b.writeBigUInt64LE(qty, l + RwLegOff.rawBasis); }
+  if (qty > 0n) { const l = RwPflOff.headerSize; b[l + RwLegOff.active] = 1; b[l + RwLegOff.side] = side; b.set(new PublicKey(market).toBytes(), l + RwLegOff.market); b.writeBigUInt64LE(qty, l + RwLegOff.rawBasis); }
   return b;
 }
 const marketBytes = () => { const b = Buffer.alloc(424); b.writeUInt32LE(MAGIC.MARKET, 0); b.set(new PublicKey(F.dex).toBytes(), RwMktOff.dex); b.writeBigUInt64LE(60_000_000n, RwMktOff.markPrice); return b; };
@@ -95,7 +96,7 @@ describe("CloseUnder (op 22) is a liquidation of the wallet", () => {
     const seats = [A, B, more(), more(), more(), more(), more(), more()];
     const d = decode(built(call(over(22, seats), ...seats.map((s, i) => vsPool(s, i % 2 === 1, 100n + BigInt(i), 60_000_000n)))), lookup(...seats));
     expect(d.trades.map((t) => [t.trader, t.size, t.side, t.is_liquidation, t.leg_index])).toEqual(seats.map((s, i) => [s.wallet, String(100 + i), i % 2 ? "short" : "long", true, i]));
-    expect(d.events.filter((e) => e.kind === "liquidation").map((e) => [e.actor, e.subject, e.amount])).toEqual(seats.map((s, i) => [s.wallet, s.pfl, String(100 + i)]));
+    expect(d.events.filter((e) => e.kind === "liquidation").map((e) => [e.actor, e.subject, e.amount, e.detail.victim_side])).toEqual(seats.map((s, i) => [s.wallet, s.pfl, String(100 + i), i % 2 ? "short" : "long"]));
     expect(open(d)).toEqual([]);
   });
   it("a seat that owes more than it has goes by Core Op 12: the row names the wallet, not the seat", () => {
@@ -156,12 +157,21 @@ describe("what is not known or does not agree gives no row", () => {
     ["SettleClose", "another seat's portfolio", settle(B), good],
     ["SettleClose", "no price", settle(A), vsPool(A, false, 5n, 0n)],
     ["SettleClose", "not against the pool", settle(A), coreTrade([B.pfl, B.seat], [A.pfl, A.seat], 5n, 1n, [1, 1])],
+    ["SettleClose", "not against the pool, and the seat buys", settle(A), coreTrade([A.pfl, A.seat], [B.pfl, B.seat], 5n, 1n, [1, 1])],
     ["CloseUnder", "a seat that the call does not name", over(22, [B]), good],
     ["CloseTwo", "the two the wrong way round", over(23, [A, B]), coreTrade([A.pfl, A.seat], [B.pfl, B.seat], 5n, 1n, [1, 1])],
   ] as const)("%s: %s", (name, _why, c, core) => {
     const d = decode(built(call(c, core)));
     expect(d.trades).toEqual([]);
     expect(open(d).map((u) => u.reason)).toEqual([expect.stringContaining(`does not match its ${name}`)]);
+  });
+});
+
+describe("a close that does nothing (no Core call) still says whose dex it is", () => {
+  it.each([["16", settle(A)], ["22", over(22, [A])], ["23", over(23, [A, B])]] as const)("op %s", (_n, c) => {
+    expect(decode(built(call(c)))).toMatchObject({ foreignDex: 0, ownerUnknown: [], trades: [] });
+    const other = key();
+    expect(decode(built(call({ ...c, accounts: c.accounts.map((a) => (a === F.dex ? other : a)) })))).toMatchObject({ foreignDex: 1, ownerUnknown: [], trades: [], events: [] });
   });
 });
 
@@ -191,6 +201,16 @@ describe("through the ingest and the store", () => {
     expect(c.reads).toHaveLength(1);
   });
 
+  it("a seat account that names a wallet from which the seat's address does not come: that wallet gets no row", async () => {
+    const lie = Buffer.from(F.liveSeat.data, "base64"); lie.set(new PublicKey(WALLET).toBytes(), 16);
+    const t = response([call(inLivePool(over(22, [LIVE])), inLivePool(coreBroke(LIVE)))]), core = t.response.meta.innerInstructions[0].instructions[0];
+    t.response.transaction.message.instructions = [{ ...core, stackHeight: 1 }]; t.response.meta.innerInstructions = [];
+    const states: StateReader = (k) => (k === PFL2 ? { pre: portfolioIn(MARKET2, SEAT2, 500n), post: portfolioIn(MARKET2, SEAT2, 0n) } : k === MARKET2 ? { pre: marketBytes(), post: marketBytes() } : undefined);
+    const found = async (data: string) => { const store = new LocalLeanStore(":memory:"); await ingestLean({ rpc: chain([t], { [SEAT2]: { owner: F.liveSeat.owner, data: [data, "base64"] } }).rpc, programs, sourceAddresses: [F.dex], deps: store.deps(), extraStates: async () => states }); return rows(store).map((x) => [x.trader, x.size]); };
+    expect(await found(F.liveSeat.data)).toEqual([[WALLET2, "500"]]);
+    expect(await found(lie.toString("base64"))).toEqual([[SEAT2, "500"]]); // the owner on the portfolio, as for any program address
+  });
+
   it("a database with unresolved closes and a row under a seat: read again once, the volume is back and counted once, a second start does nothing", async () => {
     const store = new LocalLeanStore(":memory:");
     await addMarket(store);
@@ -203,6 +223,8 @@ describe("through the ingest and the store", () => {
     // what Core Op 12 under CloseUnder wrote before: the seat as the trader. It cannot be sized again, so it stays, under the wallet
     event("broke", "liquidation", SEAT, {});
     store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, size, price, is_liquidation, row) VALUES ('broke',1000,?,?,'1',60,1,?)").run(MARKET, SEAT, JSON.stringify({ trader: SEAT }));
+    // a CloseUnder with both kinds in it: its Core Op 12 has a row, its Core Trade had none. The row stays, and stays one
+    store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, size, price, is_liquidation, row) VALUES (?,1000,?,?,'1',60,1,?)").run(list[1].signature, MARKET, B.wallet, JSON.stringify({ trader: B.wallet, was: "sized" }));
     store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
     const data = new MarketData(store.db, {}, [], () => BLOCK * 1000 + 1000);
     const c = chain(list);
@@ -215,6 +237,7 @@ describe("through the ingest and the store", () => {
     expect(rows(store).filter((t) => t.tx_signature).map((t) => t.trader).sort()).toEqual([WALLET, B.wallet, B.wallet].sort());
     expect(store.trades({ trader: SEAT, limit: 5 })).toEqual([]);
     expect(store.trades({ trader: WALLET, limit: 9 })).toContainEqual({ trader: WALLET, kind: "trade" }); // the old liquidation row
+    expect(rows(store).filter((t) => t.was === "sized")).toHaveLength(1);
     expect(data.stats(true).markets[MARKET]).toMatchObject({ volume24hE6: "180000000", trades24h: 3 });
     expect(store.rereadFastFills()).toBe(0);
     expect(make().behind).toBe(false);
