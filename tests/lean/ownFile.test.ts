@@ -87,7 +87,7 @@ describe("a file that another process is using", () => {
     for (const ms of [0, 3, 5, 7]) { // after the look has begun
       const f = path.join(fs.realpathSync(dir()), "x.sqlite"); own(f).db.close(); fs.writeFileSync(`${f}-wal`, Buffer.alloc(64 << 20, 1));
       const cut = await beside(f, `console.log("up"); const d = f.replace("/x.sqlite", ""); while (!fs.readdirSync(d).some((x) => x.includes(".look-"))); for (const t = Date.now() + ${ms}; Date.now() < t; ); fs.truncateSync(f + "-wal", 0); await wait(60_000);`);
-      expect(await init(f)).toEqual({ status: 0, stderr: "" }); expect(fs.statSync(`${f}-wal`).size).toBe(0); await cut.stop(); expect(opens(f)).toBe(3);
+      expect(await init(f)).toEqual({ status: 0, stderr: "" }); await expect.poll(() => fs.statSync(`${f}-wal`).size, { timeout: 5_000 }).toBe(0); await cut.stop(); expect(opens(f)).toBe(3); // the cut can come after the look
     }
   }, 60_000);
   it("and when its -wal is a pipe or a folder: refused", async () => {
@@ -101,6 +101,23 @@ describe("a file that another process is using", () => {
   it("its own file, written to while the look reads it, so that the copies do not fit together: it looks again", () => {
     const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f); s.db.exec("PRAGMA wal_checkpoint(RESTART)"); const torn = vi.spyOn(fs, "linkSync"); for (let n = 3; n < 6; n++) torn.mockImplementationOnce(() => { write(s, n); throw new Error("database disk image is malformed"); });
     try { expect(ownFile(f)).toBe(f); expect(torn).toHaveBeenCalledTimes(4); } finally { torn.mockRestore(); } s.db.close(); expect(opens(f)).toBe(6);
+  });
+  it("its own file, held at the first look and written to behind the second one's back: a look counts only when it was not held and nobody wrote meanwhile", () => {
+    for (const first of ["held", "written to"]) {
+      const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f), looks = vi.spyOn(fs, "linkSync"); let n = 3;
+      if (first === "held") looks.mockImplementationOnce(() => { throw Object.assign(new Error("database is locked"), { errcode: 5 }); }); else looks.mockImplementationOnce(() => { throw new Error("database disk image is malformed"); });
+      looks.mockImplementationOnce(() => { write(s, n++); throw new Error("database disk image is malformed"); });
+      try { expect(ownFile(f)).toBe(f); expect(looks).toHaveBeenCalledTimes(3); } finally { looks.mockRestore(); } s.db.close(); expect(opens(f)).toBe(4);
+    }
+  });
+  it("a file that is not its own, and one look at it takes longer than three seconds: a new path, for nobody is using it", () => {
+    const f = path.join(dir(), "x.sqlite"); fs.writeFileSync(f, "notes ".repeat(2000)); const real = fs.linkSync, slow = vi.spyOn(fs, "linkSync").mockImplementation((a, b) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_100); real(a, b); });
+    try { expect(() => ownFile(f)).toThrow(REFUSED); expect(slow).toHaveBeenCalledTimes(2); } finally { slow.mockRestore(); }
+  }, 30_000);
+  it("the look reads a -wal to the end that it had then, however fast it grows", () => {
+    const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f), wal = `${f}-wal`, had = fs.statSync(wal).size, real = fs.readSync; let read = 0; expect(had).toBeGreaterThan(0);
+    const grows = vi.spyOn(fs, "readSync").mockImplementation(((...a: Parameters<typeof fs.readSync>) => { const n = real(...a); read += n; if (read < 100 * had) fs.appendFileSync(wal, Buffer.alloc(had)); return n; }) as never);
+    try { ownFile(f); expect(read).toBe(had); } finally { grows.mockRestore(); s.db.close(); }
   });
   it("its own file, while another process writes into it and cuts its -wal after every fifth write: every look opens it", async () => {
     const f = path.join(dir(), "x.sqlite"), s = own(f); s.db.exec("BEGIN"); for (let k = 0; k < 60_000; k++) s.setMeta(`k${k}`, "y".repeat(300)); s.db.exec("COMMIT"); s.db.close();
@@ -170,6 +187,6 @@ describe("its own file", () => {
   it("the mark belongs to what the decoder writes: change it with that", () => {
     const hash = createHash("sha256"); for (const f of ["decode", "decodeRewrite", "events", "ingest", "local-store", "tx", "seats", "layout", "propAmm", "live", "marketData", "../services/leanRecorder"]) hash.update(fs.readFileSync(path.join(ROOT, `src/lean/${f}.ts`)));
     // Is this red, then one of these files is not what it was. Do rows or tables come out otherwise? Then DECODER gets a new number, and files made before are refused. Then the new hash goes here.
-    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["2", "c55959825f327508"]);
+    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["2", "2945b728fc844519"]);
   });
 });

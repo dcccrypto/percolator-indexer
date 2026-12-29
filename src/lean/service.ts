@@ -83,4 +83,4 @@ async function main() {
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { try { data?.flush(); } catch { /* the loss is the last quarter second of samples */ } process.exit(0); });
   void loop();
 }
-main().catch((e) => { console.error(`FATAL ${red(String(e?.message ?? e)).slice(0, 300)}`); process.exit(1); });
+main().catch((e) => { console.error(`FATAL ${red(String(e?.message ?? e)).slice(0, 2000)}`); process.exit(1); });
