@@ -32,9 +32,10 @@ env:
   # Update this string when the SDK bumps.  Deliberate — that is the point.
   SDK_VERSION: "6.0.0"
 
+# A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
-  group: sdk-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  group: sdk-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   smoke:

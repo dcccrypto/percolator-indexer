@@ -16,9 +16,10 @@ on:
 permissions:
   contents: read
 
+# A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
-  group: lean-image-${{ github.ref }}
-  cancel-in-progress: true
+  group: lean-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/dcccrypto/percolator-lean-indexer
@@ -196,6 +197,10 @@ jobs:
     # the SHA tag exists only for an image that passed the smoke tests on both architectures
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feat/v22-indexer' || github.ref == 'refs/heads/main')
     needs: [merge, verify]
+    # one release of a branch at a time, in the order they arrive, and none is dropped: the branch tag is written here
+    concurrency:
+      group: lean-image-release-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
