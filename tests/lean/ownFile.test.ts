@@ -119,6 +119,11 @@ describe("a file that another process is using", () => {
     const f = path.join(dir(), "x.sqlite"); fs.writeFileSync(f, "notes ".repeat(2000)); const real = fs.linkSync, slow = vi.spyOn(fs, "linkSync").mockImplementation((a, b) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_100); real(a, b); });
     try { expect(() => ownFile(f)).toThrow(REFUSED); expect(slow).toHaveBeenCalledTimes(2); } finally { slow.mockRestore(); }
   }, 30_000);
+  it("a file that is not its own and is written to between every two looks, never during one: in use, after three seconds", () => {
+    const f = path.join(dir(), "x.sqlite"), from = Date.now(); fs.writeFileSync(f, "notes ".repeat(2000));
+    const between = vi.spyOn(Atomics, "wait").mockImplementation((() => { if (Date.now() - from > 8_000) throw new Error("it still looks"); fs.appendFileSync(f, "more "); return "timed-out"; }) as never);
+    try { expect(() => ownFile(f)).toThrow(BUSY); expect(Date.now() - from).toBeGreaterThan(2_900); } finally { between.mockRestore(); }
+  }, 20_000);
   it("the look reads a -wal to the end that it had then, however fast it grows", () => {
     const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f), wal = `${f}-wal`, had = fs.statSync(wal).size, real = fs.readSync; let read = 0; expect(had).toBeGreaterThan(0);
     const grows = vi.spyOn(fs, "readSync").mockImplementation(((...a: Parameters<typeof fs.readSync>) => { const n = real(...a); read += n; if (read < 100 * had) fs.appendFileSync(wal, Buffer.alloc(had)); return n; }) as never);
