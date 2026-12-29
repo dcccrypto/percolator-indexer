@@ -38,7 +38,7 @@ export function ownFile(given: string): string {
       try { if (db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v === DECODER) return file; } finally { db.close(); }
     }
   } catch (e) { why = (e as Error).message; } finally { if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
-  throw new Error(`refusing the database ${JSON.stringify(given ?? "")}, and nothing there was touched: it is neither a file that this version of the indexer made nor a path where nothing lies yet (${why}); give a new --db path, the history is read again from the chain`);
+  throw new Error(`refusing the --db file: this version of the indexer did not make it, and its path is not free; nothing was touched; give a new path, the history is read again from the chain (${why}: ${given})`);
 }
 
 export class LocalLeanStore {

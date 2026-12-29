@@ -20,7 +20,7 @@ const own = (file = path.join(dir(), "x.sqlite"), n = 3) => { const s = new Loca
 const write = (s: LocalLeanStore, i: number) => { s.db.exec("BEGIN"); s.markSeen(`sig${i}`, i); s.setMeta("last", String(i)); s.db.exec("COMMIT"); };
 const last = (s: LocalLeanStore) => { const n = Number(s.db.prepare("SELECT COUNT(*) n FROM seen").get()!.n); expect(s.getMeta("last")).toBe(n ? String(n - 1) : null); return n; };
 const opens = (file: string) => { const s = new LocalLeanStore(file); expect(s.getMeta("decoder")).toBe(DECODER); const n = last(s); write(s, n); expect(last(s)).toBe(n + 1); s.db.close(); return n; };
-const REFUSED = /^refusing the database ".*", and nothing there was touched: it is neither a file that this version of the indexer made nor a path where nothing lies yet \(.+\); give a new --db path, the history is read again from the chain$/;
+const REFUSED = /^refusing the --db file: this version of the indexer did not make it, and its path is not free; nothing was touched; give a new path, the history is read again from the chain \(.+: .*\)$/;
 const LITE = "CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); CREATE TABLE _litestream_lock (id INTEGER); INSERT INTO _litestream_seq VALUES (1, 1);";
 /** what lies at the path before the start, all of it: names, bytes, times, second names */
 const all = (d: string) => Object.fromEntries(fs.readdirSync(d).sort().map((f) => { const at = path.join(d, f), st = fs.lstatSync(at); return [f, `${st.isSymbolicLink() ? fs.readlinkSync(at) : createHash("sha256").update(fs.readFileSync(at)).digest("hex")} ${st.mtimeMs} ${st.nlink}`]; }));
@@ -60,17 +60,17 @@ describe("one rule: a file with this decoder's mark is opened, a path where noth
     const d = fs.realpathSync(dir()), f = path.join(d, "x.sqlite"), folder = fs.mkdtempSync, late = vi.spyOn(fs, "mkdtempSync").mockImplementationOnce((name) => { own(f).db.close(); return folder(name); }); // that one looks and makes with the real one
     try { expect(ownFile(f)).toBe(f); } finally { late.mockRestore(); } expect(fs.readdirSync(d)).toEqual(["x.sqlite"]); expect(opens(f)).toBe(3);
   });
-  it("a folder, a folder that is not there, a pipe, and an empty path", () => {
+  it("a folder, a folder that is not there, and an empty path", () => {
     const d = fs.realpathSync(dir()); fs.mkdirSync(path.join(d, "f")); const before = fs.readdirSync(d);
     for (const f of [d, `${d}/f`, `${d}/.`, `${d}/f/..`, `${d}/none/x.sqlite`, "", undefined as never]) expect(() => new LocalLeanStore(f)).toThrow(REFUSED);
     expect(fs.readdirSync(d)).toEqual(before);
-    spawnSync("mkfifo", [`${d}/pipe`]); expect(() => new LocalLeanStore(`${d}/pipe`)).toThrow(REFUSED); // and does not wait for somebody to write into it
   });
   it("init makes the file, writes nothing when it is there, and refuses like the service", () => {
-    const d = fs.realpathSync(dir()), f = path.join(d, "x.sqlite"), run = (...a: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/lean/init.ts", ...a], { cwd: ROOT, encoding: "utf8", env: { PATH: process.env.PATH } });
+    const d = fs.realpathSync(dir()), f = path.join(d, "x.sqlite"), run = (...a: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/lean/init.ts", ...a], { cwd: ROOT, encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH, NODE_NO_WARNINGS: "1" } });
     expect(run("--db", f)).toMatchObject({ status: 0, stdout: `database: ${f}\n` }); expect(fs.readdirSync(d)).toEqual(["x.sqlite"]); const before = all(d); expect(run("--db", f).status).toBe(0); expect(all(d)).toEqual(before);
     { const db = new DatabaseSync(f); db.exec(LITE); db.close(); } expect(opens(f)).toBe(0); // Litestream comes after it
     fs.writeFileSync(`${d}/y`, ""); const no = run("--db", `${d}/y`); expect(no.status).toBe(1); expect(no.stderr.trim()).toMatch(REFUSED); expect(run().status).toBe(1);
+    spawnSync("mkfifo", [`${d}/pipe`]); expect(run("--db", `${d}/pipe`).status).toBe(1); // and does not wait for somebody to write into it
   }, 30_000);
 });
 
@@ -130,6 +130,6 @@ describe("its own file", () => {
   it("the mark belongs to what the decoder writes: change it with that", () => {
     const hash = createHash("sha256"); for (const f of ["decode", "decodeRewrite", "events", "ingest", "local-store", "tx", "seats", "layout", "propAmm", "live", "marketData", "../services/leanRecorder"]) hash.update(fs.readFileSync(path.join(ROOT, `src/lean/${f}.ts`)));
     // Is this red, then one of these files is not what it was. Do rows or tables come out otherwise? Then DECODER gets a new number, and files made before are refused. Then the new hash goes here.
-    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "07667e58cfabfd69"]);
+    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "f721ed682fae49de"]);
   });
 });
