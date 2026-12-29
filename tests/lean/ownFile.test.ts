@@ -110,6 +110,11 @@ describe("a file that another process is using", () => {
       try { expect(ownFile(f)).toBe(f); expect(looks).toHaveBeenCalledTimes(3); } finally { looks.mockRestore(); } s.db.close(); expect(opens(f)).toBe(4);
     }
   });
+  it("its own file, held at the first look, and the second one fails at the same bytes: that is one look, so there is a third", () => {
+    const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f), looks = vi.spyOn(fs, "linkSync");
+    for (const e of [Object.assign(new Error("database is locked"), { errcode: 5 }), new Error("database disk image is malformed")]) looks.mockImplementationOnce(() => { throw e; });
+    try { expect(ownFile(f)).toBe(f); expect(looks).toHaveBeenCalledTimes(3); } finally { looks.mockRestore(); } s.db.close(); expect(opens(f)).toBe(3);
+  });
   it("a file that is not its own, and one look at it takes longer than three seconds: a new path, for nobody is using it", () => {
     const f = path.join(dir(), "x.sqlite"); fs.writeFileSync(f, "notes ".repeat(2000)); const real = fs.linkSync, slow = vi.spyOn(fs, "linkSync").mockImplementation((a, b) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_100); real(a, b); });
     try { expect(() => ownFile(f)).toThrow(REFUSED); expect(slow).toHaveBeenCalledTimes(2); } finally { slow.mockRestore(); }
