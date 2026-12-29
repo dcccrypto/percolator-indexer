@@ -2,7 +2,7 @@
  * The indexer opens a file that carries this decoder's mark, and makes one where nothing lies (local-store.ts, `ownFile`); everything else is refused and stays as it is, byte for byte.
  * fixtures/older-file.sql is the file that 66326597 and 70b2c310 (#596) write alike from three recorded devnet transactions, as SQL.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +20,8 @@ const own = (file = path.join(dir(), "x.sqlite"), n = 3) => { const s = new Loca
 const write = (s: LocalLeanStore, i: number) => { s.db.exec("BEGIN"); s.markSeen(`sig${i}`, i); s.setMeta("last", String(i)); s.db.exec("COMMIT"); };
 const last = (s: LocalLeanStore) => { const n = Number(s.db.prepare("SELECT COUNT(*) n FROM seen").get()!.n); expect(s.getMeta("last")).toBe(n ? String(n - 1) : null); return n; };
 const opens = (file: string) => { const s = new LocalLeanStore(file); expect(s.getMeta("decoder")).toBe(DECODER); const n = last(s); write(s, n); expect(last(s)).toBe(n + 1); s.db.close(); return n; };
-const REFUSED = /^refusing the --db file: this version of the indexer did not make it, and its path is not free; nothing was touched; give a new path, the history is read again from the chain \(.+: .*\)$/;
+const REFUSED = /^refusing the --db file, nothing was touched \(.+: .*\): give a new path, the history is read again from the chain$/;
+const BUSY = /^refusing the --db file, nothing was touched \(.+: .*\): another process is using it, try again$/;
 const LITE = "CREATE TABLE _litestream_seq (id INTEGER PRIMARY KEY, seq INTEGER); CREATE TABLE _litestream_lock (id INTEGER); INSERT INTO _litestream_seq VALUES (1, 1);";
 /** what lies at the path before the start, all of it: names, bytes, times, second names */
 const all = (d: string) => Object.fromEntries(fs.readdirSync(d).sort().map((f) => { const at = path.join(d, f), st = fs.lstatSync(at); return [f, `${st.isSymbolicLink() ? fs.readlinkSync(at) : createHash("sha256").update(fs.readFileSync(at)).digest("hex")} ${st.mtimeMs} ${st.nlink}`]; }));
@@ -33,7 +34,7 @@ describe("one rule: a file with this decoder's mark is opened, a path where noth
     nothing: () => {},
     "an empty file": (f) => fs.writeFileSync(f, ""),
     "our file": made((f) => own(f).db), "our file, its last rows in the -wal": made((f) => own(f).db, false),
-    "another mark": made((f) => { const { db } = own(f); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }), "another mark in the -wal": made((f) => { const { db } = own(f); db.exec("PRAGMA wal_checkpoint; UPDATE meta SET v='0' WHERE k='decoder'"); return db; }, false),
+    "another mark": made((f) => { const { db } = own(f); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }), "another mark in the -wal": made((f) => { const s = own(f), { db } = s; db.exec("PRAGMA wal_checkpoint; PRAGMA wal_autocheckpoint=0"); s.setMeta("long", "x".repeat(3 << 20)); db.exec("UPDATE meta SET v='0' WHERE k='decoder'"); return db; }, false),
     "no mark": made((f) => { const { db } = own(f); db.exec("DELETE FROM meta WHERE k='decoder'"); return db; }),
     "66326597's": made(older), "66326597's, all of it in the -wal": made(older, false), "66326597's with Litestream's tables": made((f) => { const db = older(f); db.exec(LITE); return db; }),
     "another program's": made((f) => { const db = new DatabaseSync(f); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE notes (a); INSERT INTO notes VALUES (1)"); return db; }), "no database": (f) => fs.writeFileSync(f, "notes ".repeat(2000)),
@@ -71,6 +72,45 @@ describe("one rule: a file with this decoder's mark is opened, a path where noth
     { const db = new DatabaseSync(f); db.exec(LITE); db.close(); } expect(opens(f)).toBe(0); // Litestream comes after it
     fs.writeFileSync(`${d}/y`, ""); const no = run("--db", `${d}/y`); expect(no.status).toBe(1); expect(no.stderr.trim()).toMatch(REFUSED); expect(run().status).toBe(1);
     spawnSync("mkfifo", [`${d}/pipe`]); expect(run("--db", `${d}/pipe`).status).toBe(1); // and does not wait for somebody to write into it
+  }, 30_000);
+});
+
+describe("a file that another process is using", () => {
+  /** another process, its code gets the path as `f`; it goes on until it is stopped, or says "end" */
+  const beside = async (f: string, code: string) => {
+    const p = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", `import fs from "node:fs"; import { DatabaseSync } from "node:sqlite"; const f = process.argv[1], wait = (ms) => new Promise((r) => setTimeout(r, ms)); ${code}`, f], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((r) => p.stdout.once("data", r)); return { stop: () => new Promise((r) => { p.once("exit", r); p.kill("SIGKILL"); }) };
+  };
+  const init = (f: string) => new Promise<{ status: number | null; stderr: string }>((done) => { const p = spawn(process.execPath, ["--import", "tsx", "src/lean/init.ts", "--db", f], { cwd: ROOT, timeout: 10_000, killSignal: "SIGKILL", env: { PATH: process.env.PATH, NODE_NO_WARNINGS: "1" } }); let stderr = ""; p.stderr.on("data", (b) => { stderr += b; }); p.once("exit", (status) => done({ status, stderr })); });
+
+  it("the look ends when the -wal is cut while it is read", async () => {
+    for (const ms of [0, 3, 5, 7]) { // after the look has begun
+      const f = path.join(fs.realpathSync(dir()), "x.sqlite"); own(f).db.close(); fs.writeFileSync(`${f}-wal`, Buffer.alloc(64 << 20, 1));
+      const cut = await beside(f, `console.log("up"); const d = f.replace("/x.sqlite", ""); while (!fs.readdirSync(d).some((x) => x.includes(".look-"))); for (const t = Date.now() + ${ms}; Date.now() < t; ); fs.truncateSync(f + "-wal", 0); await wait(60_000);`);
+      expect(await init(f)).toEqual({ status: 0, stderr: "" }); expect(fs.statSync(`${f}-wal`).size).toBe(0); await cut.stop(); expect(opens(f)).toBe(3);
+    }
+  }, 60_000);
+  it("and when its -wal is a pipe or a folder: refused", async () => {
+    for (const lay of [(f: string) => spawnSync("mkfifo", [f]), (f: string) => fs.mkdirSync(f)]) { const f = path.join(dir(), "x.sqlite"); own(f).db.close(); lay(`${f}-wal`); const r = await init(f); expect(r.status).toBe(1); expect(r.stderr.trim()).toMatch(REFUSED); }
+  }, 30_000);
+  it("its own file, held for good: after three seconds it says that another process is using it, never that a new path is needed; held for a moment only, or let go: it opens", async () => {
+    const f = path.join(dir(), "x.sqlite"), hold = (ms: number) => `const db = new DatabaseSync(f); db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO meta VALUES ('held${ms}', 1); COMMIT"); console.log("up"); await wait(${ms}); db.close();`; own(f).db.close();
+    const long = await beside(f, hold(60_000)), t0 = Date.now(); expect(() => new LocalLeanStore(f)).toThrow(BUSY); expect(Date.now() - t0).toBeGreaterThan(2_900); expect(Date.now() - t0).toBeLessThan(5_000); await long.stop(); expect(ownFile(f)).toBe(fs.realpathSync(f));
+    const short = await beside(f, hold(500)); expect(ownFile(f)).toBe(fs.realpathSync(f)); await short.stop(); expect(opens(f)).toBe(3);
+  }, 30_000);
+  it("its own file, written to while the look reads it, so that the copies do not fit together: it looks again", () => {
+    const f = path.join(fs.realpathSync(dir()), "x.sqlite"), s = own(f); s.db.exec("PRAGMA wal_checkpoint(RESTART)"); const torn = vi.spyOn(fs, "linkSync"); for (let n = 3; n < 6; n++) torn.mockImplementationOnce(() => { write(s, n); throw new Error("database disk image is malformed"); });
+    try { expect(ownFile(f)).toBe(f); expect(torn).toHaveBeenCalledTimes(4); } finally { torn.mockRestore(); } s.db.close(); expect(opens(f)).toBe(6);
+  });
+  it("its own file, while another process writes into it and cuts its -wal after every fifth write: every look opens it", async () => {
+    const f = path.join(dir(), "x.sqlite"), s = own(f); s.db.exec("BEGIN"); for (let k = 0; k < 60_000; k++) s.setMeta(`k${k}`, "y".repeat(300)); s.db.exec("COMMIT"); s.db.close();
+    const w = await beside(f, `const db = new DatabaseSync(f); db.exec("PRAGMA busy_timeout=5000; PRAGMA wal_autocheckpoint=0"); const ins = db.prepare("INSERT OR REPLACE INTO meta VALUES (?,?)"); console.log("up");
+      for (let i = 1; ; i++) { db.exec("BEGIN"); for (let k = 0; k < 40; k++) ins.run("k" + (Math.random() * 60000 | 0), "x".repeat(300)); db.exec("COMMIT"); if (i % 5 === 0) try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch {} }`);
+    try { for (const end = Date.now() + 8_000; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) expect(ownFile(f)).toBe(fs.realpathSync(f)); } finally { await w.stop(); }
+  }, 30_000);
+  it("a file that is not its own and goes on changing: in use; once it stands still: a new path", async () => {
+    const f = path.join(dir(), "x.sqlite"); fs.writeFileSync(f, "notes ".repeat(2000)); const w = await beside(f, `console.log("up"); for (;;) { fs.appendFileSync(f, "more "); await wait(5); }`);
+    expect(() => ownFile(f)).toThrow(BUSY); await w.stop(); expect(() => ownFile(f)).toThrow(REFUSED);
   }, 30_000);
 });
 
@@ -130,6 +170,6 @@ describe("its own file", () => {
   it("the mark belongs to what the decoder writes: change it with that", () => {
     const hash = createHash("sha256"); for (const f of ["decode", "decodeRewrite", "events", "ingest", "local-store", "tx", "seats", "layout", "propAmm", "live", "marketData", "../services/leanRecorder"]) hash.update(fs.readFileSync(path.join(ROOT, `src/lean/${f}.ts`)));
     // Is this red, then one of these files is not what it was. Do rows or tables come out otherwise? Then DECODER gets a new number, and files made before are refused. Then the new hash goes here.
-    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "f721ed682fae49de"]);
+    expect([DECODER, hash.digest("hex").slice(0, 16)]).toEqual(["1", "e611e756defd8554"]);
   });
 });

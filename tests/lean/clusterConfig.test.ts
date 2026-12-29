@@ -188,7 +188,7 @@ describe("service process: fails closed before anything is read or written", () 
     old.exec(`PRAGMA journal_mode=WAL; BEGIN; ${fs.readFileSync(path.join(__dirname, "fixtures/older-file.sql"), "utf8")} COMMIT;`); old.close();
     const before = fs.readFileSync(file), r = await runService(DEV, env, d);
     expect(r.code).toBe(1); expect(r.out).not.toMatch(/lean indexer on/);
-    expect(r.out.match(/^FATAL.*$/gm)).toEqual([expect.stringMatching(/^FATAL refusing the --db file: .*the history is read again from the chain \(it does not carry this version's mark: .*\)$/)]);
+    expect(r.out.match(/^FATAL.*$/gm)).toEqual([expect.stringMatching(/^FATAL refusing the --db file, nothing was touched \(it does not carry this version's mark: .*\): give a new path, the history is read again from the chain$/)]);
     expect(fs.readFileSync(file).equals(before)).toBe(true); expect(fs.readdirSync(d).sort()).toEqual(["idx.sqlite", "stack.json"]);
     const fresh = dir(); for (let i = 0; i < 2; i++) { const s = await runService(DEV, env, fresh); expect(s.code).toBe(0); expect(s.out).toMatch(/lean indexer on/); }
     node.close();

@@ -23,22 +23,34 @@ export const DECODER = "1";
  * The file to open for `--db`. One rule: it carries this decoder's mark, or nothing at all lies at the path (no file, -wal, -journal, -shm or link), and then it is made. Everything else is refused, untouched.
  * All of it happens in a folder of its own beside the path. A new file is made there whole and put in place by a link, which never replaces anything. A file that is there gets a second name there, and copies of its -wal and -journal:
  * SQLite reads it read-only as it would open it, also half written by a kill, and what it makes or clears away is there.
+ * Somebody can write into the file meanwhile, and then the copies do not fit together. So "give a new path" is said only when two looks at the same bytes have failed; is it locked, or does it go on changing for 3 seconds, then another process is using it.
  */
 export function ownFile(given: string): string {
-  let why = "it does not carry this version's mark", folder = "";
-  try {
-    const at = path.join(fs.realpathSync.native(path.dirname(given)), path.basename(given)), lies = (f: string) => fs.lstatSync(f, { throwIfNoEntry: false }) !== undefined;
-    const file = lies(at) ? fs.realpathSync.native(at) : at, isNew = !["", "-wal", "-journal", "-shm"].some((end) => lies(at + end));
-    folder = fs.mkdtempSync(`${file}.look-`); const here = path.join(folder, "db");
-    const but = (code: string, act: () => void) => { try { act(); } catch (e) { if ((e as NodeJS.ErrnoException).code !== code) throw e; } };
-    if (isNew) { new LocalLeanStore(`${here}.new`, true).db.close(); but("EEXIST", () => fs.linkSync(`${here}.new`, at)); } // there now: another start was first
-    if (fs.statSync(file).isFile()) {
-      fs.linkSync(file, here); for (const end of ["-wal", "-journal"]) but("ENOENT", () => fs.copyFileSync(file + end, here + end));
-      const db = new DatabaseSync(here, { readOnly: true });
-      try { if (db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v === DECODER) return file; } finally { db.close(); }
-    }
-  } catch (e) { why = (e as Error).message; } finally { if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
-  throw new Error(`refusing the --db file: this version of the indexer did not make it, and its path is not free; nothing was touched; give a new path, the history is read again from the chain (${why}: ${given})`);
+  for (let was = "", end = Date.now() + 3000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)) {
+    let why = "it does not carry this version's mark", folder = "", now = "", locked = false;
+    try {
+      const at = path.join(fs.realpathSync.native(path.dirname(given)), path.basename(given)), lies = (f: string) => fs.lstatSync(f, { throwIfNoEntry: false }) !== undefined;
+      const file = lies(at) ? fs.realpathSync.native(at) : at, isNew = !["", "-wal", "-journal", "-shm"].some((e) => lies(at + e));
+      folder = fs.mkdtempSync(`${file}.look-`); const here = path.join(folder, "db");
+      if (isNew) { new LocalLeanStore(`${here}.new`, true).db.close(); try { fs.linkSync(`${here}.new`, at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; } } // there now: another start was first
+      if (fs.statSync(file).isFile()) {
+        now = ["", "-wal", "-journal"].map((e) => fs.statSync(file + e, { bigint: true, throwIfNoEntry: false })?.mtimeNs).join();
+        fs.linkSync(file, here); for (const e of ["-wal", "-journal"]) if (lies(file + e)) copy(file + e, here + e);
+        const db = new DatabaseSync(here, { readOnly: true });
+        try { if (db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v === DECODER) return file; } finally { db.close(); }
+      }
+    } catch (e) { why = (e as Error).message; locked = ((e as { errcode?: number }).errcode! & 255) === 5; } finally { if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
+    const no = (then: string) => new Error(`refusing the --db file, nothing was touched (${why}: ${given}): ${then}`);
+    if (!locked && now === was) throw no("give a new path, the history is read again from the chain");
+    if (Date.now() > end) throw no("another process is using it, try again");
+    was = now;
+  }
+}
+/** Reads to the end that the file has then. fs.copyFileSync never comes back when somebody cuts the file meanwhile. */
+function copy(from: string, to: string): void {
+  if (!fs.statSync(from).isFile()) throw new Error(`${path.basename(from)} is no file`);
+  const a = fs.openSync(from, "r"), b = fs.openSync(to, "w"), part = Buffer.allocUnsafe(1 << 20);
+  try { for (let n; (n = fs.readSync(a, part)) > 0; ) fs.writeSync(b, part, 0, n); } finally { fs.closeSync(a); fs.closeSync(b); }
 }
 
 export class LocalLeanStore {
