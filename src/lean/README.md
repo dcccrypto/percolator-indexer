@@ -63,7 +63,8 @@ Money moves (Core 6/7/8/9/21/24/25) are cross-checked against the call's OWN SPL
 ## The rewritten Core (`coreRules: "rewrite-v1"`)
 Older stacks are served as before. A rewrite stack gets its own instance: own database file, own port, own manifest. A database holds one
 Core, one Dex and one cluster; the service refuses to start on another's. It is written by one version of the decoder only (`DECODER` in `local-store.ts`, `meta.decoder` in the file).
-`--db` is a plain path in a folder that exists: no `file:`, no `..` behind a name, no link that leads nowhere. The service writes only into a file that it made itself or into a new one (none there, or one without a table and with no `-wal` or `-journal` of something else beside it); everything else is refused at the start with exit code 1 and stays as it is. SQLite may make the `-shm` beside a `-wal` anew, as for any reader.
+The service opens the `--db` file only if it carries this version's mark, and makes a new one only where nothing lies at all: no file, not even an empty one, no `-wal`, `-journal` or `-shm`, no link. Everything else is refused at the start with one sentence and exit code 1, and stays as it is.
+Does another program open the file first (Litestream on AWS), then make the file before that: `tsx src/lean/init.ts --db <file>`. It needs no network and no manifest, writes nothing when the mark is there, and ends with 1 where the service would refuse. A restored copy carries the mark already.
 Copy a file with `VACUUM INTO`, or stop the service and take the file with its `-wal`; a plain copy of a file in use can be damaged. A version that writes rows otherwise needs a new file:
 
 1. Start it beside the running one, with a new `--db` and another port. It reads the whole history from the chain (devnet, 46,694 transactions: 21 minutes).

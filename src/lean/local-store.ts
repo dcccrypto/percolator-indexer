@@ -16,62 +16,39 @@ import { WIND_DOWN_LEG_BASE } from "./decode.js";
 import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
-/** Who writes the rows: in every file from its first transaction on (meta `decoder`). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
+/** Who writes the rows: in every file from its making on (meta `decoder`, its first row). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
 export const DECODER = "1";
 
-/** `application_id` of a file that this indexer began, written before there is a -wal: a file whose making was cut short is known by it */
-const BEGUN = 0x4c49584d;
-
 /**
- * The one path under which both the look and SQLite open the file: SQLite takes `file:` for an address and has its own way with links and with a slash at the end, so it could open another file than the one looked at.
- * Only a plain path is taken: no scheme, no `..` behind a name (behind a link that is another folder than it reads like), a name at the end, a folder that exists, no link that leads nowhere.
+ * The file to open for `--db`. One rule: it carries this decoder's mark, or nothing at all lies at the path (no file, -wal, -journal, -shm or link), and then it is made. Everything else is refused, untouched.
+ * All of it happens in a folder of its own beside the path. A new file is made there whole and put in place by a link, which never replaces anything. A file that is there gets a second name there, and copies of its -wal and -journal:
+ * SQLite reads it read-only as it would open it, also half written by a kill, and what it makes or clears away is there.
  */
-function realFile(given: string): string {
-  const names = String(given ?? "").split("/"), end = names.at(-1)!, back = names.findIndex((n) => n !== "." && n !== "..");
-  if (!/^[a-z][\w+.-]*:/i.test(given) && !["", ".", ".."].includes(end) && !names.slice(back).includes("..")) try {
-    const file = path.join(fs.realpathSync.native(path.dirname(given)), end), there = fs.lstatSync(file, { throwIfNoEntry: false }) && fs.realpathSync.native(file); // the -wal lies beside the real file
-    if (!there || fs.statSync(there).isFile()) return there || file;
-  } catch { /* a folder or a link that leads nowhere */ }
-  throw new Error(`--db takes the plain path of a file (no "file:", no ".." behind a name) in a folder that exists, and no link that leads nowhere: refusing, nothing was touched: ${JSON.stringify(given ?? "")}`);
-}
-
-/**
- * A file that another decoder wrote is refused, and it and its -wal stay as they are, byte for byte. With a -wal it is read with it (a kill can leave the file itself half written);
- * SQLite then makes the -shm, its index of the -wal, anew, as for any reader. Without one `immutable` makes nothing beside the file. No file, or one without a table (but for those of Litestream, which copies the file on AWS): a new one,
- * unless it was not begun here and something is beside it that SQLite would delete or write over: a -wal that shows no table, a -journal with somebody's pages, a second name (its -wal would be beside that).
- */
-function refuseForeign(file: string): void {
-  const size = (f: string) => fs.statSync(f, { throwIfNoEntry: false })?.size ?? 0, log = size(`${file}-wal`) > 0;
-  const pages = () => { try { return fs.readFileSync(`${file}-journal`).subarray(16, 20).toString("hex") > "00000000"; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } }; // it can go while we look: another start has just made the file
-  const beside = log ? "a -wal" : pages() ? "a -journal" : size(file) && fs.statSync(file).nlink > 1 ? "a second name" : null;
-  let by = beside && `unknown, ${beside} but no table`;
-  if (size(file)) {
-    const url = pathToFileURL(file); url.search = log ? "" : "immutable=1";
-    const db = new DatabaseSync(url, { readOnly: true });
-    try {
-      const all = db.prepare("SELECT tbl_name t FROM sqlite_master").all().map((x) => String(x.t)), tables = all.filter((t) => !t.startsWith("_litestream_"));
-      if (tables.length) by = String((tables.includes("meta") ? db.prepare("SELECT * FROM meta").all().find((r) => r.k === "decoder")?.v : null) ?? "none");
-      else if (all.length || db.prepare("PRAGMA application_id").get()!.application_id === BEGUN) by = null;
-    } finally { db.close(); }
-  }
-  if (by !== null && by !== DECODER) throw new Error(`the database file was not made by this version of the indexer (its decoder: ${by}; this one's: ${DECODER}): refusing, it was left as it is; start with a new --db file, the history is read again from the chain`);
+export function ownFile(given: string): string {
+  let why = "it does not carry this version's mark", folder = "";
+  try {
+    const at = path.join(fs.realpathSync.native(path.dirname(given)), path.basename(given)), lies = (f: string) => fs.lstatSync(f, { throwIfNoEntry: false }) !== undefined;
+    const file = lies(at) ? fs.realpathSync.native(at) : at, isNew = !["", "-wal", "-journal", "-shm"].some((end) => lies(at + end));
+    folder = fs.mkdtempSync(`${file}.look-`); const here = path.join(folder, "db");
+    const but = (code: string, act: () => void) => { try { act(); } catch (e) { if ((e as NodeJS.ErrnoException).code !== code) throw e; } };
+    if (isNew) { new LocalLeanStore(`${here}.new`, true).db.close(); but("EEXIST", () => fs.linkSync(`${here}.new`, at)); } // there now: another start was first
+    if (fs.statSync(file).isFile()) {
+      fs.linkSync(file, here); for (const end of ["-wal", "-journal"]) but("ENOENT", () => fs.copyFileSync(file + end, here + end));
+      const db = new DatabaseSync(here, { readOnly: true });
+      try { if (db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v === DECODER) return file; } finally { db.close(); }
+    }
+  } catch (e) { why = (e as Error).message; } finally { if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
+  throw new Error(`refusing the database ${JSON.stringify(given ?? "")}, and nothing there was touched: it is neither a file that this version of the indexer made nor a path where nothing lies yet (${why}); give a new --db path, the history is read again from the chain`);
 }
 
 export class LocalLeanStore {
   readonly db: DatabaseSync;
-  constructor(given: string) {
-    const memory = given === ":memory:", file = memory ? given : realFile(given);
-    if (!memory) refuseForeign(file);
-    this.db = new DatabaseSync(file);
-    this.db.exec(`PRAGMA busy_timeout=1000; PRAGMA application_id=${BEGUN}`);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;
+  constructor(given: string, making = false) {
+    this.db = new DatabaseSync(making || given === ":memory:" ? given : ownFile(given));
+    this.db.exec(`PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
-      CREATE INDEX IF NOT EXISTS trades_trader ON trades (trader, created_at);
-      CREATE INDEX IF NOT EXISTS trades_slab ON trades (slab_address, created_at);
       CREATE TABLE IF NOT EXISTS markets (slab_address TEXT PRIMARY KEY, status TEXT NOT NULL, row TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lean_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, inner_index INTEGER NOT NULL, kind TEXT NOT NULL, slab_address TEXT, actor TEXT, subject TEXT, amount TEXT, slot INTEGER, block_time TEXT, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index, inner_index, kind));
-      CREATE INDEX IF NOT EXISTS ev_actor ON lean_events (actor, slot);
-      CREATE INDEX IF NOT EXISTS ev_slab ON lean_events (slab_address, slot);
       CREATE TABLE IF NOT EXISTS lp_vault_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index));
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
       CREATE TABLE IF NOT EXISTS seats (seat TEXT PRIMARY KEY, wallet TEXT NOT NULL);
