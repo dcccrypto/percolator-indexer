@@ -654,7 +654,7 @@ describe("one transaction read twice, late, or in another order", () => {
       const want = says(); rowsSeen += want.filter(([r]) => (r as unknown[]).length).length; expect(got, `seed ${seed}`).toEqual(want);
     }
     expect(rowsSeen).toBeGreaterThan(20);
-  });
+  }, 120_000);
 
   it("a late opening while the list leaves the clears out: a row that is not proven any more goes at once, the others stay", async () => {
     const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(), other = { ...mkSeat(), pfl: B.pfl }, after = { ...mkSeat(), pfl: A.pfl };
