@@ -222,8 +222,44 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
-  /** how many of the known signatures after `slot` are not in `listed` (slot 0: given up on, or found aside of the sources) */
-  unlisted(listed: ReadonlyMap<string, unknown>, slot: number): number { let n = 0; for (const r of this.st("SELECT signature s FROM seen WHERE slot>?").iterate(Math.max(slot, 0))) if (!listed.has((r as { s: string }).s)) n++; return n; }
+  seenSlot(sig: string): number | null { const r = this.st("SELECT slot FROM seen WHERE signature=?").get(sig) as { slot: number } | undefined; return r ? r.slot : null; }
+  /** the known signatures after `slot` that are not in `listed` (slot 0: given up on, or found aside of the sources) */
+  unlistedRows(listed: ReadonlyMap<string, unknown>, slot: number): { signature: string; slot: number }[] {
+    const out: { signature: string; slot: number }[] = [];
+    for (const r of this.st("SELECT signature, slot FROM seen WHERE slot>?").iterate(Math.max(slot, 0)) as Iterable<{ signature: string; slot: number }>) if (!listed.has(r.signature)) out.push(r);
+    return out;
+  }
+  /** how many of the known signatures after `slot` are not in `listed` */
+  unlisted(listed: ReadonlyMap<string, unknown>, slot: number): number { return this.unlistedRows(listed, slot).length; }
+  /** Purge every row written by a dropped-block transaction (fork past confirmed). */
+  dropTransaction(sig: string): number {
+    const own = !this.db.isTransaction;
+    if (own) this.db.exec("BEGIN");
+    try {
+      const created = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind='market_created' AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
+      const statused = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind IN ('market_activated','market_unverified') AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
+      let changed = 0;
+      changed += Number(this.st("DELETE FROM trades WHERE tx_signature=?").run(sig).changes);
+      changed += Number(this.st("DELETE FROM lean_events WHERE signature=?").run(sig).changes);
+      changed += Number(this.st("DELETE FROM lp_vault_events WHERE signature=?").run(sig).changes);
+      changed += Number(this.st("DELETE FROM seen WHERE signature=?").run(sig).changes);
+      for (const m of created) {
+        if (!this.st("SELECT 1 FROM lean_events WHERE kind='market_created' AND slab_address=? LIMIT 1").get(m)) {
+          changed += Number(this.st("DELETE FROM markets WHERE slab_address=?").run(m).changes);
+        }
+      }
+      for (const m of statused) {
+        if (!this.st("SELECT 1 FROM markets WHERE slab_address=?").get(m)) continue;
+        const last = this.st("SELECT kind FROM lean_events WHERE slab_address=? AND kind IN ('market_activated','market_unverified') ORDER BY slot DESC, ix_index DESC, inner_index DESC LIMIT 1").get(m) as { kind: string } | undefined;
+        const via = (this.st("SELECT json_extract(row,'$.detail.via') v FROM lean_events WHERE slab_address=? AND kind='market_created' LIMIT 1").get(m) as { v: string | null } | undefined)?.v;
+        const st = last ? (last.kind === "market_activated" ? "active" : "unverified") : via === "Launcher" ? "unverified" : "active";
+        changed += Number(this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?").run(st, st, m).changes);
+      }
+      if (changed > 0) this.version++;
+      if (own) this.db.exec("COMMIT");
+      return changed;
+    } catch (e) { if (own) { try { this.db.exec("ROLLBACK"); } catch { /* gone */ } } throw e; }
+  }
   /** the sources whose listing was taken although it was cut: the history may have a gap (counted in `skipped`) until a full pass ends clean */
   cutListings(): string[] { return (this.st("SELECT k FROM meta WHERE k LIKE 'skipped:listing:%'").all() as { k: string }[]).map((r) => r.k); }
   markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }

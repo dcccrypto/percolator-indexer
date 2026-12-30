@@ -247,15 +247,46 @@ export class Indexer {
       const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
       let pages = 0;
       let found = 0;
+      let droppedHighSlot = -1;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
         reached: to,
         shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
-        onListed: (signatures) => { // `shown` knows only how far a source once went; what is known below that must be in the listings, too, or one of them was cut
-          if (!end || [...sources, ALL].some((s) => this.givenUp(s))) return;
-          const n = store.unlisted(signatures, Math.max(...sources.map((s) => to(s) ?? 0)));
-          if (n) throw new ListingCut(ALL, `lacks ${n} known signature(s)`);
+        onListed: async (signatures, { covered, minSlot, maxSlot }) => { // `shown` knows only how far a source once went; what is known below that must be in the listings, too, or one of them was cut (or a confirmed block was dropped)
+          if (!whole) return;
+          for (const [sig, info] of signatures) {
+            const prevSlot = store.seenSlot(sig);
+            if (prevSlot !== null && prevSlot > 0 && prevSlot !== info.slot) {
+              store.dropTransaction(sig);
+              market?.data.dropSlot(prevSlot);
+              this.log(`dropped block: re-indexing ${sig} (slot ${prevSlot} -> ${info.slot})`);
+            }
+          }
+          const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
+          const missing = store.unlistedRows(signatures, floor);
+          if (!missing.length) return;
+          const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
+          // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
+          const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
+          if (!canBeDropped) {
+            if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+            return;
+          }
+          for (const m of missing) {
+            const tx = await this.rpc("getTransaction", [m.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]);
+            if (tx && !tx.meta?.err && Number(tx.slot) === m.slot) {
+              if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+              return;
+            }
+          }
+          for (const m of missing) {
+            store.dropTransaction(m.signature);
+            market?.data.dropSlot(m.slot);
+            droppedHighSlot = Math.max(droppedHighSlot, m.slot);
+            this.log(`dropped block: purged ${m.signature} at slot ${m.slot}`);
+          }
+          this.cuts.delete(ALL);
         },
         onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
@@ -267,7 +298,10 @@ export class Indexer {
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
         } });
       if (peek) { this.readWaiting(); return r; }
-      if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) if (slot > (this.listedTo(source) ?? -1)) store.setMeta(`listed:${source}`, String(slot));
+      if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) {
+        const cur = this.listedTo(source);
+        if (slot > (cur ?? -1) || (cur !== null && droppedHighSlot >= cur && slot < cur)) store.setMeta(`listed:${source}`, String(slot));
+      }
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
       if (!full && r.truncated) { this.behind = true; store.catchUp(); }
       if (look && !r.truncated && !r.fetchErrors.length) this.lastLook = this.now();

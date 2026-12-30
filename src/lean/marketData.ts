@@ -51,6 +51,9 @@ interface State {
   /** when the newest funding that could not be read was sampled (longsPaid) */
   paidUnknownMs?: number;
 }
+interface CandleSnap { first_ms: number; o: number; h: number; l: number; c: number; o_slot: number; c_slot: number; fund: number; fund_slots: number; fund_from: number | null }
+interface RecentSample { slot: number; oracleSlot: number; at: number; t: number; mark: number; fundAdd: number; fundSlots: number; fundFrom: number | null; stateBefore: State | undefined; stateAfter: State }
+const RECENT_MAX = 128;
 
 const tag = (b: Uint8Array) => String.fromCharCode(b[0], b[1], b[2], b[3]);
 const i64 = (b: Uint8Array, o: number) => BigInt.asIntN(64, u64(b, o));
@@ -69,6 +72,9 @@ export class MarketData {
   /** ms a slot on this network: set by the service from the chain */
   slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
+  /** recent price samples in memory per market, plus pre-buffer candle baselines, so dropped-fork samples can be rolled back cleanly */
+  private readonly recent = new Map<string, RecentSample[]>();
+  private readonly candleBase = new Map<string, CandleSnap | null>();
 
   /** the newest writes of each watched matcher account, by request number: a change of its settings keeps the number, so one number can have several */
   private readonly matcher = new Map<string, Map<bigint, Uint8Array[]>>();
@@ -192,11 +198,94 @@ export class MarketData {
     return PublicKey.findProgramAddressSync([Buffer.from(oracleClass === 1 ? "frly" : "orac"), new PublicKey(cfg).toBuffer()], new PublicKey(program))[0].toBase58();
   }
 
+  /** Purge any recent candle/state samples from a dropped confirmed slot. */
+  dropSlot(droppedSlot: number): void {
+    for (const key of [...this.recent.keys()]) {
+      this.rollbackSamples(key, (s) => s.slot === droppedSlot || s.oracleSlot === droppedSlot);
+    }
+    this.slowMemo = null;
+  }
+
+  private rollbackSamples(key: string, isDropped: (s: RecentSample) => boolean): boolean {
+    const buf = this.recent.get(key);
+    if (!buf || !buf.some(isDropped)) return false;
+    this.flush();
+    const affected = new Set<number>();
+    for (const s of buf) affected.add(s.t);
+    const kept = buf.filter((s) => !isDropped(s));
+    const baseline = buf[0].stateBefore;
+    let cur = baseline ? { ...baseline } : undefined;
+    const rebuilt = new Map<number, CandleSnap | null>();
+    for (const t of affected) {
+      const base = this.candleBase.get(`${key}:${t}`) ?? null;
+      rebuilt.set(t, base ? { ...base } : null);
+    }
+    const newBuf: RecentSample[] = [];
+    for (const s of kept) {
+      const before = cur ? { ...cur } : undefined;
+      const next: State = {
+        ...s.stateAfter,
+        firstMs: cur ? cur.firstMs : s.stateAfter.firstMs,
+        paidUnknownMs: cur?.paidUnknownMs,
+      };
+      let c = rebuilt.get(s.t) ?? null;
+      if (!c) {
+        c = { first_ms: s.at, o: s.mark, h: s.mark, l: s.mark, c: s.mark, o_slot: s.oracleSlot, c_slot: s.oracleSlot, fund: 0, fund_slots: 0, fund_from: null };
+      } else {
+        c.first_ms = Math.min(c.first_ms, s.at);
+        if (s.oracleSlot < c.o_slot) { c.o = s.mark; c.o_slot = s.oracleSlot; }
+        c.h = Math.max(c.h, s.mark);
+        c.l = Math.min(c.l, s.mark);
+        if (s.oracleSlot > c.c_slot) { c.c = s.mark; c.c_slot = s.oracleSlot; }
+      }
+      let fundAdd = 0, fundSlots = 0, fundFrom: number | null = null;
+      if (before && before.mark !== "0" && s.oracleSlot > before.oracleSlot) {
+        const paid = longsPaid(before, next);
+        if (paid === null) next.paidUnknownMs = s.at;
+        else {
+          fundAdd = Number((paid * 100n * 1_000_000n) / BigInt(s.mark)) / 1_000_000;
+          fundSlots = s.oracleSlot - before.oracleSlot;
+          fundFrom = before.sampleMs;
+          c.fund += fundAdd;
+          c.fund_slots += fundSlots;
+          c.fund_from = c.fund_from === null ? fundFrom : Math.min(c.fund_from, fundFrom);
+        }
+      }
+      rebuilt.set(s.t, c);
+      newBuf.push({ ...s, fundAdd, fundSlots, fundFrom, stateBefore: before, stateAfter: next });
+      cur = next;
+    }
+    const del = this.st("DELETE FROM candles_1m WHERE market=? AND t=?");
+    const rep = this.st("INSERT OR REPLACE INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot,fund,fund_slots,fund_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    for (const [t, c] of rebuilt) {
+      if (!c) this.ops.push(() => del.run(key, t));
+      else this.ops.push(() => rep.run(key, t, c.first_ms, c.o, c.h, c.l, c.c, c.o_slot, c.c_slot, c.fund, c.fund_slots, c.fund_from));
+      this.hourMemo.delete(Math.floor(t / HOUR) * HOUR);
+    }
+    if (newBuf.length) this.recent.set(key, newBuf);
+    else this.recent.delete(key);
+    for (const t of affected) if (!newBuf.some((x) => x.t === t)) this.candleBase.delete(`${key}:${t}`);
+    if (cur) this.save(key, cur);
+    else {
+      this.states.delete(key);
+      this.dirty.delete(key);
+      this.ops.push(() => this.st("DELETE FROM market_state WHERE market=?").run(key));
+    }
+    this.slowMemo = null;
+    return true;
+  }
+
   private market(key: string, b: Uint8Array, slot: number): void {
-    const prev = this.states.get(key);
+    let prev = this.states.get(key);
     if (prev && slot < prev.slot) return; // an older read than the one already applied
     const now = this.now();
     const mark = u64(b, RwMktOff.markPrice), oracleSlot = Number(u64(b, RwMktOff.lastOracleSlot));
+    if (prev && oracleSlot < prev.oracleSlot) {
+      // Core NewPrice.lean requires lastOracleSlot to strictly increase on any canonical chain:
+      // seeing a smaller oracleSlot at slot >= prev.slot proves intermediate samples came from a dropped fork.
+      this.rollbackSamples(key, (s) => s.oracleSlot > oracleSlot);
+      prev = this.states.get(key);
+    }
     const word = (o: number) => u64(b, o).toString();
     const next: State = {
       ...(prev ?? { firstMs: now, sampleMs: 0 }),
@@ -208,18 +297,44 @@ export class MarketData {
       const at = now - Math.round(Math.max(0, slot - oracleSlot) * this.slotMs);
       next.sampleMs = at;
       const t = Math.floor(at / MINUTE) * MINUTE, m = Number(mark);
+      const bk = `${key}:${t}`;
+      if (!this.candleBase.has(bk)) {
+        this.flush();
+        const cur = this.st("SELECT first_ms, o, h, l, c, o_slot, c_slot, fund, fund_slots, fund_from FROM candles_1m WHERE market=? AND t=?").get(key, t) as CandleSnap | undefined;
+        this.candleBase.set(bk, cur ? { ...cur } : null);
+      }
       const up = this.st(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
         first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`);
       this.ops.push(() => up.run(key, t, at, m, oracleSlot));
       this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
+      let fundAdd = 0, fundSlots = 0, fundFrom: number | null = null;
       if (prev && prev.mark !== "0") {
         const paid = longsPaid(prev, next);
         if (paid === null) next.paidUnknownMs = at;
         else {
-          const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
-          this.ops.push(() => fund.run(add, slots, from, key, t));
+          const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5");
+          fundAdd = Number(paid * 100n * 1_000_000n / mark) / 1_000_000; fundSlots = oracleSlot - prev.oracleSlot; fundFrom = prev.sampleMs;
+          this.ops.push(() => fund.run(fundAdd, fundSlots, fundFrom, key, t));
         }
       }
+      const buf = this.recent.get(key) ?? [];
+      buf.push({ slot, oracleSlot, at, t, mark: m, fundAdd, fundSlots, fundFrom, stateBefore: prev ? { ...prev } : undefined, stateAfter: { ...next } });
+      if (buf.length > RECENT_MAX) {
+        const ev = buf.shift()!;
+        const ek = `${key}:${ev.t}`;
+        if (!buf.some((x) => x.t === ev.t)) this.candleBase.delete(ek);
+        else {
+          const b0 = this.candleBase.get(ek) ?? null;
+          const b1: CandleSnap = b0 ? {
+            first_ms: Math.min(b0.first_ms, ev.at), o: ev.oracleSlot < b0.o_slot ? ev.mark : b0.o, o_slot: Math.min(b0.o_slot, ev.oracleSlot),
+            h: Math.max(b0.h, ev.mark), l: Math.min(b0.l, ev.mark), c: ev.oracleSlot > b0.c_slot ? ev.mark : b0.c, c_slot: Math.max(b0.c_slot, ev.oracleSlot),
+            fund: b0.fund + ev.fundAdd, fund_slots: b0.fund_slots + ev.fundSlots,
+            fund_from: ev.fundFrom === null ? b0.fund_from : b0.fund_from === null ? ev.fundFrom : Math.min(b0.fund_from, ev.fundFrom),
+          } : { first_ms: ev.at, o: ev.mark, h: ev.mark, l: ev.mark, c: ev.mark, o_slot: ev.oracleSlot, c_slot: ev.oracleSlot, fund: ev.fundAdd, fund_slots: ev.fundSlots, fund_from: ev.fundFrom };
+          this.candleBase.set(ek, b1);
+        }
+      }
+      this.recent.set(key, buf);
     }
     this.save(key, next);
   }

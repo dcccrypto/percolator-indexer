@@ -104,7 +104,7 @@ export interface IngestOptions {
   /** the slot of the newest signature this source has shown before (null = none). Its listing holds that signature: one that ends above it came from a node that does not know the page's `before`, or not the source. The pass then throws ListingCut and records nothing. */
   shown?: (source: string) => number | null;
   /** every signature that the sources listed in this pass, before anything is read or recorded (not called when the listing was truncated): throws if it cannot be all */
-  onListed?: (signatures: ReadonlyMap<string, unknown>) => void;
+  onListed?: (signatures: ReadonlyMap<string, { slot: number; err: unknown }>, info: { covered: number; minSlot: number; maxSlot: number }) => void | Promise<void>;
   /** a page was listed */
   onPage?: () => void;
   /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
@@ -167,29 +167,31 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const bySig = new Map<string, { slot: number; err: unknown }>();
   let truncated = false;
   const lists: string[][] = [], listed = new Map<string, number>(); // each source's signatures, newest first
+  let covered = 0, minSlot = Infinity, maxSlot = 0;
   for (const program of opts.sourceAddresses ?? leanProgramIds(programs)) {
     let before: string | undefined;
     const own: string[] = [], to = opts.reached?.(program) ?? null, shown = opts.shown?.(program) || 0;
-    let lowest = Infinity;
+    let lowest = Infinity, reachedBottom = false;
     lists.push(own); listed.set(program, 0);
     for (let page = 0; page < (opts.maxPages ?? 10); page++) {
       const cfg: Record<string, unknown> = { limit, commitment };
       if (before) cfg.before = before;
       if (opts.since) cfg.until = opts.since;
       const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
-      for (const s of list) { bySig.set(s.signature, { slot: s.slot, err: s.err }); own.push(s.signature); }
+      for (const s of list) { bySig.set(s.signature, { slot: s.slot, err: s.err }); own.push(s.signature); if (s.slot < minSlot) minSlot = s.slot; if (s.slot > maxSlot) maxSlot = s.slot; }
       if (page === 0 && list.length) listed.set(program, list[0].slot);
       if (list.length) lowest = list[list.length - 1].slot;
       opts.onPage?.();
-      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, `ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before`); break; }
+      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, `ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before`); reachedBottom = true; break; }
       if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }
+    if (!reachedBottom && lowest < Infinity) covered = Math.max(covered, lowest);
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
-  if (!truncated) opts.onListed?.(bySig);
+  if (!truncated) await opts.onListed?.(bySig, { covered, minSlot, maxSlot });
   const ordered = oldestFirst(bySig, lists);
   const report: IngestReport = { signatures: [], truncated: false, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)

@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 import { programsOf } from "../../src/lean/config.js";
 import { decodeLeanTransaction } from "../../src/lean/decode.js";
-import { programsFromJson } from "../../src/lean/ingest.js";
+import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
 import { RW_MARKET_SIZE, RwMktOff } from "../../src/lean/layout.js";
+import { Indexer } from "../../src/lean/live.js";
+import { readyOf } from "../../src/lean/health.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { recordLeanTransaction } from "../../src/services/leanRecorder.js";
@@ -191,5 +193,114 @@ describe("trades.fee under rewrite-v1 (TradeMoney.lean)", () => {
     // 2 fills on 1 market in 1 tx: cannot attribute per-fill -> null (not 0!)
     const twoFills = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n), tradeData(10_000_000n, 100_000_000n)]), programs, (k) => (k === MKT1 ? { pre, post } : undefined));
     expect(twoFills.trades.map((t) => t.fee)).toEqual([null, null]);
+  });
+});
+
+describe("dropped confirmed block is purged from trades, candles, and never blocks /ready", () => {
+  const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const b58 = (d: Uint8Array) => {
+    const digits: number[] = [];
+    let zeros = 0; while (zeros < d.length && d[zeros] === 0) zeros++;
+    for (let i = zeros; i < d.length; i++) {
+      let carry = d[i];
+      for (let j = 0; j < digits.length; j++) { carry += digits[j] << 8; digits[j] = carry % 58; carry = (carry / 58) | 0; }
+      while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+    }
+    return "1".repeat(zeros) + digits.reverse().map((x) => B58[x]).join("");
+  };
+
+  it("purges dropped trade and its candle sample on the next pass, and catch-up/restart stays /ready=true", async () => {
+    const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+    const d = new Uint8Array(19);
+    const dv = new DataView(d.buffer);
+    d[0] = 11; dv.setBigUint64(3, 5_000_000n, true); dv.setBigUint64(11, 100_000_000n, true);
+    const makeParsed = (sig: string, slot: number, blockTime: number, trade = false) => ({
+      signature: sig,
+      slot,
+      response: {
+        slot,
+        blockTime,
+        transaction: {
+          signatures: [sig],
+          message: {
+            accountKeys: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT1, CORE].map((pubkey) => ({ pubkey })),
+            instructions: trade ? [{ programId: CORE, accounts: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT1], data: b58(d), stackHeight: 1 }] : [],
+          },
+        },
+        meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] },
+      },
+    });
+    let now = 1_800_000_000_000;
+    const txs = [makeParsed("baseTx", 100, now / 1000 - 60, false), makeParsed("droppedTrade", 105, now / 1000 - 10, true)];
+    let dropped = false;
+    const rpc: RpcCall = async (method, params) => {
+      const visible = dropped ? txs.filter((x) => x.signature !== "droppedTrade") : txs;
+      if (method === "getSignaturesForAddress") {
+        const [, o] = params as [string, { limit: number; before?: string }];
+        let l = [...visible].reverse();
+        if (o.before) { const i = l.findIndex((x) => x.signature === o.before); l = i < 0 ? [] : l.slice(i + 1); }
+        return l.slice(0, o.limit).map((x) => ({ signature: x.signature, slot: x.slot, err: null }));
+      }
+      if (method === "getTransaction") return visible.find((x) => x.signature === params[0])?.response ?? null;
+      if (method === "getMultipleAccounts") return { context: { slot: 110 }, value: (params[0] as string[]).map(() => null) };
+      if (method === "getRecentPerformanceSamples") return [];
+      throw new Error(method);
+    };
+    const store = new LocalLeanStore(":memory:");
+    const data = new MarketData(store.db, {}, [{ market: MKT1 }], () => now);
+    const start = () => new Indexer({ store, rpc, programs, sources: [DEX], pollMs: 30_000, market: { data, dex: DEX }, now: () => now });
+    const idx = start();
+    await idx.pass();
+    await idx.pass();
+    // Sample at canonical slot 100 ($100) and dropped slot 105 ($999)
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 100);
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 999_000_000n, lastOracleSlot: 105n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 105);
+    expect((data.stats(idx.complete()).markets[MKT1] as any).volume24hE6).toBe("500000000");
+    expect((data.stats(idx.complete()).markets[MKT1] as any).high24hE6).toBe("999000000");
+
+    // Slot 105 is dropped; canonical chain moves to slot 110 ($101)
+    dropped = true;
+    txs.push(makeParsed("canon110", 110, now / 1000, false));
+    expect(await idx.pass()).not.toBeNull();
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 101_000_000n, lastOracleSlot: 110n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 110);
+
+    // Phantom trade AND bogus $999 candle from dropped slot 105 are both purged!
+    const m = data.stats(idx.complete()).markets[MKT1] as any;
+    expect(m.volume24hE6).toBe("0");
+    expect(m.trades24h).toBe(0);
+    expect(m.high24hE6).toBe("101000000");
+    expect(store.seen("droppedTrade")).toBe(false);
+    expect(store.trades({ market: MKT1, limit: 10 })).toEqual([]);
+    expect(data.candles(MKT1, 60, undefined, idx.complete()).every((c) => c.h !== "999000000" && c.v === "0")).toBe(true);
+
+    // Catch-up / restart succeeds immediately without ListingCut or /ready=false
+    store.setMeta("unread", "0");
+    store.catchUp();
+    const idx2 = start();
+    expect(await idx2.pass()).not.toBeNull();
+    expect(store.cutListings()).toEqual([]);
+    expect(idx2.behind).toBe(false);
+    expect(idx2.complete()).toBe(true);
+    expect(readyOf({ now, startedAt: now, lastPass: idx2.lastPass, progressAt: idx2.lastPass, passes: idx2.passes, behind: idx2.behind, backfilled: store.getMeta("backfilled"), skipped: store.skipped() }).ready).toBe(true);
+  });
+
+  it("rolls back a dropped fork candle when canonical lastOracleSlot regresses (even without any trade)", () => {
+    let t = 1_800_000_000_000;
+    const store = new LocalLeanStore(":memory:");
+    const data = new MarketData(store.db, {}, [{ market: MKT1 }], () => t);
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 100);
+    t += 400;
+    // Dropped fork block at slot 101 shows mark = $999
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 999_000_000n, lastOracleSlot: 101n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 101);
+    t += 400;
+    // Canonical chain at slot 102 still has lastOracleSlot = 100 (proving slot 101 was dropped!)
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 102);
+    t += 400;
+    // Canonical chain at slot 103 moves mark to $101
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 101_000_000n, lastOracleSlot: 103n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 103);
+    const m = data.stats(true).markets[MKT1] as any;
+    expect(m.markE6).toBe("101000000");
+    expect(m.high24hE6).toBe("101000000");
+    expect(data.candles(MKT1, 60, undefined, true)[0].h).toBe("101000000");
   });
 });
