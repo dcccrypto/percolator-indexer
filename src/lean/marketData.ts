@@ -101,7 +101,7 @@ export class MarketData {
   flush(): void {
     if (!this.dirty.size && !this.ops.length) return;
     const own = !this.db.isTransaction;
-    if (own) this.db.exec("BEGIN");
+    if (own) this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const op of this.ops) op();
       const up = this.st("INSERT INTO market_state (market, state) VALUES (?,?) ON CONFLICT(market) DO UPDATE SET state=excluded.state");

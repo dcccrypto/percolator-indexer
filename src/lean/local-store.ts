@@ -57,7 +57,7 @@ export class LocalLeanStore {
   readonly db: DatabaseSync;
   constructor(given: string, making = false) {
     this.db = new DatabaseSync(making || given === ":memory:" ? given : ownFile(given));
-    this.db.exec(`PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;
+    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS trades (tx_signature TEXT NOT NULL, leg_index INTEGER NOT NULL, slab_address TEXT NOT NULL, trader TEXT NOT NULL, side TEXT, size TEXT, price REAL, fee REAL, is_liquidation INTEGER NOT NULL DEFAULT 0, created_at TEXT, kind TEXT, row TEXT NOT NULL, PRIMARY KEY (tx_signature, leg_index, slab_address));
       CREATE TABLE IF NOT EXISTS markets (slab_address TEXT PRIMARY KEY, status TEXT NOT NULL, row TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lean_events (signature TEXT NOT NULL, ix_index INTEGER NOT NULL, inner_index INTEGER NOT NULL, kind TEXT NOT NULL, slab_address TEXT, actor TEXT, subject TEXT, amount TEXT, slot INTEGER, block_time TEXT, row TEXT NOT NULL, PRIMARY KEY (signature, ix_index, inner_index, kind));
@@ -122,7 +122,7 @@ export class LocalLeanStore {
    */
   rereadFastFills(): number {
     const old = `SELECT signature s, row FROM lean_events WHERE (kind='unresolved_fill' AND json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op 14 %') OR (kind='unresolved_fill' AND (${[16, 22, 23].map((op) => `json_extract(row,'$.detail.reason') LIKE 'Core Trade under RiskController op ${op} %'`).join(" OR ")})) OR (kind='fill' AND json_extract(row,'$.detail.via')='FastFill' AND json_extract(row,'$.detail.order_number') IS NULL)`;
-    this.db.exec(`BEGIN; CREATE TEMP TABLE reread AS SELECT DISTINCT s FROM (${old});
+    this.db.exec(`BEGIN IMMEDIATE; CREATE TEMP TABLE reread AS SELECT DISTINCT s FROM (${old});
       CREATE TEMP TABLE reread_pfl AS SELECT DISTINCT p.value p FROM (${old}) o, json_each(json_array(json_extract(o.row,'$.detail.portfolios[0]'), json_extract(o.row,'$.detail.portfolios[1]'), json_extract(o.row,'$.detail.taker_portfolio'))) p WHERE p.value IS NOT NULL;`);
     try {
       const n = (this.db.prepare("SELECT COUNT(*) c FROM reread").get() as { c: number }).c;
@@ -234,7 +234,7 @@ export class LocalLeanStore {
   /** Purge every row written by a dropped-block transaction (fork past confirmed). */
   dropTransaction(sig: string): number {
     const own = !this.db.isTransaction;
-    if (own) this.db.exec("BEGIN");
+    if (own) this.db.exec("BEGIN IMMEDIATE");
     try {
       const created = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind='market_created' AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
       const statused = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind IN ('market_activated','market_unverified') AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
@@ -290,7 +290,7 @@ export class LocalLeanStore {
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.depth > 0) return fn();
     this.depth = 1;
-    try { this.db.exec("BEGIN"); const r = await fn(); this.db.exec("COMMIT"); return r; }
+    try { this.db.exec("BEGIN IMMEDIATE"); const r = await fn(); this.db.exec("COMMIT"); return r; }
     catch (e) { try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw e; }
     finally { this.depth = 0; }
   }
