@@ -222,6 +222,10 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
+  /** how many of the known signatures after `slot` are not in `listed` (slot 0: given up on, or found aside of the sources) */
+  unlisted(listed: ReadonlyMap<string, unknown>, slot: number): number { let n = 0; for (const r of this.st("SELECT signature s FROM seen WHERE slot>?").iterate(Math.max(slot, 0))) if (!listed.has((r as { s: string }).s)) n++; return n; }
+  /** the sources whose listing was taken although it was cut: the history may have a gap (counted in `skipped`) until a full pass ends clean */
+  cutListings(): string[] { return (this.st("SELECT k FROM meta WHERE k LIKE 'skipped:listing:%'").all() as { k: string }[]).map((r) => r.k); }
   markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
   recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }

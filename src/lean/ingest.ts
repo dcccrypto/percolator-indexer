@@ -103,6 +103,8 @@ export interface IngestOptions {
   reached?: (source: string) => number | null;
   /** the slot of the newest signature this source has shown before (null = none). Its listing holds that signature: one that ends above it came from a node that does not know the page's `before`, or not the source. The pass then throws ListingCut and records nothing. */
   shown?: (source: string) => number | null;
+  /** every signature that the sources listed in this pass, before anything is read or recorded (not called when the listing was truncated): throws if it cannot be all */
+  onListed?: (signatures: ReadonlyMap<string, unknown>) => void;
   /** a page was listed */
   onPage?: () => void;
   /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
@@ -115,8 +117,8 @@ export interface IngestOptions {
   abortIfTruncated?: boolean;
   /** a signature that failed on chain (nothing to decode): the caller can remember it so it is not listed again */
   onFailedOnChain?: (signature: string, slot: number) => void;
-  /** called for every decoded transaction (the CLI prints from here) */
-  onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
+  /** called for every decoded transaction (the CLI prints from here); `aside` = found through its market, so perhaps in no source's listing */
+  onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number; aside?: true }) => void;
 }
 
 export interface IngestReport {
@@ -154,7 +156,7 @@ const WIND_DOWN_LOOKBACK = 100;
 /** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
 /** A listing that ended before it was back at what the same source had shown earlier: several nodes answer behind one address, and one of them is behind. */
 export class ListingCut extends Error {
-  constructor(readonly source: string, lowest: number, shown: number) { super(`the listing of ${source} ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before: a node that is behind`); }
+  constructor(readonly source: string, why: string) { super(`the listing of ${source} ${why}: a node that is behind`); }
 }
 
 export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
@@ -179,7 +181,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (page === 0 && list.length) listed.set(program, list[0].slot);
       if (list.length) lowest = list[list.length - 1].slot;
       opts.onPage?.();
-      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, lowest, shown); break; }
+      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, `ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before`); break; }
       if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
@@ -187,6 +189,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   // oldest first: a market is created before it is activated, a fill follows its market
   if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (!truncated) opts.onListed?.(bySig);
   const ordered = oldestFirst(bySig, lists);
   const report: IngestReport = { signatures: [], truncated: false, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
@@ -209,7 +212,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const deps = { ...opts.deps!, positionContext: { ...own, ownsAccount: (k: string) => k === market || own.ownsAccount?.(k) === true } };
       const rec = await recordLeanTransaction(t, programs, (k) => (k === market ? headStates(k) : undefined), deps);
       accumulate(report, rec.decoded);
-      opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot });
+      opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot, aside: true });
       return;
     }
   };

@@ -28,6 +28,8 @@ export interface SocketLike {
 
 /** The second look: a node may list a transaction late, when the mark is already past it. So every ten minutes a pass goes this much further back (20 minutes at 240 ms a slot; one page of 1000 for each 1000 signatures in there). */
 const LOOK_MS = 600_000, LOOK_SLOTS = 5000;
+/** in the place of a source: the listings of all of them taken together */
+const ALL = "all sources";
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
@@ -194,6 +196,7 @@ export class Indexer {
     // a catch-up begun by a version without `unread` (a way back and forth between versions): it did not say how far back it must read, so to the end
     const begun = o.store.getMeta("catchup"), unread = o.store.getMeta("unread");
     if (begun !== null ? !begun.startsWith("marks ") : o.store.getMeta("named") !== null && unread === null) o.store.setMeta("unread", "0");
+    if (o.store.cutListings().length) { o.store.setMeta("unread", "0"); o.store.catchUp(); } // a listing that was taken although it was cut: tried whole again at each start
     const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
@@ -239,18 +242,26 @@ export class Indexer {
     try {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
       const look = whole && !full && this.now() - this.lastLook >= LOOK_MS, unread = Number(store.getMeta("unread") ?? Infinity);
+      const end = full && whole; // it ends a catch-up: nothing under it is looked for again
+      const bottom = end && sources.some((s) => this.listedTo(s) === null); // one of them is listed whole: so are all, or what is known could not be looked for in the listings (onListed)
+      const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
       let pages = 0;
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
-        reached: (source) => { const to = this.listedTo(source); return to === null ? null : Math.min(look ? to - LOOK_SLOTS : to, unread); },
+        reached: to,
         shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
+        onListed: (signatures) => { // `shown` knows only how far a source once went; what is known below that must be in the listings, too, or one of them was cut
+          if (!end || [...sources, ALL].some((s) => this.givenUp(s))) return;
+          const n = store.unlisted(signatures, Math.max(...sources.map((s) => to(s) ?? 0)));
+          if (n) throw new ListingCut(ALL, `lacks ${n} known signature(s)`);
+        },
         onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
-          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.aside ? 0 : info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
@@ -261,9 +272,11 @@ export class Indexer {
       if (!full && r.truncated) { this.behind = true; store.catchUp(); }
       if (look && !r.truncated && !r.fetchErrors.length) this.lastLook = this.now();
       this.deepest = 0;
-      for (const s of sources) { if (this.givenUp(s)) { store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
+      let cut = false;
+      for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
+        if (!cut) { for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again
         store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;

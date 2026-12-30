@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
 import { Indexer } from "../../src/lean/live.js";
+import { readyOf } from "../../src/lean/health.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData, sourcePrice } from "../../src/lean/marketData.js";
 
@@ -209,6 +210,71 @@ describe("two nodes behind one address, a long listing, a way back", () => {
     x.c.lists = (_a, _o, all) => all;
     x.c.at += MIN;
     expect(await x.i.pass()).not.toBeNull();
+  });
+  /** 2,500 signatures over the launch, all of the Launcher; page 2 of its listing comes from a node that does not know page 1 */
+  const cutAt = (from: number) => (a: string, o: { before?: string }, all: any[]) => (a === P && o.before && (from === 0 || Number(o.before.slice(1)) < from) ? [] : all);
+  it("a cut under the place read before, while something older is to be read again: it stays to be read", async () => {
+    const x = await setup();
+    x.txs.push(activate(slot + 10), ...noise(2500, slot + 11)); x.c.at += 11 * MIN; await x.i.pass(); await x.i.pass();
+    expect(x.status()).toBe("active");
+    x.store.db.exec("DELETE FROM seen WHERE signature='activate'"); x.store.setMeta("unread", String(slot + 10)); x.store.catchUp();
+    x.txs.push(...noise(50, slot + 2600, "z"));
+    const j = x.start();
+    x.c.lists = cutAt(0);
+    expect(await j.pass()).toBeNull();
+    expect(j.lastErr).toMatch(/lacks 15\d\d known signature/);
+    expect([j.behind, x.store.getMeta("unread"), x.store.seen("activate"), x.store.seen("z0")]).toEqual([true, String(slot + 10), false, false]);
+    x.c.lists = (_a, _o, all) => all;
+    await j.pass();
+    expect([j.behind, x.store.getMeta("unread"), x.store.seen("activate")]).toEqual([false, null, true]);
+  });
+  /** what b99be257 left: it knows all but the activation, and has no marks */
+  const old = async () => {
+    const x = await setup();
+    x.txs.push(activate(slot + 10), ...noise(2500, slot + 11));
+    for (const t of x.txs) if (t.signature !== "activate") x.store.markSeen(t.signature, t.response.slot);
+    x.store.db.exec("DELETE FROM meta WHERE k LIKE 'listed:%'");
+    return x;
+  };
+  it("a cut in the first listing of an older version's file: no mark is set, the next pass finds what was missing", async () => {
+    const x = await old(), j = x.start();
+    x.c.lists = cutAt(0);
+    expect(await j.pass()).toBeNull();
+    expect([j.behind, x.store.getMeta(`listed:${P}`)]).toEqual([true, null]);
+    x.c.lists = (_a, _o, all) => all;
+    await j.pass();
+    expect([j.behind, x.status()]).toEqual([false, "active"]);
+  });
+  it("the same when the Dex alone was listed again meanwhile", async () => {
+    const x = await old(), j = x.start();
+    await j.pass([D]);
+    expect([x.store.getMeta(`listed:${D}`), x.store.getMeta(`listed:${P}`)]).toEqual([String(slot), null]);
+    x.txs.push(nothing("later", slot + 3000, [D])); await j.pass([D]); // its mark is above all of the Launcher's
+    x.c.lists = cutAt(0);
+    expect(await j.pass()).toBeNull();
+    x.c.lists = (_a, _o, all) => all;
+    await j.pass();
+    expect([j.behind, x.status()]).toEqual([false, "active"]);
+  });
+  it("the same for good: taken after 20 passes and 10 minutes, said by /ready, and whole again after a start with a node that has it all", async () => {
+    const x = await old(), j = x.start();
+    x.c.lists = cutAt(0);
+    for (let k = 0; k < 20; k++) { x.c.at += MIN; expect(await j.pass()).toBeNull(); }
+    x.c.at += MIN;
+    expect(await j.pass()).not.toBeNull();
+    const ready = (i: Indexer) => readyOf({ now: x.c.at, startedAt: x.c.at, lastPass: i.lastPass, progressAt: x.c.at, passes: i.passes, behind: i.behind, backfilled: x.store.getMeta("backfilled"), skipped: x.store.skipped() });
+    expect([x.store.skipped(), j.complete(), ready(j).ready, ready(j).reasons.join()]).toEqual([1, false, false, expect.stringMatching(/gap/)]);
+    x.c.lists = (_a, _o, all) => all;
+    const k = x.start();
+    expect(k.behind).toBe(true);
+    await k.pass();
+    expect([x.status(), x.store.skipped(), k.complete(), ready(k).ready]).toEqual(["active", 0, true, true]);
+  });
+  it("what no source lists is not missed: given up on, or found through its market", async () => {
+    const x = await old(), j = x.start();
+    x.store.markSeen("gone", 0);
+    await j.pass();
+    expect([j.behind, x.status()]).toEqual([false, "active"]);
   });
   it("a transaction that a node lists only minutes later is read by the second look", async () => {
     const x = await setup((_a, _o, all) => all.filter((s) => s.signature !== "activate"));
