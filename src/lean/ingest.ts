@@ -101,11 +101,15 @@ export interface IngestOptions {
   skip?: (signature: string) => boolean;
   /** the slot up to which the caller has read this source whole (null = not at all): its listing is paged until it is older than that. For a caller that reads some sources more often than others: a skipped signature may then be known from another source. */
   reached?: (source: string) => number | null;
+  /** the slot of the newest signature this source has shown before (null = none). Its listing holds that signature: one that ends above it came from a node that does not know the page's `before`, or not the source. The pass then throws ListingCut and records nothing. */
+  shown?: (source: string) => number | null;
+  /** a page was listed */
+  onPage?: () => void;
   /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
   stopOnFetchError?: boolean;
   /** getTransaction calls kept in flight ahead of the transaction being recorded (default 1 = the old fetch-then-record loop). Recording stays strictly oldest first and one at a time; only the fetches overlap, so a pass over N transactions takes about N / fetchAhead round trips instead of N. */
   fetchAhead?: number;
-  /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature. Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
+  /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature (without effect where `reached` says how far to go). Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
   pageToEnd?: boolean;
   /** if the listing was cut short by maxPages, process NOTHING and return truncated: a cut-short pass would record only the newest window and leave the older gap hidden under it. The caller then runs a pageToEnd pass. */
   abortIfTruncated?: boolean;
@@ -148,6 +152,11 @@ const noState: StateReader = () => undefined;
 const WIND_DOWN_LOOKBACK = 100;
 
 /** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
+/** A listing that ended before it was back at what the same source had shown earlier: several nodes answer behind one address, and one of them is behind. */
+export class ListingCut extends Error {
+  constructor(readonly source: string, lowest: number, shown: number) { super(`the listing of ${source} ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before: a node that is behind`); }
+}
+
 export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const { rpc, programs } = opts;
   const { readMarket } = readersOf(programs.coreRules);
@@ -158,7 +167,8 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const lists: string[][] = [], listed = new Map<string, number>(); // each source's signatures, newest first
   for (const program of opts.sourceAddresses ?? leanProgramIds(programs)) {
     let before: string | undefined;
-    const own: string[] = [], to = opts.reached?.(program) ?? null;
+    const own: string[] = [], to = opts.reached?.(program) ?? null, shown = opts.shown?.(program) || 0;
+    let lowest = Infinity;
     lists.push(own); listed.set(program, 0);
     for (let page = 0; page < (opts.maxPages ?? 10); page++) {
       const cfg: Record<string, unknown> = { limit, commitment };
@@ -167,8 +177,10 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
       for (const s of list) { bySig.set(s.signature, { slot: s.slot, err: s.err }); own.push(s.signature); }
       if (page === 0 && list.length) listed.set(program, list[0].slot);
-      if (list.length < limit) break;
-      if (!opts.pageToEnd && (opts.reached ? to !== null && list[list.length - 1].slot < to : opts.skip && list.some((s) => opts.skip!(s.signature)))) break; // reached what an earlier pass ingested
+      if (list.length) lowest = list[list.length - 1].slot;
+      opts.onPage?.();
+      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, lowest, shown); break; }
+      if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }

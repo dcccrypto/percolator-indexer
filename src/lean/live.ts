@@ -9,7 +9,7 @@
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
-import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
+import { ingestLean, ListingCut, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, slotMsOf, type Account } from "./marketData.js";
 import { RwReqOff, u64 } from "./layout.js";
@@ -26,6 +26,8 @@ export interface SocketLike {
   onmessage: ((e: { data: unknown }) => void) | null;
 }
 
+/** The second look: a node may list a transaction late, when the mark is already past it. So every ten minutes a pass goes this much further back (20 minutes at 240 ms a slot; one page of 1000 for each 1000 signatures in there). */
+const LOOK_MS = 600_000, LOOK_SLOTS = 5000;
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
@@ -156,6 +158,11 @@ export class Indexer {
   /** the history counts as read up to now while the last pass is younger than this: longer than the safety pass, never under 5 minutes */
   get staleMs(): number { return Math.max(300_000, Math.round(this.safetyMs * 2.5)); }
   private lastAny = 0;
+  private lastLook = 0;
+  /** the most pages a catch-up has listed since a pass ended: one that fails at the same place again and again is no progress */
+  private deepest = 0;
+  /** sources whose listing ended too early (ListingCut) */
+  private readonly cuts = new Map<string, { n: number; since: number }>();
   private lastPeek = 0;
   private lastSample = 0;
   private sampleNow = true;
@@ -184,12 +191,15 @@ export class Indexer {
     this.log = o.log ?? (() => {});
     this.env = o.env ?? {};
     this.rpc = (method, params) => { this.calls.push(this.now()); if (this.calls.length > 5000) this.calls.splice(0, 1000); return o.rpc(method, params); };
+    // a catch-up begun by a version without `unread` (a way back and forth between versions): it did not say how far back it must read, so to the end
+    const begun = o.store.getMeta("catchup"), unread = o.store.getMeta("unread");
+    if (begun !== null ? !begun.startsWith("marks ") : o.store.getMeta("named") !== null && unread === null) o.store.setMeta("unread", "0");
     const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     this.behind = o.store.getMeta("catchup") !== null || o.store.getMeta("named") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
-    // a file from before the mark, or a source added since: listed whole once, for what may be missing in it
-    if (!this.behind && o.store.getMeta("backfilled") !== null && o.sources.some((s) => this.listedTo(s) === null)) { this.behind = true; o.store.setMeta("catchup", new Date().toISOString()); }
+    // A file from before the mark, or a source added since: listed whole once, for what may be missing in it. Not written down: the missing mark says it at the next start, too, and a version without marks can take the file back as it was.
+    if (o.store.getMeta("backfilled") !== null && o.sources.some((s) => this.listedTo(s) === null)) this.behind = true;
     const m = o.market;
     const slotMs = Number(o.store.getMeta("slotMs")); // the last measured one, so a restart while the chain does not answer is not back at the nominal value
     if (m && slotMs > 0) m.data.slotMs = slotMs;
@@ -228,11 +238,15 @@ export class Indexer {
     this.lastAny = this.now();
     try {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
+      const look = whole && !full && this.now() - this.lastLook >= LOOK_MS, unread = Number(store.getMeta("unread") ?? Infinity);
+      let pages = 0;
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
-        reached: (source) => this.listedTo(source),
+        reached: (source) => { const to = this.listedTo(source); return to === null ? null : Math.min(look ? to - LOOK_SLOTS : to, unread); },
+        shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
+        onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
@@ -244,10 +258,13 @@ export class Indexer {
       if (peek) { this.readWaiting(); return r; }
       if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) if (slot > (this.listedTo(source) ?? -1)) store.setMeta(`listed:${source}`, String(slot));
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
-      if (!full && r.truncated) { this.behind = true; store.setMeta("catchup", new Date().toISOString()); }
+      if (!full && r.truncated) { this.behind = true; store.catchUp(); }
+      if (look && !r.truncated && !r.fetchErrors.length) this.lastLook = this.now();
+      this.deepest = 0;
+      for (const s of sources) { if (this.givenUp(s)) { store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        store.deleteMeta("catchup");
+        store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
       }
@@ -257,19 +274,23 @@ export class Indexer {
       for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
-    } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
+    } catch (e) { if (e instanceof ListingCut) { const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() }); }
+      this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
   }
 
   /** the wallet of a seat became known: the transactions that were told as unknown for want of it are unseen again (rememberSeats), and only a full pass reaches them */
   private readWaiting(): void {
     const { store } = this.o; if (store.getMeta("named") === null) return;
-    store.setMeta("catchup", new Date().toISOString()); store.deleteMeta("named"); this.behind = true;
+    store.catchUp(); store.deleteMeta("named"); this.behind = true;
   }
+
+  /** as for a transaction: after BOTH this many passes AND this much time */
+  private get patience() { return { fails: Number(this.env.LEAN_MAX_FETCH_FAILS ?? 20), ms: Number(this.env.LEAN_GIVE_UP_MS ?? 600_000) }; }
+  private givenUp(source: string): boolean { const c = this.cuts.get(source), p = this.patience; return !!c && c.n >= p.fails && this.now() - c.since >= p.ms; }
 
   private fetchFailed(f: { signature: string; error: string }): void {
     const { store } = this.o;
-    const giveUpMs = Number(this.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
-    const maxFails = Number(this.env.LEAN_MAX_FETCH_FAILS ?? 20);
+    const { fails: maxFails, ms: giveUpMs } = this.patience; // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
     const prev = this.failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? this.now();
     this.failures.set(f.signature, { n, since });
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);

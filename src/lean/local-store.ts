@@ -109,8 +109,9 @@ export class LocalLeanStore {
   startReread(): boolean {
     if (this.getMeta("winddown_close_v2") !== null) return false;
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
-    this.db.exec(`DELETE FROM seen WHERE signature IN (${sigs}); DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')`); // what is told as unknown stays until its transaction is read (forgetTold)
-    if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
+    this.unsee(`signature IN (${sigs})`);
+    this.db.exec(`DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')`); // what is told as unknown stays until its transaction is read (forgetTold)
+    if (this.getMeta("backfilled") !== null) this.catchUp();
     return true;
   }
   /**
@@ -126,9 +127,9 @@ export class LocalLeanStore {
     try {
       const n = (this.db.prepare("SELECT COUNT(*) c FROM reread").get() as { c: number }).c;
       if (n) {
-        this.db.exec(`DELETE FROM seen WHERE signature IN (SELECT s FROM reread) OR signature IN (SELECT signature FROM lean_events WHERE kind='portfolio_open' AND subject IN (SELECT p FROM reread_pfl));
-          DELETE FROM trades WHERE is_liquidation=0 AND tx_signature IN (SELECT s FROM reread); DELETE FROM lean_events WHERE kind<>'liquidation' AND signature IN (SELECT s FROM reread);`);
-        if (this.getMeta("backfilled") !== null) this.setMeta("catchup", new Date().toISOString());
+        this.unsee("signature IN (SELECT s FROM reread) OR signature IN (SELECT signature FROM lean_events WHERE kind='portfolio_open' AND subject IN (SELECT p FROM reread_pfl))");
+        this.db.exec(`DELETE FROM trades WHERE is_liquidation=0 AND tx_signature IN (SELECT s FROM reread); DELETE FROM lean_events WHERE kind<>'liquidation' AND signature IN (SELECT s FROM reread);`);
+        if (this.getMeta("backfilled") !== null) this.catchUp();
         this.version++;
       }
       this.nameSeats();
@@ -149,6 +150,17 @@ export class LocalLeanStore {
     const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=?";
     this.st(`DELETE FROM trades WHERE kind='wind_down_close' AND (tx_signature, leg_index) IN (SELECT signature, COALESCE(json_extract(row,'$.detail.leg_index'), ${WIND_DOWN_LEG_BASE} + ix_index) FROM lean_events WHERE ${clears})`).run(portfolio, slot);
     this.st(`UPDATE lean_events SET actor=NULL, row=json_set(row,'$.actor',NULL) WHERE ${clears}`).run(portfolio, slot);
+  }
+  /** Marks a catch-up as begun. The word before the time says that `listed:` and `unread` tell how far back it must read; a version without them writes the time alone. */
+  catchUp(): void { this.setMeta("catchup", `marks ${new Date().toISOString()}`); }
+  /** Drops `seen` marks, so that their transactions are read again: `unread` is the oldest of them, and every source is listed back to there (live.ts) until a full pass ended clean. Returns their number. */
+  private unsee(where: string, ...args: string[]): number {
+    const { n, s } = this.st(`SELECT COUNT(*) n, MIN(slot) s FROM seen WHERE ${where}`).get(...args) as { n: number; s: number };
+    if (!n) return 0;
+    const had = this.getMeta("unread");
+    this.setMeta("unread", String(had === null ? s : Math.min(s, Number(had))));
+    this.st(`DELETE FROM seen WHERE ${where}`).run(...args);
+    return n;
   }
   /** the full pass after startReread() ended clean: the re-read is done */
   finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
@@ -254,14 +266,14 @@ export class LocalLeanStore {
     const setT = this.st("UPDATE trades SET trader=?, side=?, size=?, price=?, fee=?, is_liquidation=?, created_at=?, kind=?, row=? WHERE rowid=?");
     const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR kind='dead_leg_cleared')`), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
     // told because nothing named the wallet of a seat: read again as soon as one is known
-    const waiting = this.st("DELETE FROM seen WHERE signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)");
+    const waiting = "signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)";
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
     return {
       positionContext: this.positionContext(),
       walletOfSeat: (seat) => (seatOf.get(seat) as { wallet: string } | undefined)?.wallet ?? null,
-      rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) { this.nameSeats(s.seat); if (waiting.run(s.seat).changes) this.setMeta("named", s.seat); } },
+      rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) { this.nameSeats(s.seat); if (this.unsee(waiting, s.seat)) this.setMeta("named", s.seat); } },
       transaction: (fn) => this.transaction(fn),
       forgetCloses: (sig, now) => {
         for (const o of closesOf.all(sig) as { r: number; leg_index: number; slab_address: string; created_at: string | null }[]) {
