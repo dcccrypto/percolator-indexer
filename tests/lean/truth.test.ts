@@ -177,7 +177,7 @@ describe("two nodes behind one address, a long listing, a way back", () => {
       return c.lists(p[0], p[1], r);
     };
     const start = () => new Indexer({ store, rpc: ask, programs: launchPrograms, sources: [D, P], pollMs: 30_000, now: () => c.at, log: (l) => c.log.push(l) });
-    const i = start(); await i.pass(); await i.pass();
+    const i = start(); await i.pass(); await i.pass(); await i.pass(); // the third is the first second look
     return { c, txs, store, i, start, status: () => (store.markets(10) as any[])[0]?.status };
   };
   const noise = (n: number, from: number, tag = "n") => Array.from({ length: n }, (_, k) => nothing(`${tag}${k}`, from + k, [P]));
@@ -199,7 +199,7 @@ describe("two nodes behind one address, a long listing, a way back", () => {
   });
   it("a node that never lists so far back again: given up on after 20 passes and 10 minutes, and said", async () => {
     const x = await setup();
-    x.txs.push(...noise(149, slot + 11));
+    x.txs.push(...noise(1149, slot + 11)); // more than a page of the second look, too
     x.c.lists = (a, o, all) => (a === P && o.before ? [] : all);
     for (let k = 0; k < 20; k++) { x.c.at += MIN; expect(await x.i.pass()).toBeNull(); }
     x.c.at += MIN;
@@ -232,14 +232,14 @@ describe("two nodes behind one address, a long listing, a way back", () => {
   };
   it("a catch-up reads back to the mark, not to the first signature", async () => {
     const store = new LocalLeanStore(":memory:"), count = { pages: 0 };
-    for (const [k, v] of [["backfilled", "x"], ["winddown_close_v2", "x"], [`listed:${D}`, "0"], [`listed:${P}`, "995000"]]) store.setMeta(k, v);
+    for (const [k, v] of [["backfilled", "x"], ["winddown_close_v2", "x"], [`listed:${D}`, "0"], [`listed:${P}`, "955000"]]) store.setMeta(k, v);
     store.seen = () => true;
     const i = new Indexer({ store, rpc: long(200_000, count), programs: launchPrograms, sources: [D, P], pollMs: 30_000 });
     await i.pass();
-    expect(i.behind).toBe(true); // more than 4,000 new ones
+    expect(i.behind).toBe(true); // more than the 40 pages of the first pass after a start
     count.pages = 0;
     await i.pass();
-    expect([i.behind, count.pages]).toEqual([false, 6]);
+    expect([i.behind, count.pages]).toEqual([false, 46]);
   });
   it("a long listing is progress for /health while it goes on; one that fails at the same place again is not", async () => {
     const store = new LocalLeanStore(":memory:"), count = { pages: 0 }, at: number[] = [];
