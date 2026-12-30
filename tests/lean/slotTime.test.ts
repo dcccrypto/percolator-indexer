@@ -25,7 +25,7 @@ function world(slotMs: number, store = new LocalLeanStore(":memory:")) {
     v.setBigUint64(280, 100_000_000n, true);
     v.setBigUint64(288, BigInt(clock.slot - clock.lag), true);
     v.setBigUint64(304, clock.kLong, true);
-    v.setBigUint64(312, 10_000_000_000_000n, true);
+    v.setBigUint64(312, 20_000_000_000_000_000n - clock.kLong, true); // NewPrice.lean: kLong + kShort is invariant on uncut sides
     for (const off of [320, 328, 336, 344]) v.setBigUint64(off, 1_000_000n, true);
     return { data: [Buffer.from(b).toString("base64"), "base64"], owner: "core" };
   };
