@@ -161,6 +161,7 @@ export class Indexer {
   get staleMs(): number { return Math.max(300_000, Math.round(this.safetyMs * 2.5)); }
   private lastAny = 0;
   private lastLook = 0;
+  private deepLook = false;
   /** the most pages a catch-up has listed since a pass ended: one that fails at the same place again and again is no progress */
   private deepest = 0;
   /** sources whose listing ended too early (ListingCut) */
@@ -224,7 +225,7 @@ export class Indexer {
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
   /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
@@ -241,7 +242,7 @@ export class Indexer {
     this.lastAny = this.now();
     try {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
-      const look = whole && !full && this.now() - this.lastLook >= LOOK_MS, unread = Number(store.getMeta("unread") ?? Infinity);
+      const look = whole && (this.deepLook || (!full && this.now() - this.lastLook >= LOOK_MS)), unread = Number(store.getMeta("unread") ?? Infinity);
       const end = full && whole; // it ends a catch-up: nothing under it is looked for again
       const bottom = end && sources.some((s) => this.listedTo(s) === null); // one of them is listed whole: so are all, or what is known could not be looked for in the listings (onListed)
       const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
@@ -303,8 +304,11 @@ export class Indexer {
         if (slot > (cur ?? -1) || (cur !== null && droppedHighSlot >= cur && slot < cur)) store.setMeta(`listed:${source}`, String(slot));
       }
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
-      if (!full && r.truncated) { this.behind = true; store.catchUp(); }
-      if (look && !r.truncated && !r.fetchErrors.length) this.lastLook = this.now();
+      if (!full && r.truncated) {
+        if (look && sources.every((s) => (r.listed.get(s) ?? 0) - (this.listedTo(s) ?? 0) <= LOOK_SLOTS)) this.deepLook = true;
+        this.behind = true; store.catchUp();
+      }
+      if (look && !r.truncated && !r.fetchErrors.length) { this.lastLook = this.now(); this.deepLook = false; }
       this.deepest = 0;
       let cut = false;
       for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }

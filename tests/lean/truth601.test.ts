@@ -369,3 +369,67 @@ describe("funding longsPaid, CloseMarket OI=0, and feed-close indexE6", () => {
     expect(m.oiShortE6).toBe("0");
   });
 });
+
+describe("Indexer.complete() on fetch errors and >40k-sigs lookback termination", () => {
+  it("complete() returns false while a fetch error blocks newer trades", async () => {
+    const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+    let now = 1_800_000_000_000;
+    const sigs = [{ signature: "ok1", slot: 100, err: null }];
+    const rpc: RpcCall = async (method, params) => {
+      if (method === "getSignaturesForAddress") return [...sigs].reverse();
+      if (method === "getTransaction") {
+        if (params[0] === "stuck") return null;
+        return { slot: 100, blockTime: now / 1000, transaction: { signatures: [params[0]], message: { accountKeys: [{ pubkey: DEX }], instructions: [] } }, meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] } };
+      }
+      throw new Error(method);
+    };
+    const store = new LocalLeanStore(":memory:");
+    const idx = new Indexer({ store, rpc, programs, sources: [DEX], pollMs: 30_000, now: () => now });
+    await idx.pass(); await idx.pass();
+    expect(idx.complete()).toBe(true);
+    sigs.push({ signature: "stuck", slot: 101, err: null }, { signature: "newerTrade", slot: 102, err: null });
+    now += 30_000;
+    await idx.pass();
+    expect(idx.failing).toBe(true);
+    expect(store.seen("newerTrade")).toBe(false);
+    expect(idx.complete()).toBe(false);
+  });
+
+  it("lookback with >40k signatures inside 5,000 slots finishes cleanly instead of looping forever", async () => {
+    const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+    let now = 1_800_000_000_000;
+    let phase = 0;
+    const rpc: RpcCall = async (method, params) => {
+      if (method === "getSignaturesForAddress") {
+        const [, o] = params as [string, { limit: number; before?: string }];
+        if (phase === 0) return [{ signature: "s10000", slot: 10000, err: null }];
+        const page = o.before ? Number(o.before.slice(1)) + 1 : 0;
+        if (page >= 41) return [];
+        const slot = page === 0 ? 9999 : 9999 - page;
+        return Array.from({ length: 1000 }, (_, i) => ({
+          signature: i === 0 && page === 0 ? "s10001" : i === 1 && page === 0 ? "s10000" : i === 999 ? `p${page}` : `x${page}_${i}`,
+          slot: i === 0 && page === 0 ? 10001 : i === 1 && page === 0 ? 10000 : slot,
+          err: null,
+        }));
+      }
+      if (method === "getTransaction") return { slot: 10001, blockTime: now / 1000, transaction: { signatures: [params[0]], message: { accountKeys: [{ pubkey: DEX }], instructions: [] } }, meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] } };
+      throw new Error(method);
+    };
+    const store = new LocalLeanStore(":memory:");
+    const idx = new Indexer({ store, rpc, programs, sources: [DEX], pollMs: 30_000, now: () => now });
+    await idx.pass(); await idx.pass();
+    store.seen = () => true;
+    phase = 1;
+    now += 601_000;
+    const r1 = await idx.pass();
+    expect(r1?.truncated).toBe(true);
+    expect(idx.behind).toBe(true);
+    // Catch-up pass completes the deep lookback with full maxPages, updating lastLook so the next steady pass does not loop
+    const r2 = await idx.pass();
+    expect(r2?.truncated).toBe(false);
+    expect(idx.behind).toBe(false);
+    const r3 = await idx.pass();
+    expect(r3?.truncated).toBe(false);
+    expect(idx.behind).toBe(false);
+  });
+});
