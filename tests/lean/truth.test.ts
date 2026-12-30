@@ -152,11 +152,11 @@ describe("a push read for the Dex alone", () => {
   it("a transaction that cannot be fetched keeps the place: nothing under it is hidden", async () => {
     const txs: Tx[] = [L.launch], x = launched(txs), i = x.start();
     await i.pass(); await i.pass();
-    const b = burst();
-    txs.push(...b);
-    const lost = b[0], { rpc } = node(() => txs);
+    const b = burst(), lost = b[0], { rpc } = node(() => txs);
     let fail = true;
     const k = new Indexer({ store: x.store, rpc: async (m, p) => (m === "getTransaction" && p[0] === lost.signature && fail ? null : rpc(m, p)), programs: launchPrograms, sources: [D, P, L.programs.insurance], pollMs: 30_000, now: () => 1_800_000_000_000 });
+    await k.pass(); // its first second look, which would find it anyway
+    txs.push(...b);
     await k.pass(); await k.pass([D]); await k.pass();
     expect(x.status()).toBe("unverified");
     fail = false;
@@ -180,7 +180,7 @@ describe("two nodes behind one address, a long listing, a way back", () => {
     const i = start(); await i.pass(); await i.pass(); await i.pass(); // the third is the first second look
     return { c, txs, store, i, start, status: () => (store.markets(10) as any[])[0]?.status };
   };
-  const noise = (n: number, from: number, tag = "n") => Array.from({ length: n }, (_, k) => nothing(`${tag}${k}`, from + k, [P]));
+  const noise = (n: number, from: number, tag = "n", names = [P]) => Array.from({ length: n }, (_, k) => nothing(`${tag}${k}`, from + k, names));
 
   it("a node that does not know the last page's signature ends the listing early: the gap stays open and is read from the next one", async () => {
     const x = await setup();
@@ -214,10 +214,10 @@ describe("two nodes behind one address, a long listing, a way back", () => {
     const x = await setup((_a, _o, all) => all.filter((s) => s.signature !== "activate"));
     x.txs.push(activate(slot + 10), nothing("n", slot + 10, [P]));
     await x.i.pass();
-    x.txs.push(...noise(150, slot + 11, "m"));
+    x.txs.push(...noise(1150, slot + 11, "m"));
     await x.i.pass();
     x.c.lists = (_a, _o, all) => all;
-    x.txs.push(...noise(5, slot + 170, "o"));
+    x.txs.push(...noise(5, slot + 1170, "o"));
     await x.i.pass();
     expect(x.status()).toBe("unverified"); // behind the mark
     x.c.at += 11 * MIN;
@@ -264,7 +264,7 @@ describe("two nodes behind one address, a long listing, a way back", () => {
   });
   it("what is to be read again is reached however old it is", async () => {
     const x = await setup();
-    x.txs.push(...noise(2500, slot + 1)); await x.i.pass();
+    x.txs.push(...noise(2500, slot + 1, "n", [D, P])); await x.i.pass();
     x.store.db.exec("DELETE FROM meta WHERE k='winddown_close_v2'");
     await x.store.deps().insertLeanEvents([{ signature: L.launch.signature, ix_index: 99, inner_index: 0, kind: "dead_leg_cleared", slab_address: L.market, actor: null, subject: null, amount: null, detail: {}, slot, block_time: null } as any]);
     const j = x.start();
@@ -274,7 +274,7 @@ describe("two nodes behind one address, a long listing, a way back", () => {
   });
   it("a catch-up that an older version left behind is read to the end: that version did not say how far back it must go", async () => {
     const x = await setup();
-    x.txs.push(...noise(2500, slot + 1)); await x.i.pass();
+    x.txs.push(...noise(2500, slot + 1, "n", [D, P])); await x.i.pass();
     x.store.db.prepare("DELETE FROM seen WHERE signature=?").run(L.launch.signature); x.store.setMeta("catchup", "2026-12-31T00:00:00.000Z");
     const j = x.start();
     await j.pass();
