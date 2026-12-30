@@ -155,7 +155,9 @@ export class MarketData {
   apply(key: string, acc: Account | null, slot: number): void {
     if (!acc) {
       const s = this.states.get(key);
-      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot });
+      // Core Op 26 CloseMarket requires activeLegs == 0 (CloseMarket.lean:22-24), so OI and rawBasis are 0 once closed.
+      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot, oiLong: "0", oiShort: "0", rawLong: "0", rawShort: "0" });
+      for (const [market, ms] of this.states) if (ms.source === key && ms.indexE6 !== undefined) this.save(market, { ...ms, indexE6: undefined });
       return;
     }
     const b = acc.data;
@@ -459,6 +461,7 @@ export class MarketData {
       // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
       const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
       const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE) && !(s.paidUnknownMs !== undefined && s.paidUnknownMs > now - EIGHT_H - MINUTE);
+      const rateKnown = !!w.rn && !(s?.paidUnknownMs !== undefined && s.paidUnknownMs > now - RATE_WINDOW - MINUTE);
       out.set(m, {
         high24hE6: w.h === null ? null : String(w.h),
         low24hE6: w.l === null ? null : String(w.l),
@@ -466,7 +469,7 @@ export class MarketData {
         since: w.since,
         volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
         trades24h: known ? fills.rows.length : null,
-        funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * (EIGHT_H / this.slotMs))) : null, // per slot, times the slots in 8 h of clock time
+        funding8hE6: rateKnown ? String(Math.round((w.rf! / w.rn!) * (EIGHT_H / this.slotMs))) : null, // per slot, times the slots in 8 h of clock time
         fundingPaidLast8hE6: whole ? String(Math.round(w.pf!)) : null,
         createdAt,
       });
@@ -502,18 +505,25 @@ export class MarketData {
  */
 function longsPaid(a: State, b: State): bigint | null {
   const moved = (BigInt(b.mark) - BigInt(a.mark)) * K_SCALE;
-  const held = (s: State) => (BigInt(s.oiLong) > 0n && BigInt(s.rawLong) > 0n) || (BigInt(s.oiShort) > 0n && BigInt(s.rawShort) > 0n);
-  if (!held(a) && !held(b)) return 0n;
-  /** the full step as this side's accumulator shows it */
-  const step = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort", k: "kLong" | "kShort"): bigint | null => {
+  /** the full step as this side's accumulator shows it, plus its share ratio [oi, raw] */
+  const step = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort", k: "kLong" | "kShort"): { v: bigint; p: [bigint, bigint] } | null => {
     const [p, q] = [a, b].map((s): [bigint, bigint] => { const o = BigInt(s[oi]), r = BigInt(s[raw]); return r === 0n || o >= r ? [1n, 1n] : [o, r]; });
     if (p[0] === 0n || p[0] * q[1] !== q[0] * p[1]) return null;
-    return ((BigInt(b[k]) - BigInt(a[k])) * p[1]) / p[0];
+    return { v: ((BigInt(b[k]) - BigInt(a[k])) * p[1]) / p[0], p };
   };
   const long = step("oiLong", "rawLong", "kLong");
-  if (long !== null) return moved - long;
   const short = step("oiShort", "rawShort", "kShort");
-  return short === null ? null : moved + short;
+  if (long !== null && short !== null) {
+    // NewPrice.lean: when neither side was cut between samples, long and short steps are equal and opposite (up to floor/ceil rounding on a cut ratio).
+    const sum = long.v + short.v;
+    const diff = sum < 0n ? -sum : sum;
+    const slots = BigInt(Math.max(1, b.oracleSlot - a.oracleSlot));
+    const tol = long.p[0] === long.p[1] && short.p[0] === short.p[1] ? 0n : slots * (long.p[1] / long.p[0] + short.p[1] / short.p[0] + 2n);
+    if (diff > tol) return null;
+    return moved - long.v;
+  }
+  if (long !== null) return moved - long.v;
+  return short === null ? null : moved + short.v;
 }
 
 /** the price of a feed account: a FeedRelay pushed FEED record, a PushFeed record (the last price that was sent, before the relay's smoothing), or a fully verified Pyth PriceUpdateV2, in E6 */

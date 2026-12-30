@@ -304,3 +304,68 @@ describe("dropped confirmed block is purged from trades, candles, and never bloc
     expect(data.candles(MKT1, 60, undefined, true)[0].h).toBe("101000000");
   });
 });
+
+describe("funding longsPaid, CloseMarket OI=0, and feed-close indexE6", () => {
+  const EIGHT_H = 28_800_000;
+
+  it("2-step cut-and-clear (1/1 -> 1/2 -> 0/0) with 0 funding cross-checks short side and returns unknown (null) instead of +2376% phantom funding", () => {
+    let t = 1_800_000_000_000;
+    const store = new LocalLeanStore(":memory:");
+    const data = new MarketData(store.db, {}, [{ market: MKT1 }], () => t);
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 10n, kLong: K0, kShort: K0, oiLong: 10_000_000n, oiShort: 10_000_000n, rawLong: 10_000_000n, rawShort: 10_000_000n }), owner: CORE }, 10);
+    t += 30_000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 20n, kLong: K0, kShort: K0, oiLong: 10_000_000n, oiShort: 10_000_000n, rawLong: 10_000_000n, rawShort: 10_000_000n }), owner: CORE }, 20);
+    t += EIGHT_H - 390_000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 90n, kLong: K0, kShort: K0, oiLong: 10_000_000n, oiShort: 10_000_000n, rawLong: 10_000_000n, rawShort: 10_000_000n }), owner: CORE }, 90);
+    t += 420_000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 10_000_000n, oiShort: 10_000_000n, rawLong: 10_000_000n, rawShort: 10_000_000n }), owner: CORE }, 100);
+    t += 2000;
+    // ADL cut 1/2 -> +1% move (0 funding) -> all closed 0/0: kLong += 5e9, kShort -= 10e9
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 101_000_000n, lastOracleSlot: 105n, kLong: K0 + 5_000_000_000n, kShort: K0 - 10_000_000_000n, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 105);
+    const m = data.stats(true).markets[MKT1] as any;
+    expect(m.fundingPaidLast8hE6).toBeNull();
+    expect(m.funding8hE6).toBeNull();
+  });
+
+  it("empty-to-empty with open -> funding -> close between two samples preserves real funding paid", () => {
+    let t = 1_800_000_000_000;
+    const store = new LocalLeanStore(":memory:");
+    const data = new MarketData(store.db, {}, [{ market: MKT1 }], () => t);
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 10n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 10);
+    t += EIGHT_H - 30_000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 90n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 90);
+    t += 60_000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 100);
+    t += 4000;
+    data.apply(MKT1, { data: makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 110n, kLong: K0 - 100_000_000n, kShort: K0 + 100_000_000n, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n }), owner: CORE }, 110);
+    const m = data.stats(true).markets[MKT1] as any;
+    expect(m.fundingPaidLast8hE6).toBe("100");
+    // 100 E6 paid over 100 slots inside the 5-min rate window (10->90, 90->100, 100->110) * 72,000 slots/8h = 72,000 E6/8h
+    expect(m.funding8hE6).toBe("72000");
+  });
+
+  it("CloseMarket (apply null) zeroes oiLongE6/oiShortE6, and closing a feed clears stale indexE6", () => {
+    const store = new LocalLeanStore(":memory:");
+    const relayPda = PublicKey.findProgramAddressSync([Buffer.from("frly"), new PublicKey(RELAY_CFG).toBuffer()], new PublicKey(RELAY))[0].toBase58();
+    const data = new MarketData(store.db, { feedRelay: RELAY }, [{ market: MKT1, cfg: RELAY_CFG }], () => 1_800_000_000_000);
+    const mkt = makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 100n, kLong: K0, kShort: K0, oiLong: 5_000_000n, oiShort: 5_000_000n, rawLong: 5_000_000n, rawShort: 5_000_000n });
+    mkt.set(new PublicKey(relayPda).toBytes(), RwMktOff.oracleAuth);
+    data.apply(MKT1, { data: mkt, owner: CORE }, 100);
+    const rl = new Uint8Array(352); rl.set(Buffer.from("FRLY"), 0); rl[6] = 0; rl.set(new PublicKey(SRC).toBytes(), 40); rl.set(new PublicKey(MKT1).toBytes(), 232);
+    data.apply(RELAY_CFG, { data: rl, owner: RELAY }, 100);
+    const feed = new Uint8Array(576); feed.set(Buffer.from("PFR2"), 0); new DataView(feed.buffer).setBigUint64(8, 102_500_000n, true);
+    data.apply(SRC, { data: feed, owner: pk(30) }, 100);
+    expect((data.stats(true).markets[MKT1] as any).indexE6).toBe("102500000");
+
+    // Feed closes -> indexE6 clears to null
+    data.apply(SRC, null, 105);
+    expect((data.stats(true).markets[MKT1] as any).indexE6).toBeNull();
+
+    // Market closes (CloseMarket requires activeLegs=0 => OI=0 on chain) -> OI zeroes
+    data.apply(MKT1, null, 110);
+    const m = data.stats(true).markets[MKT1] as any;
+    expect(m.status).toBe("ended");
+    expect(m.oiLongE6).toBe("0");
+    expect(m.oiShortE6).toBe("0");
+  });
+});
