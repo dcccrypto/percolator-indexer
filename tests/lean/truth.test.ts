@@ -165,6 +165,123 @@ describe("a push read for the Dex alone", () => {
   });
 });
 
+describe("two nodes behind one address, a long listing, a way back", () => {
+  const D = L.dex, P = L.programs.launcher, slot = L.launch.response.slot, MIN = 60_000;
+  /** `lists` may change what one listing answers; `at` is the clock */
+  const setup = async (lists: (address: string, o: { limit: number; before?: string }, all: any[]) => any[] = (_a, _o, all) => all) => {
+    const c = { at: 1_800_000_000_000, lists, log: [] as string[], asked: [] as string[] }, txs: Tx[] = [L.launch], store = new LocalLeanStore(":memory:"), { rpc } = node(() => txs);
+    const ask: RpcCall = async (m, p: any) => {
+      const r: any = await rpc(m, p);
+      if (m !== "getSignaturesForAddress") return r;
+      c.asked.push(p[0]);
+      return c.lists(p[0], p[1], r);
+    };
+    const start = () => new Indexer({ store, rpc: ask, programs: launchPrograms, sources: [D, P], pollMs: 30_000, now: () => c.at, log: (l) => c.log.push(l) });
+    const i = start(); await i.pass(); await i.pass();
+    return { c, txs, store, i, start, status: () => (store.markets(10) as any[])[0]?.status };
+  };
+  const noise = (n: number, from: number, tag = "n") => Array.from({ length: n }, (_, k) => nothing(`${tag}${k}`, from + k, [P]));
+
+  it("a node that does not know the last page's signature ends the listing early: the gap stays open and is read from the next one", async () => {
+    const x = await setup();
+    x.txs.push(activate(slot + 10), ...noise(149, slot + 11));
+    x.c.lists = (a, o, all) => (a === P && o.before ? [] : all);
+    expect(await x.i.pass()).toBeNull();
+    expect(x.i.lastErr).toMatch(/listing/);
+    x.c.lists = (_a, _o, all) => all;
+    await x.i.pass();
+    expect(x.status()).toBe("active");
+  });
+  it("the same with an empty first page", async () => {
+    const x = await setup();
+    x.c.lists = () => [];
+    expect(await x.i.pass()).toBeNull();
+  });
+  it("a node that never lists so far back again: given up on after 20 passes and 10 minutes, and said", async () => {
+    const x = await setup();
+    x.txs.push(...noise(149, slot + 11));
+    x.c.lists = (a, o, all) => (a === P && o.before ? [] : all);
+    for (let k = 0; k < 20; k++) { x.c.at += MIN; expect(await x.i.pass()).toBeNull(); }
+    x.c.at += MIN;
+    expect(await x.i.pass()).not.toBeNull();
+    expect(x.c.log.some((l) => l.startsWith("ALARM") && l.includes(P))).toBe(true);
+    expect(x.i.complete()).toBe(false);
+    x.c.lists = (_a, _o, all) => all;
+    x.c.at += MIN;
+    expect(await x.i.pass()).not.toBeNull();
+  });
+  it("a transaction that a node lists only minutes later is read by the second look", async () => {
+    const x = await setup((_a, _o, all) => all.filter((s) => s.signature !== "activate"));
+    x.txs.push(activate(slot + 10), nothing("n", slot + 10, [P]));
+    await x.i.pass();
+    x.txs.push(...noise(150, slot + 11, "m"));
+    await x.i.pass();
+    x.c.lists = (_a, _o, all) => all;
+    x.txs.push(...noise(5, slot + 170, "o"));
+    await x.i.pass();
+    expect(x.status()).toBe("unverified"); // behind the mark
+    x.c.at += 11 * MIN;
+    await x.i.pass();
+    expect(x.status()).toBe("active");
+  });
+  const long = (n: number, count: { pages: number }, onPage: () => void = () => {}): RpcCall => async (_m, [address, o]: any) => {
+    if (address !== P) return [];
+    count.pages++; onPage();
+    const from = o.before ? Number(o.before.slice(1)) + 1 : 0;
+    return Array.from({ length: Math.min(o.limit, Math.max(0, n - from)) }, (_, k) => ({ signature: `s${from + k}`, slot: 1_000_000 - from - k, err: null }));
+  };
+  it("a catch-up reads back to the mark, not to the first signature", async () => {
+    const store = new LocalLeanStore(":memory:"), count = { pages: 0 };
+    for (const [k, v] of [["backfilled", "x"], ["winddown_close_v2", "x"], [`listed:${D}`, "0"], [`listed:${P}`, "995000"]]) store.setMeta(k, v);
+    store.seen = () => true;
+    const i = new Indexer({ store, rpc: long(200_000, count), programs: launchPrograms, sources: [D, P], pollMs: 30_000 });
+    await i.pass();
+    expect(i.behind).toBe(true); // more than 4,000 new ones
+    count.pages = 0;
+    await i.pass();
+    expect([i.behind, count.pages]).toEqual([false, 6]);
+  });
+  it("a long listing is progress for /health while it goes on; one that fails at the same place again is not", async () => {
+    const store = new LocalLeanStore(":memory:"), count = { pages: 0 }, at: number[] = [];
+    store.setMeta("backfilled", "x"); store.seen = () => true;
+    let fail = true;
+    const i: Indexer = new Indexer({ store, rpc: long(9_500, count, () => { at.push(i.scanned); if (fail && count.pages % 5 === 0) throw new Error("away"); }), programs: launchPrograms, sources: [D, P], pollMs: 30_000 });
+    await i.pass();
+    expect(new Set(at).size).toBe(5);
+    const stuck = i.scanned;
+    await i.pass();
+    expect(i.scanned).toBe(stuck);
+    fail = false;
+    await i.pass();
+    expect(i.behind).toBe(false);
+  });
+  it("a file of b99be257 can go back to it: the first start leaves no mark of a catch-up in it", async () => {
+    const x = await setup();
+    x.store.db.exec("DELETE FROM meta WHERE k LIKE 'listed:%'");
+    expect(x.start().behind).toBe(true);
+    expect(x.store.getMeta("catchup")).toBeNull();
+    expect(x.start().behind).toBe(true); // and a restart begins it again
+  });
+  it("what is to be read again is reached however old it is", async () => {
+    const x = await setup();
+    x.txs.push(...noise(2500, slot + 1)); await x.i.pass();
+    x.store.db.exec("DELETE FROM meta WHERE k='winddown_close_v2'");
+    await x.store.deps().insertLeanEvents([{ signature: L.launch.signature, ix_index: 99, inner_index: 0, kind: "dead_leg_cleared", slab_address: L.market, actor: null, subject: null, amount: null, detail: {}, slot, block_time: null } as any]);
+    const j = x.start();
+    expect([j.behind, x.store.seen(L.launch.signature)]).toEqual([true, false]);
+    await j.pass();
+    expect([j.behind, x.store.seen(L.launch.signature), x.store.getMeta("unread")]).toEqual([false, true, null]);
+  });
+  it("a catch-up that an older version left behind is read to the end: that version did not say how far back it must go", async () => {
+    const x = await setup();
+    x.txs.push(...noise(2500, slot + 1)); await x.i.pass();
+    x.store.db.prepare("DELETE FROM seen WHERE signature=?").run(L.launch.signature); x.store.setMeta("catchup", "2026-12-31T00:00:00.000Z");
+    const j = x.start();
+    await j.pass();
+    expect([j.behind, x.store.seen(L.launch.signature)]).toEqual([false, true]);
+  });
+});
+
 describe("funding, when a side was cut between two samples", () => {
   const K = 10_000n, HOUR = 3_600_000, T0 = 1_800_000_000_000, M = "market1";
   const C = 100_000_000n;
