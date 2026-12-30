@@ -1186,8 +1186,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
       return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
     }
-    // From the upgrade on (percolator-lean #406) both sides of this call count in K units, 10,000 per price unit. The bytes do not say which.
-    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? Infinity) ? fundE6 : fundE6 * K_SCALE;
+    // From the upgrade on (percolator-lean #406) — and always under rewrite-v1 (NewPrice.lean) — both sides of this call count in K units, 10,000 per price unit.
+    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? (rw ? 0 : Infinity)) ? fundE6 : fundE6 * K_SCALE;
     const units = (k: bigint): string => (k % K_SCALE === 0n ? `${k / K_SCALE}` : `${k / K_SCALE}.${(k % K_SCALE).toString().padStart(4, "0").replace(/0+$/, "")}`);
     event(l, "relay_crank", {
       slab_address: market,
