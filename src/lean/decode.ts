@@ -1394,6 +1394,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
+  // Multi-market instructions can produce several unresolved_fill markers for one (ix_index, inner_index): disambiguate inner_index so none collide on the lean_events PK.
+  const usedUnresolved = new Set<string>();
+  let unresolvedSeq = 0;
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
     // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
@@ -1402,10 +1405,13 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const ac = x?.ix.accounts ?? [];
     const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
     const pfl = scope.pfl.filter((p): p is string => !!p);
+    let inner = u.innerIndex;
+    while (usedUnresolved.has(`${u.ixIndex}:${inner}`)) inner = 3 * FILL_INNER_BASE + unresolvedSeq++;
+    usedUnresolved.add(`${u.ixIndex}:${inner}`);
     out.events.push({
       signature: tx.signature,
       ix_index: u.ixIndex,
-      inner_index: u.innerIndex,
+      inner_index: inner,
       kind: "unresolved_fill",
       slab_address: scope.slab ?? null,
       actor: null,

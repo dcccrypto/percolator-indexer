@@ -6,6 +6,9 @@ import { PublicKey } from "@solana/web3.js";
 import { programsOf } from "../../src/lean/config.js";
 import { decodeLeanTransaction } from "../../src/lean/decode.js";
 import { programsFromJson } from "../../src/lean/ingest.js";
+import { LocalLeanStore } from "../../src/lean/local-store.js";
+import { MarketData } from "../../src/lean/marketData.js";
+import { recordLeanTransaction } from "../../src/services/leanRecorder.js";
 import type { LeanTx } from "../../src/lean/types.js";
 
 process.env.NETWORK ??= "devnet";
@@ -17,7 +20,7 @@ const pk = (n: number) => {
   return new PublicKey(b).toBase58();
 };
 
-const CORE = pk(1), DEX = pk(2), MKT1 = pk(3), BUYER = pk(7), ORACLE = pk(9), RELAY = pk(10), RELAY_CFG = pk(11), SRC = pk(12);
+const CORE = pk(1), DEX = pk(2), MKT1 = pk(3), MKT2 = pk(4), BUYER_PFL = pk(5), SELLER_PFL = pk(6), BUYER = pk(7), SELLER = pk(8), ORACLE = pk(9), RELAY = pk(10), RELAY_CFG = pk(11), SRC = pk(12);
 process.env.PROGRAM_ID ??= CORE;
 
 describe("relay_crank K units under rewrite-v1", () => {
@@ -68,5 +71,38 @@ describe("relay_crank K units under rewrite-v1", () => {
     expect((ev.detail as any).fund_k).toBe("50000");
     expect((ev.detail as any).fund_units_e6).toBe("5");
     expect(ev.amount).toBe("5");
+  });
+});
+
+describe("multi-market unresolved fills do not collide on lean_events PK", () => {
+  it("both markets in a 2-market Trade (price=0, no pre-state) keep their unresolved_fill row and report null volume/trades", async () => {
+    const store = new LocalLeanStore(":memory:");
+    const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+    const d = new Uint8Array(1 + 18 * 2);
+    const dv = new DataView(d.buffer);
+    d[0] = 11;
+    dv.setBigUint64(1 + 2, 1_000_000n, true); // MKT1 qty=1e6, price=0
+    dv.setBigUint64(1 + 18 + 2, 2_000_000n, true); // MKT2 qty=2e6, price=0
+    const nowSec = 1_800_000_000;
+    const tx: LeanTx = {
+      signature: "multiMktUnresolved",
+      slot: 500,
+      blockTime: nowSec,
+      failed: false,
+      feePayer: BUYER,
+      signers: [BUYER, SELLER],
+      instructions: [{ programId: CORE, accounts: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT1, MKT2], data: d, stackHeight: 1, inner: [] }],
+      logs: null,
+      tokenDeltas: new Map(),
+    };
+    await recordLeanTransaction(tx, programs, () => undefined, store.deps());
+    const events = store.events({ kind: "unresolved_fill", limit: 10 }) as any[];
+    expect(events.map((e) => e.slab_address).sort()).toEqual([MKT1, MKT2].sort());
+    const data = new MarketData(store.db, {}, [{ market: MKT1 }, { market: MKT2 }], () => nowSec * 1000 + 5000);
+    const stats = data.stats(true).markets as Record<string, any>;
+    expect(stats[MKT1].volume24hE6).toBeNull();
+    expect(stats[MKT1].trades24h).toBeNull();
+    expect(stats[MKT2].volume24hE6).toBeNull();
+    expect(stats[MKT2].trades24h).toBeNull();
   });
 });
