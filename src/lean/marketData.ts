@@ -20,7 +20,7 @@ const K_SCALE = 10_000n;
 export const NOMINAL_SLOT_MS = 400;
 /** how far back the "current" funding rate looks */
 const RATE_WINDOW = 5 * MINUTE;
-const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
+const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, PUSH_FEED_SIZE = 576, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
 const PYTH_DISC = 0xcdf47e9d6323f122n;
 export const CANDLE_SECS = [60, 300, 900, 3600, 14400, 86400] as const;
 const ZERO_KEY = "11111111111111111111111111111111";
@@ -48,6 +48,8 @@ interface State {
   cfg?: string;
   source?: string;
   indexE6?: string;
+  /** when the newest funding that could not be read was sampled (longsPaid) */
+  paidUnknownMs?: number;
 }
 
 const tag = (b: Uint8Array) => String.fromCharCode(b[0], b[1], b[2], b[3]);
@@ -68,8 +70,8 @@ export class MarketData {
   slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
 
-  /** the newest writes of each watched matcher account, by request number */
-  private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
+  /** the newest writes of each watched matcher account, by request number: a change of its settings keeps the number, so one number can have several */
+  private readonly matcher = new Map<string, Map<bigint, Uint8Array[]>>();
 
   constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now, private readonly matcherCtxs: readonly string[] = []) {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
@@ -141,7 +143,7 @@ export class MarketData {
     return [...new Set([...markets, ...rest, ...this.matcherCtxs])];
   }
 
-  matcherWrite(ctx: string, number: bigint): Uint8Array | null { return this.matcher.get(ctx)?.get(number) ?? null; }
+  matcherWrites(ctx: string, number: bigint): readonly Uint8Array[] { return this.matcher.get(ctx)?.get(number) ?? []; }
 
   /** one account's bytes at `slot` (null = the account does not exist). Unknown accounts are ignored. */
   apply(key: string, acc: Account | null, slot: number): void {
@@ -152,8 +154,8 @@ export class MarketData {
     }
     const b = acc.data;
     if (b.length === PROP_AMM_CTX_SIZE && tag(b) === "MRET") {
-      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array>();
-      writes.set(u64(b, 8), Uint8Array.from(b));
+      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array[]>(), number = u64(b, 8), same = writes.get(number) ?? [];
+      if (!same.some((w) => Buffer.compare(w, b) === 0)) writes.set(number, [...same.slice(-7), Uint8Array.from(b)]);
       if (writes.size > 200) writes.delete(writes.keys().next().value!);
       this.matcher.set(key, writes);
       return;
@@ -212,8 +214,11 @@ export class MarketData {
       this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
       if (prev && prev.mark !== "0") {
         const paid = longsPaid(prev, next);
-        const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
-        this.ops.push(() => fund.run(add, slots, from, key, t));
+        if (paid === null) next.paidUnknownMs = at;
+        else {
+          const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
+          this.ops.push(() => fund.run(add, slots, from, key, t));
+        }
       }
     }
     this.save(key, next);
@@ -338,7 +343,7 @@ export class MarketData {
       const known = complete && fills.unknown.length === 0;
       // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
       const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
-      const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE);
+      const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE) && !(s.paidUnknownMs !== undefined && s.paidUnknownMs > now - EIGHT_H - MINUTE);
       out.set(m, {
         high24hE6: w.h === null ? null : String(w.h),
         low24hE6: w.l === null ? null : String(w.l),
@@ -375,25 +380,30 @@ export class MarketData {
   }
 }
 
-/** what longs paid (index units per unit; negative = received) between two samples of one market */
-function longsPaid(a: State, b: State): bigint {
+/**
+ * What longs paid (index units per unit; negative = received) between two samples of one market; null = the samples do not say it.
+ * A side's accumulator moves by OI / raw of the full step; by the full step when the side is empty (raw 0); not at all when its OI is cut to nothing (NewPrice.lean `up`, `down`).
+ * So only a side whose share is the same at both samples can be read, whatever the other one did.
+ */
+function longsPaid(a: State, b: State): bigint | null {
   const moved = (BigInt(b.mark) - BigInt(a.mark)) * K_SCALE;
-  const side = (s: State) => ({ long: BigInt(s.oiLong) > 0n && BigInt(s.rawLong) > 0n, short: BigInt(s.oiShort) > 0n && BigInt(s.rawShort) > 0n });
-  const x = side(a), y = side(b);
-  if (!x.long && !x.short && !y.long && !y.short) return 0n;
-  // the side whose cut (raw / OI) did not change between the samples gives the exact figure
-  const same = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort") => BigInt(a[oi]) * BigInt(b[raw]) === BigInt(b[oi]) * BigInt(a[raw]);
-  const useShort = x.long && !same("oiLong", "rawLong") && x.short && same("oiShort", "rawShort");
-  const s = (useShort ? x.short : x.long) ? a : b;
-  const [oi, raw] = useShort ? [BigInt(s.oiShort), BigInt(s.rawShort)] : [BigInt(s.oiLong), BigInt(s.rawLong)];
-  const delta = useShort ? BigInt(b.kShort) - BigInt(a.kShort) : BigInt(b.kLong) - BigInt(a.kLong);
-  const step = oi > 0n && raw > oi ? (delta * raw) / oi : delta;
-  return useShort ? moved + step : moved - step;
+  const held = (s: State) => (BigInt(s.oiLong) > 0n && BigInt(s.rawLong) > 0n) || (BigInt(s.oiShort) > 0n && BigInt(s.rawShort) > 0n);
+  if (!held(a) && !held(b)) return 0n;
+  /** the full step as this side's accumulator shows it */
+  const step = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort", k: "kLong" | "kShort"): bigint | null => {
+    const [p, q] = [a, b].map((s): [bigint, bigint] => { const o = BigInt(s[oi]), r = BigInt(s[raw]); return r === 0n || o >= r ? [1n, 1n] : [o, r]; });
+    if (p[0] === 0n || p[0] * q[1] !== q[0] * p[1]) return null;
+    return ((BigInt(b[k]) - BigInt(a[k])) * p[1]) / p[0];
+  };
+  const long = step("oiLong", "rawLong", "kLong");
+  if (long !== null) return moved - long;
+  const short = step("oiShort", "rawShort", "kShort");
+  return short === null ? null : moved + short;
 }
 
-/** the price of a feed account: a FeedRelay pushed FEED record, or a fully verified Pyth PriceUpdateV2, in E6 */
+/** the price of a feed account: a FeedRelay pushed FEED record, a PushFeed record (the last price that was sent, before the relay's smoothing), or a fully verified Pyth PriceUpdateV2, in E6 */
 export function sourcePrice(b: Uint8Array): bigint | null {
-  if (b.length === FEED_SIZE && tag(b) === "FEED") return u64(b, 8) > 0n ? u64(b, 8) : null;
+  if ((b.length === FEED_SIZE && tag(b) === "FEED") || (b.length === PUSH_FEED_SIZE && tag(b) === "PFR2")) return u64(b, 8) > 0n ? u64(b, 8) : null;
   if (b.length < 133 || u64(b, 0) !== PYTH_DISC || b[40] !== 1) return null;
   const price = i64(b, 73), e = i32(b, 89) + 6;
   if (price <= 0n || e < -18 || e > 18) return null;

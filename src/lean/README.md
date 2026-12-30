@@ -113,8 +113,8 @@ A clear's row has the seat's address as `trader` when the seat is closed and no 
 Prices and notionals are E6 strings, times unix ms. Funding (`funding8hE6`, `fundingPaidLast8hE6`) is millionths of notional per 8 h
 (100 = 0.01%), positive = longs pay; the first is what was charged over the last 5 minutes, scaled to 8 h. `null` = unknown:
 - volume / trades: the history is not read up to now, or a fill in the window could not be read (`/lean/events?kind=unresolved_fill`), or a trade in it has no price or no size (`volume24hE6`, `trades24h`, and `v` of its candle). The row of a dead-leg clear in a wind-down never has a price: its market's figures are `null` for 24 h after it. A trade or an `unresolved_fill` whose answer had no block time is left out, and nothing says so. A close by Core Op 12 / 15 is no trade (see Catching up);
-- funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge;
-- index: no oracle cfg found for the market, or the feed was never read.
+- funding paid: sampling does not reach back 8 h (or to the market's birth), or a gap straddles that edge, or both sides were cut (or cleared) between two samples, for 8 h;
+- index: no oracle cfg found for the market, or the feed was never read, or it has no price (a paused PushFeed feed). On a PushFeed feed it is the last price that was sent, before the relay's smoothing, in the unit of the mark.
 
 **Slot time.** A slot is not 0.4 s everywhere (devnet about 0.24 s, mainnet about 0.216 s). The service reads `getRecentPerformanceSamples` once a minute
 and uses that for the age of a price (`markAgeMs`, the candle it falls in) and for `funding8hE6`.
@@ -122,7 +122,7 @@ A failed read keeps the last measured value, also across a restart; 0.4 s is use
 
 ### Catching up
 A websocket silent for 10 s is replaced. While it is down the Launcher is polled every 2 s, everything every `--poll-ms` (30 s), the accounts
-every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that. A pass reads the newest 100 signatures of each source, and more only until it meets one that it knows: what a node lists late, behind those 100, is read only by the next catch-up over the whole list, and nothing says so.
+every 10 s. With it up, a full pass runs every 60 s and the accounts are read every 30 s, so a push that never came is made up within that. A pass reads the newest 100 signatures of each source, and more until it is behind the slot up to which it has read that source before (`listed:<source>` in the table `meta`; a push reads the Dex alone, so a known signature says nothing about the other sources). A file without these marks is listed whole once at the start (`behind` until then). What a node lists late, behind those 100, is read only by the next catch-up over the whole list, and nothing says so.
 Every (re)connect runs both at once. A silent websocket loses no trades (they are read from signatures); prices between two samples it does.
 A transaction that cannot be fetched in 20 passes and 10 minutes is given up on, with `ALARM` in the log; the 24 h figures then say unknown for a day.
 Until then a full pass records nothing newer, and `/ready` says so ("a transaction cannot be fetched"; `/health` can still say `ok` and has it in `lastError`); the 24 h figures are without the newer trades, or `null`. That is also so for a close already on record that is read again for its seat's wallet and that the node does not hand out any more.

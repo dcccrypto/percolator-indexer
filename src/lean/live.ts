@@ -188,6 +188,8 @@ export class Indexer {
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     this.behind = o.store.getMeta("catchup") !== null || o.store.getMeta("named") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
+    // a file from before the mark, or a source added since: listed whole once, for what may be missing in it
+    if (!this.behind && o.store.getMeta("backfilled") !== null && o.sources.some((s) => this.listedTo(s) === null)) { this.behind = true; o.store.setMeta("catchup", new Date().toISOString()); }
     const m = o.market;
     const slotMs = Number(o.store.getMeta("slotMs")); // the last measured one, so a restart while the chain does not answer is not back at the nominal value
     if (m && slotMs > 0) m.data.slotMs = slotMs;
@@ -217,6 +219,8 @@ export class Indexer {
     const d = this.o.store.deps(), cleared = this.o.store.db.prepare("SELECT 1 FROM trades WHERE tx_signature=? AND kind='wind_down_close' LIMIT 1");
     return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => { if (!cleared.get(sig)) d.forgetCloses!(sig, now); } }; // a wind-down close that the pass has written already stays
   }
+  /** The slot up to which `source` was read whole, by a pass that listed this source; null = none did. That a signature is known says nothing here: another source's pass may have read it. */
+  private listedTo(source: string): number | null { const s = this.o.store.getMeta(`listed:${source}`); return s === null ? null : Number(s); }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
     const { store, programs, market } = this.o;
@@ -226,8 +230,9 @@ export class Indexer {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
       let found = 0;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
+        reached: (source) => this.listedTo(source),
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
@@ -237,6 +242,7 @@ export class Indexer {
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
         } });
       if (peek) { this.readWaiting(); return r; }
+      if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) if (slot > (this.listedTo(source) ?? -1)) store.setMeta(`listed:${source}`, String(slot));
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
       if (!full && r.truncated) { this.behind = true; store.setMeta("catchup", new Date().toISOString()); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
@@ -327,8 +333,8 @@ export class Indexer {
     for (const u of first.unresolved) {
       const a = u.matcher;
       if (!a || !this.o.programs.propAmm?.has(a.program)) continue;
-      const was = data.matcherWrite(a.ctx, u64(a.request, RwReqOff.number));
-      const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
+      // The write that answered this request: its quotes are what its own settings make of the request. Settings changed since then keep number and quotes, so they do not fit any more, and are not the fill's.
+      const answer = data.matcherWrites(a.ctx, u64(a.request, RwReqOff.number)).find((w) => { const again = propAmmAnswer(w, a.request); return !!again && Buffer.compare(again, w) === 0; });
       if (answer) answers.set(a.ctx, answer);
     }
     return (k) => (answers.has(k) ? { post: answers.get(k) } : undefined);
