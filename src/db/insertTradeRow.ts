@@ -25,7 +25,7 @@ export interface IndexerTradeRow {
   side: "long" | "short" | null;
   size: string | number | null; // i128 magnitude; string preserves full precision
   price: number | null;
-  fee: number;
+  fee: number | null;
   tx_signature: string | null;
   /** u16 asset/domain index within the market group (0 for legacy single-asset). */
   asset_index: number;

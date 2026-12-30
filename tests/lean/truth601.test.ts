@@ -6,6 +6,7 @@ import { PublicKey } from "@solana/web3.js";
 import { programsOf } from "../../src/lean/config.js";
 import { decodeLeanTransaction } from "../../src/lean/decode.js";
 import { programsFromJson } from "../../src/lean/ingest.js";
+import { RW_MARKET_SIZE, RwMktOff } from "../../src/lean/layout.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { recordLeanTransaction } from "../../src/services/leanRecorder.js";
@@ -104,5 +105,91 @@ describe("multi-market unresolved fills do not collide on lean_events PK", () =>
     expect(stats[MKT1].trades24h).toBeNull();
     expect(stats[MKT2].volume24hE6).toBeNull();
     expect(stats[MKT2].trades24h).toBeNull();
+  });
+});
+
+function makeRwMarket(o: {
+  status?: number;
+  markPrice: bigint;
+  lastOracleSlot: bigint;
+  kLong: bigint;
+  kShort: bigint;
+  oiLong: bigint;
+  oiShort: bigint;
+  rawLong: bigint;
+  rawShort: bigint;
+  tradeFeeBps?: bigint;
+  rewardAccrued?: bigint;
+}): Uint8Array {
+  const b = new Uint8Array(RW_MARKET_SIZE);
+  const v = new DataView(b.buffer);
+  b.set(Buffer.from("MKTP"), 0);
+  b[RwMktOff.status] = o.status ?? 0;
+  v.setBigUint64(RwMktOff.marketId, 1n, true);
+  b.set(new PublicKey(DEX).toBytes(), RwMktOff.dex);
+  b.set(new PublicKey(ORACLE).toBytes(), RwMktOff.oracleAuth);
+  v.setBigUint64(RwMktOff.tradeFeeBps, o.tradeFeeBps ?? 10n, true);
+  v.setBigUint64(RwMktOff.markPrice, o.markPrice, true);
+  v.setBigUint64(RwMktOff.lastOracleSlot, o.lastOracleSlot, true);
+  v.setBigUint64(304, o.kLong, true);
+  v.setBigUint64(312, o.kShort, true);
+  v.setBigUint64(320, o.oiLong, true);
+  v.setBigUint64(328, o.oiShort, true);
+  v.setBigUint64(336, o.rawLong, true);
+  v.setBigUint64(344, o.rawShort, true);
+  v.setBigUint64(RwMktOff.rewardAccrued, o.rewardAccrued ?? 0n, true);
+  return b;
+}
+
+const K0 = 1_000_000_000_000_000_000n;
+
+describe("trades.fee under rewrite-v1 (TradeMoney.lean)", () => {
+  const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+  const tradeData = (qty: bigint, price: bigint, buyerOnly = 0, sellerOnly = 0) => {
+    const d = new Uint8Array(19);
+    const dv = new DataView(d.buffer);
+    d[0] = 11; d[1] = buyerOnly; d[2] = sellerOnly;
+    dv.setBigUint64(3, qty, true);
+    dv.setBigUint64(11, price, true);
+    return d;
+  };
+  const makeTx = (ixs: Uint8Array[]): LeanTx => ({
+    signature: `feeTx${ixs.length}`,
+    slot: 500,
+    blockTime: 1_800_000_000,
+    failed: false,
+    feePayer: BUYER,
+    signers: [BUYER, SELLER],
+    instructions: ixs.map((data) => ({ programId: CORE, accounts: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT1], data, stackHeight: 1, inner: [] })),
+    logs: null,
+    tokenDeltas: new Map(),
+  });
+
+  it("writes null (not 0) when fee is unknown (live post-only on tradeFeeBps>0, or 2 fills on 1 market), and 0 when proven (tradeFeeBps=0 or both-reduce close)", () => {
+    const pre = makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 499n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n, tradeFeeBps: 10n, rewardAccrued: 0n });
+    const post = makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 499n, kLong: K0, kShort: K0, oiLong: 10_000_000n, oiShort: 10_000_000n, rawLong: 10_000_000n, rawShort: 10_000_000n, tradeFeeBps: 10n, rewardAccrued: 2_000_000n });
+    const zeroFeeMkt = makeRwMarket({ markPrice: 100_000_000n, lastOracleSlot: 499n, kLong: K0, kShort: K0, oiLong: 0n, oiShort: 0n, rawLong: 0n, rawShort: 0n, tradeFeeBps: 0n, rewardAccrued: 0n });
+
+    // Live RPC (post-only) on tradeFeeBps=10 market: fee is unknown -> null (not 0!)
+    const live = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n)]), programs, (k) => (k === MKT1 ? { post } : undefined));
+    expect(live.trades[0].fee).toBeNull();
+    expect(live.events.find((e) => e.kind === "fill")!.detail.fee_atoms).toBeNull();
+
+    // Live RPC (post-only) on tradeFeeBps=10 market when BOTH sides only reduce (TradeMoney.lean: opens=0, over=0 => 0 fee)
+    const bothClose = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n, 1, 1)]), programs, (k) => (k === MKT1 ? { post } : undefined));
+    expect(bothClose.trades[0].fee).toBe(0);
+    expect(bothClose.events.find((e) => e.kind === "fill")!.detail.fee_atoms).toBe("0");
+
+    // Live RPC (post-only) on tradeFeeBps=0 market: proven 0
+    const free = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n)]), programs, (k) => (k === MKT1 ? { post: zeroFeeMkt } : undefined));
+    expect(free.trades[0].fee).toBe(0);
+
+    // Pre+post on 1 fill: exact market fee credited to rewardAccrued ($2 total across both sides)
+    const replay = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n)]), programs, (k) => (k === MKT1 ? { pre, post } : undefined));
+    expect(replay.trades[0].fee).toBe(2);
+
+    // 2 fills on 1 market in 1 tx: cannot attribute per-fill -> null (not 0!)
+    const twoFills = decodeLeanTransaction(makeTx([tradeData(10_000_000n, 100_000_000n), tradeData(10_000_000n, 100_000_000n)]), programs, (k) => (k === MKT1 ? { pre, post } : undefined));
+    expect(twoFills.trades.map((t) => t.fee)).toEqual([null, null]);
   });
 });

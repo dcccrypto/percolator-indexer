@@ -287,7 +287,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       }
       // a ClearDeadLeg not known to follow a StartWindDown: that StartWindDown may have been sent as its own transaction, which touches only the market and is never listed
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
-      const need = [...new Set([...first.trades.filter((t) => (!t.is_liquidation || t.leg_index < 1000 /* a fill, not a position read from states */) && t.fee === 0).map((t) => t.slab_address), ...clears])];
+      const need = [...new Set([...first.trades.filter((t) => (!t.is_liquidation || t.leg_index < 1000 /* a fill, not a position read from states */) && (t.fee === null || t.fee === 0)).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));

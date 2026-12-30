@@ -81,6 +81,8 @@ interface Fill {
   priceE6: bigint;
   detail: Record<string, unknown>;
   ordinal: number;
+  /** both buyer and seller only reduce (TradeMoney.lean: opens=0, over=0 => buyerFee=sellerFee=0 even when tradeFeeBps>0) */
+  bothReduce?: boolean;
   /** the pool closed it for missing margin: the row's side is then that of the closed position, as for every liquidation row */
   liquidation?: boolean;
 }
@@ -96,9 +98,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const ordinal = f.ordinal;
     let fee = c.feeOf(f.market);
     if (fee.atoms === null) {
-      // a market without a trade fee needs no measurement
+      // a market without a trade fee, or a fill where both sides only reduce (TradeMoney.lean: opens=0, over=0 => 0 fee), needs no measurement
       const m = readRwMarket(c.snap(f.market).pre) ?? readRwMarket(c.snap(f.market).post);
-      if (m && m.tradeFeeBps === 0n) fee = { atoms: 0n, why: null };
+      if (f.bothReduce || (m && m.tradeFeeBps === 0n)) fee = { atoms: 0n, why: null };
     }
     out.trades.push({
       slab_address: f.market,
@@ -106,7 +108,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       side: f.buys !== !!f.liquidation ? "long" : "short",
       size: f.qty.toString(),
       price: Number(f.priceE6) / E6,
-      fee: fee.atoms === null ? 0 : Number(fee.atoms) / E6,
+      fee: fee.atoms === null ? null : Number(fee.atoms) / E6,
       tx_signature: tx.signature,
       asset_index: 0,
       leg_index: ordinal,
@@ -114,7 +116,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       size_provenance: f.op === "TradeWithMatcher" ? "matcher_exact" : "legacy_unverified",
       created_at: c.blockTime ?? undefined,
     });
-    if (fee.atoms === null) c.unresolved(f.l, f.op, `fee not attributed (${fee.why}); trades.fee written as 0`, true);
+    if (fee.atoms === null) c.unresolved(f.l, f.op, `fee not attributed (${fee.why}); trades.fee written as null`, true);
     c.event(f.l, "fill", {
       slab_address: f.market,
       actor: f.trader,
@@ -167,7 +169,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
         priceE6 = m.markPrice;
       }
       // one row per fill, the buyer's (volume is not doubled)
-      fill({ l, ordinal: first + j, op: "Trade", market: r.market, trader: buyer, portfolio: buyerPfl, buys: true, qty: r.qty, priceE6, detail: {
+      fill({ l, ordinal: first + j, op: "Trade", market: r.market, trader: buyer, portfolio: buyerPfl, buys: true, qty: r.qty, priceE6, bothReduce: r.a !== 0 && r.b !== 0, detail: {
         dex, at_mark: r.price === 0n, long_portfolio: buyerPfl, long_owner: buyer, short_portfolio: sellerPfl, short_owner: seller,
         buyer_only_reduces: r.a !== 0, seller_only_reduces: r.b !== 0,
       } });
@@ -202,7 +204,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     }
     const route = frame.find((e) => e.tag === 161);
     const gate = logged.gate;
-    fill({ l, ordinal, op: "Trade", market, trader: takerOwner, portfolio: takerPfl, buys: takerBuys, qty, priceE6, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: takerOwner, portfolio: takerPfl, buys: takerBuys, qty, priceE6, bothReduce: traded[0].a !== 0 && traded[0].b !== 0, detail: {
       dex, via: "RiskController", rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: takerPfl, lp_portfolio: lpPfl, rc_pda: rcPda,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl, reduce_only: (rc.data[3] & 1) === 1, requested_qty: u64(rc.data, 8).toString(), limit_px_e6: u64(rc.data, 16).toString(),
       evt_fill_seen: logged.fill !== null, util_fee_bps: logged.fill ? logged.fill.utilFeeBps.toString() : null,
@@ -246,7 +248,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const wallet = c.seatWallet(seat, rc.programId, rcCfg, order.key);
     if (!wallet) return void refuse(`the wallet of seat ${seat} is not known (a trading key signed, no recorded transaction names the wallet, and the seat account was not read or is closed)`, { seat: { address: seat, rcProgram: rc.programId } });
     const { gate } = classifyRcFill(frame);
-    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: takerPfl, buys: takerBuys, qty, priceE6: price, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: takerPfl, buys: takerBuys, qty, priceE6: price, bothReduce: r.a !== 0 && r.b !== 0, detail: {
       dex, via: "FastFill", seat, rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: takerPfl, lp_portfolio: lpPfl, rc_pda: rcPda,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl, order_number: order.number.toString(), order_key: order.key, reduce_only: order.reduceOnly, requested_qty: order.qty.toString(), limit_px_e6: order.worst.toString(),
       evt_fill_seen: evt !== null, evt_gate: gate ? { w_after: gate.wAfter.toString(), n_cap: gate.nCap.toString(), rc_long: gate.rcLong.toString(), rc_short: gate.rcShort.toString() } : null,
@@ -277,7 +279,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const takerBuys = taker.pfl === buyerPfl;
     const wallet = c.seatWallet(taker.seat, rc.programId, rcCfg, "");
     if (!wallet) return void refuse(`the wallet of seat ${taker.seat} is not known (no recorded transaction names the wallet, and the seat account was not read or is closed)`, { seat: { address: taker.seat, rcProgram: rc.programId } });
-    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: taker.pfl, buys: takerBuys, qty: r.qty, priceE6: r.price, liquidation: op === CLOSE_UNDER, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: taker.pfl, buys: takerBuys, qty: r.qty, priceE6: r.price, bothReduce: r.a !== 0 && r.b !== 0, liquidation: op === CLOSE_UNDER, detail: {
       dex, via: name, seat: taker.seat, rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: taker.pfl,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl,
       // the other side's leg moved with no row of its own
