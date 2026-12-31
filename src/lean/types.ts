@@ -192,6 +192,8 @@ export interface PositionContext {
   ownerOfPortfolio(portfolio: string, slot: number): string | null;
   /** the size of a Core Op 12 close as an earlier reading of the same transaction proved it (the log can be missing or cut in a later one), or null */
   closeSize?(signature: string, legIndex: number, slab: string): string | null;
+  /** the units that the Core logged for a dead-leg clear, as an earlier reading of the same transaction saw them, or null */
+  clearedUnits?(signature: string, portfolio: string, slab: string): string | null;
   /** slot of a recorded StartWindDown of this market, or null (the first one: the market stays wound down) */
   windDownSlot(slab: string): number | null;
   /**

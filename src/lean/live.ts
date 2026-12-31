@@ -259,7 +259,7 @@ export class Indexer {
           if (!whole) return;
           for (const [sig, info] of signatures) {
             const prevSlot = store.seenSlot(sig);
-            if (prevSlot !== null && prevSlot > 0 && prevSlot !== info.slot) {
+            if (prevSlot !== null && prevSlot > 0 && prevSlot !== info.slot && (await this.notInChain(sig, prevSlot))) { // one listing that names another slot is no proof either
               store.dropTransaction(sig);
               market?.data.dropSlot(prevSlot);
               this.log(`dropped block: re-indexing ${sig} (slot ${prevSlot} -> ${info.slot})`);
@@ -307,7 +307,7 @@ export class Indexer {
         if (look && sources.every((s) => (r.listed.get(s) ?? 0) - (this.listedTo(s) ?? 0) <= LOOK_SLOTS)) this.deepLook = true;
         this.behind = true; store.catchUp();
       }
-      if (look && !r.truncated && !r.fetchErrors.length) { this.lastLook = this.now(); this.deepLook = false; }
+      if (look && !r.truncated && !r.fetchErrors.length) { this.lastLook = this.now(); this.deepLook = false; await this.askOwed(); }
       this.deepest = 0;
       let cut = false;
       for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
@@ -326,6 +326,15 @@ export class Indexer {
       return r;
     } catch (e) { if (e instanceof ListingCut) { const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() }); }
       this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
+  }
+
+  /** one that the node hands out again is unseen, and a full pass reads it in its place */
+  private async askOwed(): Promise<void> {
+    for (const sig of this.o.store.owed()) {
+      let tx: unknown;
+      try { tx = await this.rpc("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]); } catch { return; }
+      if (tx) this.o.store.readAgain(sig);
+    }
   }
 
   /**
@@ -358,9 +367,9 @@ export class Indexer {
     const prev = this.failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? this.now();
     this.failures.set(f.signature, { n, since });
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);
-    // one that is on record and was only to be read again: what is told of it stays, and newer ones do not wait for it for long
+    // one that is on record and was only to be read again: newer ones do not wait for it for long. It is owed, not given up: asked for again with each second look (askOwed)
     if (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature)) {
-      store.markSeen(f.signature, 0); this.failures.delete(f.signature); this.log(`${f.signature} is not read again after ${n} passes: ${f.error.slice(0, 120)}`);
+      store.markSeen(f.signature, 0); store.setMeta(`owed:${f.signature}`, f.error.slice(0, 200)); this.failures.delete(f.signature); this.log(`ALARM ${f.signature} is not read again after ${n} passes, asked for again later: ${f.error.slice(0, 120)}`);
     } else if (n >= maxFails && this.now() - since >= giveUpMs) {
       store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); store.setMeta("lastSkip", String(this.now())); this.failures.delete(f.signature);
       this.log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`);

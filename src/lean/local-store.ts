@@ -164,6 +164,14 @@ export class LocalLeanStore {
     this.st(`DELETE FROM seen WHERE ${where}`).run(...args);
     return n;
   }
+  /** those let go while they were only to be read again (live.ts, fetchFailed) */
+  owed(): string[] { return (this.st("SELECT substr(k,6) s FROM meta WHERE k LIKE 'owed:%'").all() as { s: string }[]).map((r) => r.s); }
+  /** Unsees one transaction whose slot is told by what is on record of it, so that a catch-up reads back to there and not from the start. */
+  readAgain(sig: string): void {
+    this.st("UPDATE seen SET slot=COALESCE((SELECT MAX(slot) FROM lean_events WHERE signature=?1), slot) WHERE signature=?1").run(sig);
+    this.unsee("signature=?", sig);
+    this.deleteMeta(`owed:${sig}`); this.setMeta("named", sig);
+  }
   /** the full pass after startReread() ended clean: the re-read is done */
   finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
   /**
@@ -181,6 +189,7 @@ export class LocalLeanStore {
   positionContext(): PositionContext {
     const owners = this.st("SELECT DISTINCT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND slot<=? LIMIT 2");
     // from the row, or from what is told while the wallet is not known. A row with a side or a price is no close of a broke seat
+    const clearedUnits = this.st("SELECT json_extract(row,'$.detail.units') u FROM lean_events WHERE signature=? AND kind='dead_leg_cleared' AND subject=? AND slab_address=?");
     const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=?1 AND leg_index=?2 AND slab_address=?3 AND side IS NULL AND price IS NULL UNION ALL SELECT json_extract(row,'$.detail.proven.size') FROM lean_events WHERE signature=?1 AND kind='unresolved_fill' AND slab_address=?3 AND json_extract(row,'$.detail.proven.leg_index')=?2");
     const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
     const q = (sql: string) => this.st(sql);
@@ -206,6 +215,7 @@ export class LocalLeanStore {
       ownsAccount: (k) => !!own.get(k),
       ownerOfPortfolio: (p, slot) => { const o = whole() ? (owners.all(p, slot) as { actor: string | null }[]) : []; return o.length === 1 ? o[0].actor : null; },
       closeSize: (sig, leg, slab) => (closeSize.get(sig, leg, slab) as { size: string | null } | undefined)?.size ?? null,
+      clearedUnits: (sig, pfl, slab) => (clearedUnits.get(sig, pfl, slab) as { u: string | null } | undefined)?.u ?? null,
       windDownSlot: (slab) => (wd.get(slab) as { s: number | null } | undefined)?.s ?? null,
       netPosition: (pfl, slab, at) => {
         // the fills are only a position when they are all of it: the whole history, nothing that moved this portfolio without a row

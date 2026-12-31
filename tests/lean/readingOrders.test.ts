@@ -139,14 +139,14 @@ function makeWorld(opts: { complete?: boolean } = {}) {
     throw new Error(`unexpected rpc ${method}`);
   };
 
-  const makeIndexer = () =>
+  const makeIndexer = (later: () => number = () => 0) =>
     new Indexer({
       store,
       rpc,
       programs,
       sources: [F.dex, LAUNCHER, F.riskController],
       pollMs: 1,
-      now: () => clock,
+      now: () => clock + later(),
       market: { data: new MarketData(store.db, { launcher: LAUNCHER }, [], () => clock), dex: F.dex, launcher: LAUNCHER },
     });
 
@@ -685,7 +685,8 @@ describe("one transaction read twice, late, or in another order", () => {
     w.land([openSeatTx(after)], null);
     const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=? ORDER BY leg_index").all(sig);
     await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }, { trader: B.wallet }]);
-    w.hidden.clear(); w.hidden.add(sig); await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }]);
+    w.hidden.clear(); w.hidden.add(sig); await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }, { trader: B.wallet }]); // a listing that lacks a known signature records nothing
+    await ixer.pass([F.riskController]); expect(rows()).toEqual([{ trader: A.wallet }]); // the openings are read without the clears, as after a push
     w.hidden.clear(); await ixer.pass(); await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }]);
   });
 
@@ -718,6 +719,39 @@ describe("one transaction read twice, late, or in another order", () => {
     const p = w.land([{ top: settle(A), inner: [vsPool(A, false, 500n)] }], null, [LAUNCHER]); await ixer.pass([LAUNCHER], true); expect(says(w, p.sig).rows).toHaveLength(1);
     w.txs.find((x) => x.sig === p.sig)!.resp = null; for (let i = 0; i < 25; i++) await ixer.pass();
     expect(w.store.seen(p.sig)).toBe(false);
+  });
+
+  it("a clear read again from a log that is gone keeps the size that the Core logged: fills that do not add up to it write no row", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    w.land([openSeatTx(A)], null);
+    const fills = [300n, 200n, 100n].map((q) => w.land([{ top: settle(A), inner: [vsPool(A, true, q)] }], null));
+    w.land([windDownTx()], null, [F.dex]);
+    const logs = [`Program ${F.core} invoke [1]`, `Program log: 0xd, 0x0, 0x258, 0x0, 0x0`, `Program ${F.core} success`]; // 600 units
+    const { sig } = w.land([clearTx(A)], logs, [F.dex]);
+    w.logOverrides.set(sig, (c, l) => (c === 0 ? l : null));
+    w.hidden.add(fills[1].sig); w.hidden.add(fills[2].sig);
+    const rows = () => w.store.db.prepare("SELECT size FROM trades WHERE tx_signature=?").all(sig);
+    const amount = () => (w.store.db.prepare("SELECT amount FROM lean_events WHERE signature=? AND kind='dead_leg_cleared'").get(sig) as { amount: string | null }).amount;
+    const settleAll = async () => { for (let i = 0; i < 3; i++) await w.makeIndexer().pass(); };
+    await settleAll();
+    expect([rows(), amount()]).toEqual([[], "600"]);
+    w.hidden.delete(fills[1].sig); await settleAll();
+    expect([rows(), amount()]).toEqual([[], "600"]); // 500 is not the position
+    w.hidden.delete(fills[2].sig); await settleAll();
+    expect([rows(), amount()]).toEqual([[{ size: "600" }], "600"]);
+  });
+
+  it("a transaction that is let go while it waits for its row is asked for again: the row comes when the node hands it out", async () => {
+    let at = 0;
+    const w = makeWorld({ complete: true }), A = mkSeat(), open = w.land([openSeatTx(A)], null);
+    const { sig } = w.land([{ top: over(22, [A]), inner: [core12(A)] }], broke([A], [500n])); w.hidden.add(open.sig);
+    const ixer = w.makeIndexer(() => at); await ixer.pass(); w.hidden.clear(); const t = w.txs.find((x) => x.sig === sig)!, resp = t.resp; t.resp = null;
+    for (let i = 0; i < 30; i++) await ixer.pass(); // more than LEAN_MAX_FETCH_FAILS, in no time
+    expect([w.store.seen(sig), ixer.complete(), w.store.skipped(), says(w, sig).rows]).toEqual([true, true, 0, []]);
+    at = 700_000; await ixer.pass(); // the next second look, the node still without it
+    expect([w.store.seen(sig), says(w, sig).rows]).toEqual([true, []]);
+    t.resp = resp; at = 1_400_000; for (let i = 0; i < 3; i++) await ixer.pass();
+    expect(says(w, sig)).toEqual({ rows: [{ trader: A.wallet, size: "500" }], events: ["500"], told: [] });
   });
 
   it("two clears of one slot do not have each other read again and again", async () => {

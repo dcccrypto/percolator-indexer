@@ -989,7 +989,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const a = rw ? [dexKey ?? "", l.ix.accounts[0], l.ix.accounts[1]] : l.ix.accounts;
     const pre = readPortfolio(snap(a[2]).pre);
     const post = readPortfolio(snap(a[2]).post);
-    const units = coreWords(l)?.[1]; // rewrite-v1 logs the units it cleared
+    const kept = ctx?.clearedUnits?.(tx.signature, a[2], a[1]);
+    const units = coreWords(l)?.[1] ?? (kept != null ? BigInt(kept) : undefined); // rewrite-v1 logs the units it cleared; a later reading of the same transaction can come without the log
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
@@ -1025,7 +1026,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       subject: a[2],
       actor: owner,
       amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
-      detail: { dex: a[0], side, wind_down: windDown, ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
+      detail: { dex: a[0], side, wind_down: windDown, ...(units !== undefined ? { units: units.toString() } : {}), ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
     });
     if (windDown && size !== null && side !== null && owner) {
       out.trades.push({

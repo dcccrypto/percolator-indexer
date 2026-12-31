@@ -147,6 +147,29 @@ describe("a recorded transaction stays unless the finalized chain lacks it", () 
     expect(sigs(t.store)).toEqual(["a", "c", "d"]);
   });
 
+  it("a listing that names another slot, while the block of the recorded one holds the transaction: nothing is deleted", async () => {
+    const { c, node } = chain(HISTORY());
+    let odd = false;
+    const rpc = node(() => ({}));
+    const t = indexer(async (m, p) => {
+      if (odd && m === "getTransaction" && p[0] === "b") return null; // the node with the odd listing does not hand it out either
+      const v = await rpc(m, p);
+      return odd && m === "getSignaturesForAddress" ? (v as { signature: string; slot: number }[]).map((x) => (x.signature === "b" ? { ...x, slot: 104 } : x)) : v;
+    });
+    await t.pass(); await t.pass();
+    odd = true; await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+    expect(c.blocks).toHaveLength(3);
+  });
+
+  it("a transaction that the chain now holds in a later slot is read again there", async () => {
+    const t = await readThen();
+    t.c.blocks[1] = { slot: 107, sigs: ["b"] };
+    expect(await t.pass()).not.toBeNull();
+    expect(t.store.seenSlot("b")).toBe(107);
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
   it("a node that cannot answer for blocks deletes nothing, and after the patience it says so", async () => {
     const { c, node } = chain(HISTORY());
     const rpc = node(() => ({}));
