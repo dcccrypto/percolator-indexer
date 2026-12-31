@@ -53,4 +53,18 @@ describe("/health and /ready through the API", () => {
     x.clock.t += 6 * 60_000; // older than 5 minutes, younger than the limit that follows LEAN_SAFETY_PASS_MS
     expect((await x.get("/health")).code).toBe(200);
   });
+  // the site shows no 24 h volume of any market unless /health says "ok": a gap hides the figures only while it can be inside their day
+  it("a transaction given up on makes /health degraded for that day, not for good; the mark and its count stay", async () => {
+    for (const mark of ["skipped:5abcSignature", "skipped:listing:dex"]) {
+      const x = boot(); x.store.setMeta("backfilled", "1");
+      x.store.setMeta(mark, "why"); x.store.setMeta("lastSkip", String(x.clock.t)); // as live.ts writes them when it gives up
+      x.clock.t += 86_400_000; x.indexer.lastPass = x.clock.t;
+      expect((await x.get("/health")).body).toMatchObject({ status: "degraded", skippedSignatures: 1 });
+      expect((await x.get("/ready")).body.reasons.join(" ")).toMatch(/given up/);
+      x.clock.t += 1_000; x.indexer.lastPass = x.clock.t;
+      expect((await x.get("/health")).body).toMatchObject({ status: "ok", skippedSignatures: 1 });
+      expect((await x.get("/ready")).code).toBe(200);
+      expect(x.store.skipped()).toBe(1);
+    }
+  });
 });
