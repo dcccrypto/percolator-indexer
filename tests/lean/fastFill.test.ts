@@ -301,7 +301,7 @@ describe("a database that an older decoder wrote", () => {
     event(store, "sell", "fill", { via: "FastFill", seat: SEAT, taker_portfolio: PFL, fill_ordinal: 0 }, { ix: 4, subject: PFL, actor: SEAT });
     store.db.prepare("INSERT INTO trades (tx_signature, leg_index, slab_address, trader, row) VALUES (?,0,?,?,?)").run(F.sell.signature, MARKET, SEAT, "{}");
     for (const n of ["open", "buy", "sell"] as const) store.markSeen(F[n].signature, F[n].response.slot);
-    store.markSeen("other", 1);
+    store.markSeen("other", 0); // in no listing, so not one that a pass must find
     store.setMeta("backfilled", "x"); store.setMeta("winddown_close_v2", "x");
     const c = chain(["open", "buy", "sell"]);
     const make = () => new Indexer({ store, rpc: c.rpc, programs, sources: [F.dex], pollMs: 1, market: { data: new MarketData(store.db, {}, [], Date.now), dex: F.dex } });

@@ -1,0 +1,218 @@
+/**
+ * A recorded transaction is deleted only when the finalized chain shows that it is not in it. A `null` from getTransaction shows nothing: a node that is behind, or one
+ * that lost a piece of its history, answers it, too. The fake below is a chain (blocks with parents) and nodes that see more or less of it.
+ */
+import { describe, expect, it } from "vitest";
+import { PublicKey } from "@solana/web3.js";
+import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
+import { Indexer } from "../../src/lean/live.js";
+import { LocalLeanStore } from "../../src/lean/local-store.js";
+
+process.env.NETWORK ??= "devnet";
+const pk = (n: number) => { const b = new Uint8Array(32); b[0] = n; b[31] = 1; return new PublicKey(b).toBase58(); };
+const CORE = pk(1), DEX = pk(2), MKT = pk(3), BUYER_PFL = pk(5), SELLER_PFL = pk(6), BUYER = pk(7), SELLER = pk(8);
+process.env.PROGRAM_ID ??= CORE;
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const b58 = (d: Uint8Array) => {
+  let n = 0n, zeros = 0, out = "";
+  while (zeros < d.length && d[zeros] === 0) zeros++;
+  for (const x of d) n = n * 256n + BigInt(x);
+  for (; n > 0n; n /= 58n) out = B58[Number(n % 58n)] + out;
+  return "1".repeat(zeros) + out;
+};
+const fill = (() => {
+  const d = new Uint8Array(19), v = new DataView(d.buffer);
+  d[0] = 11; v.setBigUint64(3, 5_000_000n, true); v.setBigUint64(11, 100_000_000n, true);
+  return b58(d);
+})();
+const response = (sig: string, slot: number) => ({
+  slot, blockTime: 1_800_000_000 - 1_000 + slot,
+  transaction: { signatures: [sig], message: {
+    accountKeys: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT, CORE].map((pubkey) => ({ pubkey })),
+    instructions: [{ programId: CORE, accounts: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT], data: fill, stackHeight: 1 }],
+  } },
+  meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] },
+});
+
+interface Block { slot: number; sigs: string[] }
+/** what one node sees of the chain: blocks up to `tip` (finalized up to `final`), without those in `lost` */
+interface View { tip?: number; final?: number; lost?: number[] }
+
+function chain(blocks: Block[]) {
+  const c = { blocks };
+  const sorted = () => [...c.blocks].sort((a, b) => a.slot - b.slot);
+  const node = (view: () => View): RpcCall => async (method, params) => {
+    const v = view(), tip = v.tip ?? Infinity, final = Math.min(v.final ?? Infinity, tip);
+    const held = sorted().filter((b) => b.slot <= tip && !v.lost?.includes(b.slot));
+    if (method === "getSignaturesForAddress") {
+      const [, o] = params as [string, { limit: number; before?: string }];
+      let l = held.flatMap((b) => b.sigs.map((signature) => ({ signature, slot: b.slot, err: null }))).reverse();
+      if (o.before) { const i = l.findIndex((x) => x.signature === o.before); l = i < 0 ? [] : l.slice(i + 1); }
+      return l.slice(0, o.limit);
+    }
+    if (method === "getTransaction") { const b = held.find((x) => x.sigs.includes(params[0] as string)); return b ? response(params[0] as string, b.slot) : null; }
+    if (method === "getBlocks") { const [from, to] = params as [number, number]; return held.map((b) => b.slot).filter((s) => s >= from && s <= Math.min(to, final)); }
+    if (method === "getBlock") {
+      const slot = params[0] as number, all = sorted(), at = all.findIndex((b) => b.slot === slot);
+      if (at < 0 || slot > final || v.lost?.includes(slot)) throw new Error("Slot was skipped, or missing in long-term storage");
+      return { parentSlot: at > 0 ? all[at - 1].slot : 0, signatures: all[at].sigs }; // the parent is part of the block: a node with a gap names it all the same
+    }
+    if (method === "getMultipleAccounts") return { context: { slot: 0 }, value: (params[0] as string[]).map(() => null) };
+    if (method === "getRecentPerformanceSamples") return [];
+    throw new Error(method);
+  };
+  return { c, node };
+}
+
+const programs = programsFromJson({ core: CORE, dex: DEX, coreRules: "rewrite-v1" });
+function indexer(rpc: RpcCall, store = new LocalLeanStore(":memory:"), env: Record<string, string> = {}) {
+  let now = 1_800_000_000_000;
+  const logs: string[] = [];
+  const idx = new Indexer({ store, rpc, programs, sources: [DEX], pollMs: 30_000, env, now: () => now, log: (l) => logs.push(l) });
+  return { idx, store, logs, pass: async () => { now += 60_000; return idx.pass(); }, purged: () => logs.filter((l) => l.includes("dropped block: purged")) };
+}
+const sigs = (store: LocalLeanStore) => (store.db.prepare("SELECT tx_signature s FROM trades ORDER BY s").all() as { s: string }[]).map((r) => r.s);
+const HISTORY = (): Block[] => [{ slot: 100, sigs: ["a"] }, { slot: 105, sigs: ["b"] }, { slot: 110, sigs: ["c"] }];
+
+/** history read whole, then `view` answers instead */
+async function readThen(env: Record<string, string> = {}) {
+  const { c, node } = chain(HISTORY());
+  const views: { listing: View; tx?: View; blocks: View } = { listing: {}, blocks: {} };
+  const listing = node(() => views.listing), tx = node(() => views.tx ?? views.listing), other = node(() => views.blocks);
+  const rpc: RpcCall = (method, params) => (method === "getBlock" || method === "getBlocks" ? other : method === "getTransaction" ? tx : listing)(method, params);
+  const t = indexer(rpc, new LocalLeanStore(":memory:"), env);
+  await t.pass(); await t.pass();
+  expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  return { ...t, c, views };
+}
+
+describe("a recorded transaction stays unless the finalized chain lacks it", () => {
+  it("a node that is behind answers the whole pass: nothing is deleted", async () => {
+    const t = await readThen();
+    t.views.listing = t.views.blocks = { tip: 100 };
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+    expect(t.purged()).toEqual([]);
+    t.views.listing = t.views.blocks = {};
+    expect(await t.pass()).not.toBeNull();
+    expect(t.idx.complete()).toBe(true);
+  });
+
+  it("the listing and getTransaction come from a node that is behind, the blocks from one that is not: nothing is deleted", async () => {
+    const t = await readThen();
+    t.views.listing = { tip: 100 };
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("a node that lost an old block (it has the later ones) deletes nothing", async () => {
+    const t = await readThen();
+    t.views.listing = t.views.blocks = { lost: [105] };
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("the same node during a catch-up: nothing is deleted", async () => {
+    const t = await readThen();
+    t.views.listing = t.views.blocks = { lost: [105] };
+    t.store.setMeta("unread", "0"); t.store.catchUp();
+    const again = indexer((m, p) => chain(t.c.blocks).node(() => ({ lost: [105] }))(m, p), t.store);
+    await again.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("a dropped block (the next block's parent is older) is purged", async () => {
+    const t = await readThen();
+    t.c.blocks.splice(1, 1); // slot 105 is not on the chain any more
+    expect(await t.pass()).not.toBeNull();
+    expect(sigs(t.store)).toEqual(["a", "c"]);
+    expect(t.store.seen("b")).toBe(false);
+  });
+
+  it("the dropped block was the newest one: kept until a later block is finalized, then purged", async () => {
+    const t = await readThen();
+    t.c.blocks.splice(2, 1); // c is gone; nothing finalized after it yet
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+    t.c.blocks.push({ slot: 112, sigs: [] });
+    expect(await t.pass()).not.toBeNull();
+    expect(sigs(t.store)).toEqual(["a", "b"]);
+  });
+
+  it("the slot holds another finalized block, without the transaction: purged", async () => {
+    const t = await readThen();
+    t.c.blocks[1] = { slot: 105, sigs: ["d"] };
+    expect(await t.pass()).not.toBeNull();
+    expect(sigs(t.store)).toEqual(["a", "c", "d"]);
+  });
+
+  it("a listing that names another slot, while the block of the recorded one holds the transaction: nothing is deleted", async () => {
+    const { c, node } = chain(HISTORY());
+    let odd = false;
+    const rpc = node(() => ({}));
+    const t = indexer(async (m, p) => {
+      if (odd && m === "getTransaction" && p[0] === "b") return null; // the node with the odd listing does not hand it out either
+      const v = await rpc(m, p);
+      return odd && m === "getSignaturesForAddress" ? (v as { signature: string; slot: number }[]).map((x) => (x.signature === "b" ? { ...x, slot: 104 } : x)) : v;
+    });
+    await t.pass(); await t.pass();
+    odd = true; await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+    expect(c.blocks).toHaveLength(3);
+  });
+
+  it("a transaction that the chain now holds in a later slot is read again there", async () => {
+    const t = await readThen();
+    t.c.blocks[1] = { slot: 107, sigs: ["b"] };
+    expect(await t.pass()).not.toBeNull();
+    expect(t.store.seenSlot("b")).toBe(107);
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("a node that cannot answer for blocks deletes nothing, and after the patience it says so", async () => {
+    const { c, node } = chain(HISTORY());
+    const rpc = node(() => ({}));
+    const t = indexer((m, p) => (m === "getBlocks" || m === "getBlock" ? Promise.reject(new Error("Method not found")) : rpc(m, p)), new LocalLeanStore(":memory:"), { LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "0" });
+    await t.pass(); await t.pass();
+    c.blocks.splice(1, 1);
+    for (let i = 0; i < 5; i++) await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+    expect(t.logs.some((l) => l.startsWith("ALARM 1 known signature(s) are not listed"))).toBe(true);
+  });
+});
+
+describe("a cut listing: counted while it lasts, and remembered until the history was read from its start", () => {
+  const QUICK = { LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "0" };
+  const catchUp = async (t: Awaited<ReturnType<typeof readThen>>) => { t.store.setMeta("named", "1"); await t.pass(); await t.pass(); }; // what a wallet that became known does
+
+  it("single short listings between good ones do not add up to a gap", async () => {
+    const t = await readThen(QUICK);
+    for (let i = 0; i < 5; i++) {
+      t.views.listing = { lost: [105] }; t.views.tx = {};
+      await t.pass();
+      t.views.listing = {};
+      expect(await t.pass()).not.toBeNull();
+    }
+    await catchUp(t);
+    expect(t.store.cutListings()).toEqual([]);
+    expect(t.logs.some((l) => l.startsWith("ALARM"))).toBe(false);
+  });
+
+  it("a gap that was given up on stays recorded through a catch-up that reads only to the marks, and goes at a start that reads all", async () => {
+    const t = await readThen(QUICK);
+    t.c.blocks.push({ slot: 120, sigs: ["d"] });
+    t.views.listing = { lost: [100, 105, 110] }; t.views.tx = {}; // the listing ends above what it has shown
+    for (let i = 0; i < 4; i++) await t.pass();
+    expect(t.store.cutListings()).toContain(`skipped:listing:${DEX}`);
+    t.views.listing = {};
+    await catchUp(t);
+    expect(t.idx.behind).toBe(false);
+    expect(t.store.cutListings()).toContain(`skipped:listing:${DEX}`);
+    expect(t.store.skipped()).toBeGreaterThan(0);
+    const again = indexer(chain(t.c.blocks).node(() => ({})), t.store);
+    await again.pass();
+    expect(t.store.cutListings()).toEqual([]);
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "d"]);
+  });
+});

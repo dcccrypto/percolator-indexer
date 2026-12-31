@@ -50,7 +50,7 @@ export interface RewriteContext {
   out: LeanDecoded;
   snap: (key: string | undefined) => AccountSnap;
   shape: (l: Loc, name: string, minData: number, minAccounts: number) => boolean;
-  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown">) => void;
+  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown" | "proven">) => void;
   event: (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex?: number) => void;
   feeOf: (market: string) => { atoms: bigint | null; why: string | null };
   coreWords: (l: Loc) => bigint[] | null;
@@ -81,6 +81,8 @@ interface Fill {
   priceE6: bigint;
   detail: Record<string, unknown>;
   ordinal: number;
+  /** both buyer and seller only reduce (TradeMoney.lean: opens=0, over=0 => buyerFee=sellerFee=0 even when tradeFeeBps>0) */
+  bothReduce?: boolean;
   /** the pool closed it for missing margin: the row's side is then that of the closed position, as for every liquidation row */
   liquidation?: boolean;
 }
@@ -96,9 +98,9 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const ordinal = f.ordinal;
     let fee = c.feeOf(f.market);
     if (fee.atoms === null) {
-      // a market without a trade fee needs no measurement
+      // a market without a trade fee, or a fill where both sides only reduce (TradeMoney.lean: opens=0, over=0 => 0 fee), needs no measurement
       const m = readRwMarket(c.snap(f.market).pre) ?? readRwMarket(c.snap(f.market).post);
-      if (m && m.tradeFeeBps === 0n) fee = { atoms: 0n, why: null };
+      if (f.bothReduce || (m && m.tradeFeeBps === 0n)) fee = { atoms: 0n, why: null };
     }
     out.trades.push({
       slab_address: f.market,
@@ -106,7 +108,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       side: f.buys !== !!f.liquidation ? "long" : "short",
       size: f.qty.toString(),
       price: Number(f.priceE6) / E6,
-      fee: fee.atoms === null ? 0 : Number(fee.atoms) / E6,
+      fee: fee.atoms === null ? null : Number(fee.atoms) / E6,
       tx_signature: tx.signature,
       asset_index: 0,
       leg_index: ordinal,
@@ -114,7 +116,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       size_provenance: f.op === "TradeWithMatcher" ? "matcher_exact" : "legacy_unverified",
       created_at: c.blockTime ?? undefined,
     });
-    if (fee.atoms === null) c.unresolved(f.l, f.op, `fee not attributed (${fee.why}); trades.fee written as 0`, true);
+    if (fee.atoms === null) c.unresolved(f.l, f.op, `fee not attributed (${fee.why}); trades.fee written as null`, true);
     c.event(f.l, "fill", {
       slab_address: f.market,
       actor: f.trader,
@@ -167,7 +169,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
         priceE6 = m.markPrice;
       }
       // one row per fill, the buyer's (volume is not doubled)
-      fill({ l, ordinal: first + j, op: "Trade", market: r.market, trader: buyer, portfolio: buyerPfl, buys: true, qty: r.qty, priceE6, detail: {
+      fill({ l, ordinal: first + j, op: "Trade", market: r.market, trader: buyer, portfolio: buyerPfl, buys: true, qty: r.qty, priceE6, bothReduce: r.a !== 0 && r.b !== 0, detail: {
         dex, at_mark: r.price === 0n, long_portfolio: buyerPfl, long_owner: buyer, short_portfolio: sellerPfl, short_owner: seller,
         buyer_only_reduces: r.a !== 0, seller_only_reduces: r.b !== 0,
       } });
@@ -202,7 +204,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     }
     const route = frame.find((e) => e.tag === 161);
     const gate = logged.gate;
-    fill({ l, ordinal, op: "Trade", market, trader: takerOwner, portfolio: takerPfl, buys: takerBuys, qty, priceE6, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: takerOwner, portfolio: takerPfl, buys: takerBuys, qty, priceE6, bothReduce: traded[0].a !== 0 && traded[0].b !== 0, detail: {
       dex, via: "RiskController", rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: takerPfl, lp_portfolio: lpPfl, rc_pda: rcPda,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl, reduce_only: (rc.data[3] & 1) === 1, requested_qty: u64(rc.data, 8).toString(), limit_px_e6: u64(rc.data, 16).toString(),
       evt_fill_seen: logged.fill !== null, util_fee_bps: logged.fill ? logged.fill.utilFeeBps.toString() : null,
@@ -246,7 +248,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const wallet = c.seatWallet(seat, rc.programId, rcCfg, order.key);
     if (!wallet) return void refuse(`the wallet of seat ${seat} is not known (a trading key signed, no recorded transaction names the wallet, and the seat account was not read or is closed)`, { seat: { address: seat, rcProgram: rc.programId } });
     const { gate } = classifyRcFill(frame);
-    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: takerPfl, buys: takerBuys, qty, priceE6: price, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: takerPfl, buys: takerBuys, qty, priceE6: price, bothReduce: r.a !== 0 && r.b !== 0, detail: {
       dex, via: "FastFill", seat, rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: takerPfl, lp_portfolio: lpPfl, rc_pda: rcPda,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl, order_number: order.number.toString(), order_key: order.key, reduce_only: order.reduceOnly, requested_qty: order.qty.toString(), limit_px_e6: order.worst.toString(),
       evt_fill_seen: evt !== null, evt_gate: gate ? { w_after: gate.wAfter.toString(), n_cap: gate.nCap.toString(), rc_long: gate.rcLong.toString(), rc_short: gate.rcShort.toString() } : null,
@@ -277,7 +279,7 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     const takerBuys = taker.pfl === buyerPfl;
     const wallet = c.seatWallet(taker.seat, rc.programId, rcCfg, "");
     if (!wallet) return void refuse(`the wallet of seat ${taker.seat} is not known (no recorded transaction names the wallet, and the seat account was not read or is closed)`, { seat: { address: taker.seat, rcProgram: rc.programId } });
-    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: taker.pfl, buys: takerBuys, qty: r.qty, priceE6: r.price, liquidation: op === CLOSE_UNDER, detail: {
+    fill({ l, ordinal, op: "Trade", market, trader: wallet, portfolio: taker.pfl, buys: takerBuys, qty: r.qty, priceE6: r.price, bothReduce: r.a !== 0 && r.b !== 0, liquidation: op === CLOSE_UNDER, detail: {
       dex, via: name, seat: taker.seat, rc_program: rc.programId, rc_cfg: rcCfg, taker_buys: takerBuys, taker_portfolio: taker.pfl,
       long_portfolio: buyerPfl, short_portfolio: sellerPfl,
       // the other side's leg moved with no row of its own
@@ -326,8 +328,8 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
    * `unresolved_fill` beside it says so). The size is that of this reading, or of an earlier one of the same transaction: a node can answer with less of the log the next time.
    * Core logs nothing and the call names no side and no price, so both are null, always. Nothing is worked out from accounts that a node shows or from other transactions. It is no trade and counts in no volume.
    */
-  const closeRow = (l: Loc, n: number, x: { portfolio: string; market: string; trader: string; size: bigint | null; detail: Record<string, unknown> }): void => {
-    const leg = LIQ_LEG_BASE + l.ixIndex * 100 + n, size = x.size?.toString() ?? c.closeSize(leg, x.market);
+  const closeRow = (l: Loc, x: { leg: number; portfolio: string; market: string; trader: string; size: string | null; detail: Record<string, unknown> }): void => {
+    const { leg, size } = x;
     out.trades.push({
       slab_address: x.market,
       trader: x.trader,
@@ -337,16 +339,16 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       fee: 0,
       tx_signature: tx.signature,
       asset_index: 0,
-      leg_index: leg, // `n` counts through the whole transaction, so it needs no cap: a later call's numbers are all higher
+      leg_index: leg,
       is_liquidation: true,
       size_provenance: null,
       created_at: c.blockTime ?? undefined,
     });
-    c.event(l, "liquidation", { slab_address: x.market, actor: x.trader, subject: x.portfolio, amount: size, detail: { leg_index: leg, ...x.detail } }, FILL_INNER_BASE + n);
+    c.event(l, "liquidation", { slab_address: x.market, actor: x.trader, subject: x.portfolio, amount: size, detail: { leg_index: leg, ...x.detail } }, FILL_INNER_BASE + leg - LIQ_LEG_BASE - l.ixIndex * 100);
     if (size === null) c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size, or missing", false, { scope: { slab: x.market, portfolios: [x.portfolio] }, unknown: ["size"] });
   };
   /** a close that has no row: told, and no volume is missing by it */
-  const noRow = (l: Loc, reason: string, scope: { slab: string | null; portfolios: string[] }, seat?: { address: string; rcProgram: string }): void => c.unresolved(l, "Liquidate", reason, false, { scope, unknown: ["row"], ...(seat ? { seat } : {}) });
+  const noRow = (l: Loc, reason: string, scope: { slab: string | null; portfolios: string[] }, more: { seat?: { address: string; rcProgram: string }; proven?: { leg_index: number; size: string } } = {}): void => c.unresolved(l, "Liquidate", reason, false, { scope, unknown: ["row"], ...more });
 
   function liquidate(l: Loc): void {
     if (!c.shape(l, "Liquidate", 1, 3)) return;
@@ -357,14 +359,15 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     // somebody's own call names no wallet, and the portfolio's address can have had another owner before: told, never a row
     if (!rc) return void noRow(l, OWN_CALL, scope);
     const seat = closeSeats(rc)?.find((x) => x.pfl === portfolio)?.seat, wallet = seat ? c.seatWallet(seat, rc.programId, rc.accounts[0], "") : null;
-    if (!seat || !wallet || markets.length !== 1) {
-      return void noRow(l, !seat ? "CloseUnder names no seat for this portfolio" : !wallet ? `the wallet of seat ${seat} is not known` : "a Core Op 12 over several markets", scope, seat && !wallet ? { address: seat, rcProgram: rc.programId } : undefined);
-    }
+    if (!seat || markets.length !== 1) return void noRow(l, !seat ? "CloseUnder names no seat for this portfolio" : "a Core Op 12 over several markets", scope);
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
     // the controller writes one line for each seat, in the order of its calls: the k-th line is the k-th Core Op 12's
     const line = c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && programs.core.has(x.ix.programId) && x.ix.data[0] === l.ix.data[0]).indexOf(l)];
-    const size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty : null;
-    closeRow(l, n, { portfolio, market, trader: wallet, size, detail: { dex, mode: "broke", via: "CloseUnder", seat } });
+    // `n` counts through the whole transaction, so the row's number needs no cap: a later call's numbers are all higher
+    const leg = LIQ_LEG_BASE + l.ixIndex * 100 + n, size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty.toString() : c.closeSize(leg, market);
+    // without the wallet no row; a size that is proven is kept with what is told
+    if (!wallet) return void noRow(l, `the wallet of seat ${seat} is not known`, scope, { seat: { address: seat, rcProgram: rc.programId }, ...(size !== null ? { proven: { leg_index: leg, size } } : {}) });
+    closeRow(l, { leg, portfolio, market, trader: wallet, size, detail: { dex, mode: "broke", via: "CloseUnder", seat } });
   }
 
   /** a takeover names the loser's portfolio, not its wallet, and closes what Core works out, which can be less than was asked for: told, never a row */

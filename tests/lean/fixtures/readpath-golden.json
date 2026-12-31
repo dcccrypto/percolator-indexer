@@ -23,7 +23,7 @@
    },
    "meta": {
     "rows": 1,
-    "sha": "c75a60c144d85372"
+    "sha": "1fbc883e135869e5"
    }
   },
   "answers": {
@@ -70,7 +70,7 @@
   "tables": {
    "trades": {
     "rows": 8,
-    "sha": "1850a568cdf0bd80"
+    "sha": "e8cd606891f4f922"
    },
    "events": {
     "rows": 41,
@@ -89,8 +89,8 @@
     "sha": "cb7a935172533f78"
    },
    "meta": {
-    "rows": 1,
-    "sha": "c75a60c144d85372"
+    "rows": 3,
+    "sha": "18318d60749a907f"
    },
    "candles": {
     "rows": 5,
@@ -102,8 +102,8 @@
    }
   },
   "answers": {
-   "/lean/trades": "bf332fc35e4b44dc",
-   "/lean/trades?limit=3": "0fa41ebde98ec474",
+   "/lean/trades": "c9364c62ba2f666b",
+   "/lean/trades?limit=3": "3515d600c7c30e07",
    "/lean/markets": "8b8264983a78667c",
    "/lean/markets?limit=1": "928dca0d840a442f",
    "/lean/markets?since=0": "8b8264983a78667c",
@@ -111,12 +111,12 @@
    "/lean/events?limit=5": "181eee2c91421d5d",
    "/nope": "cb22d739e957eadd",
    "/lean/candles?market=x&secs=7": "9de69ceb4aaa5325",
-   "/lean/trades?trader=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ": "972b20597a2dca96",
-   "/lean/trades?trader=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW": "5d4927e2a32e44c1",
-   "/lean/trades?trader=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd": "8070bfe9095c42f9",
+   "/lean/trades?trader=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ": "5c4cdee79f6729b8",
+   "/lean/trades?trader=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW": "55a1df8afabcae1d",
+   "/lean/trades?trader=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd": "1134ed2eabb51698",
    "/lean/trades?trader=7BGky1JcjEzUQu4u1wzzj5bB4i1tmSTNeiyDNFg8pRxp": "7f1f32a5d12cea00",
-   "/lean/trades?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&limit=50": "e01d9977fece1bd7",
-   "/lean/trades?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&limit=50": "c51bf1a62025b6e2",
+   "/lean/trades?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&limit=50": "bebba9cae97321f8",
+   "/lean/trades?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&limit=50": "9839b4e84b2cb4b8",
    "/lean/trades?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&limit=50": "7f1f32a5d12cea00",
    "/lean/events?kind=collateral_deposit&limit=1000": "eb4fa1656b8ffd74",
    "/lean/events?kind=fill&limit=1000": "1551bebd4f7d026e",

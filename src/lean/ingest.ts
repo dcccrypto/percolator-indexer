@@ -97,20 +97,28 @@ export interface IngestOptions {
   extraStates?: (tx: LeanTx, first: LeanDecoded) => Promise<StateReader>;
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
-  /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier). */
+  /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier), unless `reached` says how far to go. */
   skip?: (signature: string) => boolean;
+  /** the slot up to which the caller has read this source whole (null = not at all): its listing is paged until it is older than that. For a caller that reads some sources more often than others: a skipped signature may then be known from another source. */
+  reached?: (source: string) => number | null;
+  /** the slot of the newest signature this source has shown before (null = none). Its listing holds that signature: one that ends above it came from a node that does not know the page's `before`, or not the source. The pass then throws ListingCut and records nothing. */
+  shown?: (source: string) => number | null;
+  /** every signature that the sources listed in this pass, before anything is read or recorded (not called when the listing was truncated): throws if it cannot be all */
+  onListed?: (signatures: ReadonlyMap<string, { slot: number; err: unknown }>, info: { covered: number; minSlot: number; maxSlot: number }) => void | Promise<void>;
+  /** a page was listed */
+  onPage?: () => void;
   /** stop the pass at the first fetch error (transactions are processed oldest first, so a later transaction is never recorded ahead of an earlier one that failed to load; the caller retries from there) */
   stopOnFetchError?: boolean;
   /** getTransaction calls kept in flight ahead of the transaction being recorded (default 1 = the old fetch-then-record loop). Recording stays strictly oldest first and one at a time; only the fetches overlap, so a pass over N transactions takes about N / fetchAhead round trips instead of N. */
   fetchAhead?: number;
-  /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature. Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
+  /** page through the whole listing (up to maxPages) instead of stopping at the first page that holds a `skip`ped signature (without effect where `reached` says how far to go). Needed when an earlier pass was cut short: its newest-first work would otherwise hide the older, unseen signatures. */
   pageToEnd?: boolean;
   /** if the listing was cut short by maxPages, process NOTHING and return truncated: a cut-short pass would record only the newest window and leave the older gap hidden under it. The caller then runs a pageToEnd pass. */
   abortIfTruncated?: boolean;
   /** a signature that failed on chain (nothing to decode): the caller can remember it so it is not listed again */
   onFailedOnChain?: (signature: string, slot: number) => void;
-  /** called for every decoded transaction (the CLI prints from here) */
-  onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number }) => void;
+  /** called for every decoded transaction (the CLI prints from here); `aside` = found through its market, so perhaps in no source's listing */
+  onDecoded?: (d: LeanDecoded, info: { signature: string; slot: number; aside?: true }) => void;
 }
 
 export interface IngestReport {
@@ -118,6 +126,8 @@ export interface IngestReport {
   signatures: string[];
   /** true when a source still had unseen signatures beyond `maxPages` pages (the pass did not reach what was ingested before) */
   truncated: boolean;
+  /** per source, the slot of its newest signature (0 = none): what `reached` may say next time when nothing was truncated and nothing failed */
+  listed: Map<string, number>;
   /** newest signature seen: pass it as `--since` next time */
   newest: string | null;
   failedOnChain: number;
@@ -144,6 +154,11 @@ const noState: StateReader = () => undefined;
 const WIND_DOWN_LOOKBACK = 100;
 
 /** One pass over the configured programs. Idempotent: every writer dedupes on its own key, so re-running a window changes nothing. */
+/** A listing that ended before it was back at what the same source had shown earlier: several nodes answer behind one address, and one of them is behind. */
+export class ListingCut extends Error {
+  constructor(readonly source: string, why: string) { super(`the listing of ${source} ${why}: a node that is behind`); }
+}
+
 export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const { rpc, programs } = opts;
   const { readMarket } = readersOf(programs.coreRules);
@@ -151,25 +166,34 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   const commitment = opts.commitment ?? "confirmed";
   const bySig = new Map<string, { slot: number; err: unknown }>();
   let truncated = false;
+  const lists: string[][] = [], listed = new Map<string, number>(); // each source's signatures, newest first
+  let covered = 0, minSlot = Infinity, maxSlot = 0;
   for (const program of opts.sourceAddresses ?? leanProgramIds(programs)) {
     let before: string | undefined;
+    const own: string[] = [], to = opts.reached?.(program) ?? null, shown = opts.shown?.(program) || 0;
+    let lowest = Infinity, reachedBottom = false;
+    lists.push(own); listed.set(program, 0);
     for (let page = 0; page < (opts.maxPages ?? 10); page++) {
       const cfg: Record<string, unknown> = { limit, commitment };
       if (before) cfg.before = before;
       if (opts.since) cfg.until = opts.since;
       const list = (await rpc("getSignaturesForAddress", [program, cfg])) as Array<{ signature: string; slot: number; err: unknown }>;
-      for (const s of list) bySig.set(s.signature, { slot: s.slot, err: s.err });
-      if (list.length < limit) break;
-      if (!opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
+      for (const s of list) { bySig.set(s.signature, { slot: s.slot, err: s.err }); own.push(s.signature); if (s.slot < minSlot) minSlot = s.slot; if (s.slot > maxSlot) maxSlot = s.slot; }
+      if (page === 0 && list.length) listed.set(program, list[0].slot);
+      if (list.length) lowest = list[list.length - 1].slot;
+      opts.onPage?.();
+      if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, `ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before`); reachedBottom = true; break; }
+      if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }
+    if (!reachedBottom && lowest < Infinity) covered = Math.max(covered, lowest);
   }
   // oldest first: a market is created before it is activated, a fill follows its market
-  // (getSignaturesForAddress lists newest first, also inside one slot: reverse before the stable sort by slot, so transactions of the same slot stay in execution order)
-  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
-  const ordered = [...bySig.entries()].reverse().sort((a, b) => a[1].slot - b[1].slot);
-  const report: IngestReport = { signatures: [], truncated: false, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (truncated && opts.abortIfTruncated) return { signatures: [], truncated: true, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
+  if (!truncated) await opts.onListed?.(bySig, { covered, minSlot, maxSlot });
+  const ordered = oldestFirst(bySig, lists);
+  const report: IngestReport = { signatures: [], truncated: false, listed, newest: null, failedOnChain: 0, foreignDexTxs: 0, ownerUnknownTxs: 0, provenForeignTxs: 0, ownerUnknown: [], fetchErrors: [], trades: 0, markets: 0, events: 0, lpVaultEvents: 0, marketStatus: 0, unresolved: [], written: [] };
   const lookbackDone = new Set<string>(); // markets whose lookback ran in this pass (a hit sets windDownSlot, so only misses matter)
   /** the newest successful StartWindDown of `market` before `before` (at most WIND_DOWN_LOOKBACK transactions of the market back; after a wind-down only clears and liquidations follow, so it is close): recorded like any other transaction */
   const recordEarlierWindDown = async (market: string, before: string, beforeSlot: number, headStates: StateReader): Promise<void> => {
@@ -190,7 +214,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const deps = { ...opts.deps!, positionContext: { ...own, ownsAccount: (k: string) => k === market || own.ownsAccount?.(k) === true } };
       const rec = await recordLeanTransaction(t, programs, (k) => (k === market ? headStates(k) : undefined), deps);
       accumulate(report, rec.decoded);
-      opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot });
+      opts.onDecoded?.(rec.decoded, { signature: s.signature, slot: t.slot, aside: true });
       return;
     }
   };
@@ -265,7 +289,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       }
       // a ClearDeadLeg not known to follow a StartWindDown: that StartWindDown may have been sent as its own transaction, which touches only the market and is never listed
       const clears = first.events.filter((e) => e.kind === "dead_leg_cleared" && (e.detail as { wind_down?: boolean }).wind_down === false).map((e) => e.slab_address).filter((x): x is string => !!x);
-      const need = [...new Set([...first.trades.filter((t) => (!t.is_liquidation || t.leg_index < 1000 /* a fill, not a position read from states */) && t.fee === 0).map((t) => t.slab_address), ...clears])];
+      const need = [...new Set([...first.trades.filter((t) => (!t.is_liquidation || t.leg_index < 1000 /* a fill, not a position read from states */) && (t.fee === null || t.fee === 0)).map((t) => t.slab_address), ...clears])];
       if (need.length) states = await headStates(rpc, need, commitment);
       const matchers = first.unresolved.map((u) => u.matcher).filter((x): x is NonNullable<typeof x> => !!x);
       if (matchers.length) states = overlay(states, await matcherPostStates(rpc, programs, matchers, { signature, slot: tx.slot }, commitment));
@@ -297,6 +321,32 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   }
   report.truncated = truncated;
   return report;
+}
+
+/**
+ * By slot; inside a slot, an order that every source's own listing agrees with (getSignaturesForAddress lists newest first, also inside one slot). The listings are read one after the other, so a signature
+ * of two sources may stand differently in them only when the chain forked in between: then the first source's order is taken. Two transactions that no source has in common have no known order.
+ */
+function oldestFirst<T extends { slot: number }>(bySig: ReadonlyMap<string, T>, lists: readonly (readonly string[])[]): [string, T][] {
+  const slots = new Map<number, string[]>(), shared = new Map<number, Set<string>[]>(); // per slot its signatures; where there are several: each source's own, oldest first
+  for (const [s, { slot }] of bySig) { const l = slots.get(slot); if (l) l.push(s); else slots.set(slot, [s]); }
+  lists.forEach((l, i) => { for (let j = l.length - 1; j >= 0; j--) {
+    const { slot } = bySig.get(l[j])!;
+    if (slots.get(slot)!.length < 2) continue;
+    const of = shared.get(slot) ?? lists.map(() => new Set<string>());
+    of[i].add(l[j]); shared.set(slot, of);
+  } });
+  const out: [string, T][] = [];
+  for (const slot of [...slots.keys()].sort((a, b) => a - b)) {
+    let of = (shared.get(slot) ?? [new Set(slots.get(slot))]).filter((l) => l.size);
+    while (of.length) {
+      const heads = of.map((l) => l.values().next().value!), next = heads.find((h) => of.every((l, i) => heads[i] === h || !l.has(h))) ?? heads[0];
+      for (const l of of) l.delete(next);
+      out.push([next, bySig.get(next)!]);
+      of = of.filter((l) => l.size);
+    }
+  }
+  return out;
 }
 
 function accumulate(rep: IngestReport, d: LeanDecoded): void {

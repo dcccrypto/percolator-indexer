@@ -9,7 +9,7 @@
  *   - websocket down or silent: the Launcher's signatures every 2 s, a full pass every `pollMs`, the accounts every 10 s.
  *   - every (re)connect runs a full pass and a sample at once.
  */
-import { ingestLean, type IngestReport, type RpcCall } from "./ingest.js";
+import { ingestLean, ListingCut, type IngestReport, type RpcCall } from "./ingest.js";
 import { LocalLeanStore } from "./local-store.js";
 import { MarketData, slotMsOf, type Account } from "./marketData.js";
 import { RwReqOff, u64 } from "./layout.js";
@@ -26,6 +26,10 @@ export interface SocketLike {
   onmessage: ((e: { data: unknown }) => void) | null;
 }
 
+/** The second look: a node may list a transaction late, when the mark is already past it. So every ten minutes a pass goes this much further back (20 minutes at 240 ms a slot; one page of 1000 for each 1000 signatures in there). */
+const LOOK_MS = 600_000, LOOK_SLOTS = 5000;
+/** in the place of a source: the listings of all of them taken together */
+const ALL = "all sources";
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
@@ -156,6 +160,12 @@ export class Indexer {
   /** the history counts as read up to now while the last pass is younger than this: longer than the safety pass, never under 5 minutes */
   get staleMs(): number { return Math.max(300_000, Math.round(this.safetyMs * 2.5)); }
   private lastAny = 0;
+  private lastLook = 0;
+  private deepLook = false;
+  /** the most pages a catch-up has listed since a pass ended: one that fails at the same place again and again is no progress */
+  private deepest = 0;
+  /** sources whose listing ended too early (ListingCut) */
+  private readonly cuts = new Map<string, { n: number; since: number }>();
   private lastPeek = 0;
   private lastSample = 0;
   private sampleNow = true;
@@ -184,10 +194,16 @@ export class Indexer {
     this.log = o.log ?? (() => {});
     this.env = o.env ?? {};
     this.rpc = (method, params) => { this.calls.push(this.now()); if (this.calls.length > 5000) this.calls.splice(0, 1000); return o.rpc(method, params); };
+    // a catch-up begun by a version without `unread` (a way back and forth between versions): it did not say how far back it must read, so to the end
+    const begun = o.store.getMeta("catchup"), unread = o.store.getMeta("unread");
+    if (begun !== null ? !begun.startsWith("marks ") : o.store.getMeta("named") !== null && unread === null) o.store.setMeta("unread", "0");
+    if (o.store.cutListings().length) { o.store.setMeta("unread", "0"); o.store.catchUp(); } // a listing that was taken although it was cut: tried whole again at each start
     const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
     this.behind = o.store.getMeta("catchup") !== null || o.store.getMeta("named") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
+    // A file from before the mark, or a source added since: listed whole once, for what may be missing in it. Not written down: the missing mark says it at the next start, too, and a version without marks can take the file back as it was.
+    if (o.store.getMeta("backfilled") !== null && o.sources.some((s) => this.listedTo(s) === null)) this.behind = true;
     const m = o.market;
     const slotMs = Number(o.store.getMeta("slotMs")); // the last measured one, so a restart while the chain does not answer is not back at the nominal value
     if (m && slotMs > 0) m.data.slotMs = slotMs;
@@ -209,14 +225,16 @@ export class Indexer {
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
   /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
   private get ahead() {
-    const d = this.o.store.deps(), cleared = this.o.store.db.prepare("SELECT 1 FROM trades WHERE tx_signature=? AND kind='wind_down_close' LIMIT 1");
-    return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => { if (!cleared.get(sig)) d.forgetCloses!(sig, now); } }; // a wind-down close that the pass has written already stays
+    const d = this.o.store.deps();
+    return { ...d, positionContext: { ...d.positionContext!, netPosition: () => null, ownerOfPortfolio: () => null }, forgetCloses: (sig: string, now: Parameters<NonNullable<typeof d.forgetCloses>>[1]) => d.forgetCloses!(sig, now, true) };
   }
+  /** The slot up to which `source` was read whole, by a pass that listed this source; null = none did. That a signature is known says nothing here: another source's pass may have read it. */
+  private listedTo(source: string): number | null { const s = this.o.store.getMeta(`listed:${source}`); return s === null ? null : Number(s); }
   /** one ingest pass over `sources`; `peek` = do not mark signatures as seen */
   async pass(sources: string[] = this.o.sources, peek = false): Promise<IngestReport | null> {
     const { store, programs, market } = this.o;
@@ -224,24 +242,79 @@ export class Indexer {
     this.lastAny = this.now();
     try {
       const first = store.getMeta("backfilled") === null, full = !peek && (first || this.behind); // behind: the last pass was cut short, so older unseen signatures may sit under seen ones
+      const look = whole && (this.deepLook || (!full && this.now() - this.lastLook >= LOOK_MS)), unread = Number(store.getMeta("unread") ?? Infinity);
+      const end = full && whole; // it ends a catch-up: nothing under it is looked for again
+      const bottom = end && sources.some((s) => this.listedTo(s) === null); // one of them is listed whole: so are all, or what is known could not be looked for in the listings (onListed)
+      const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
+      const fromStart = end && sources.every((s) => (to(s) ?? 0) <= 0); // taken now: the marks move with this pass
+      let pages = 0;
       let found = 0;
+      let droppedHighSlot = -1;
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 300) : peek ? 1 : 40, pageToEnd: full, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
+        reached: to,
+        shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
+        onListed: async (signatures, { covered, minSlot, maxSlot }) => { // `shown` knows only how far a source once went; what is known below that must be in the listings, too, or one of them was cut (or a confirmed block was dropped)
+          if (!whole) return;
+          for (const [sig, info] of signatures) {
+            const prevSlot = store.seenSlot(sig);
+            if (prevSlot !== null && prevSlot > 0 && prevSlot !== info.slot && (await this.notInChain(sig, prevSlot))) { // one listing that names another slot is no proof either
+              store.dropTransaction(sig);
+              market?.data.dropSlot(prevSlot);
+              this.log(`dropped block: re-indexing ${sig} (slot ${prevSlot} -> ${info.slot})`);
+            }
+          }
+          const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
+          const missing = store.unlistedRows(signatures, floor);
+          if (!missing.length) { this.cuts.delete(ALL); return; } // nothing known is lacking: short listings between good ones do not add up
+          const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
+          // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
+          const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
+          if (!canBeDropped) {
+            if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+            return;
+          }
+          for (const m of missing) if (!(await this.notInChain(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
+            if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+            this.log(`ALARM ${missing.length} known signature(s) are not listed and the chain does not show them dropped: kept`);
+            return;
+          }
+          for (const m of missing) {
+            store.dropTransaction(m.signature);
+            market?.data.dropSlot(m.slot);
+            droppedHighSlot = Math.max(droppedHighSlot, m.slot);
+            this.log(`dropped block: purged ${m.signature} at slot ${m.slot}`);
+          }
+          this.cuts.delete(ALL);
+        },
+        onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
-          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
         } });
       if (peek) { this.readWaiting(); return r; }
+      if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) {
+        const cur = this.listedTo(source);
+        if (slot > (cur ?? -1) || (cur !== null && droppedHighSlot >= cur && slot < cur)) store.setMeta(`listed:${source}`, String(slot));
+      }
       // a cut-short steady pass recorded nothing (abortIfTruncated): the next pass is a full one. A full pass ends the catch-up only when it ran clean to the end of the listing.
-      if (!full && r.truncated) { this.behind = true; store.setMeta("catchup", new Date().toISOString()); }
+      if (!full && r.truncated) {
+        if (look && sources.every((s) => (r.listed.get(s) ?? 0) - (this.listedTo(s) ?? 0) <= LOOK_SLOTS)) this.deepLook = true;
+        this.behind = true; store.catchUp();
+      }
+      if (look && !r.truncated && !r.fetchErrors.length) { this.lastLook = this.now(); this.deepLook = false; await this.askOwed(); }
+      this.deepest = 0;
+      let cut = false;
+      for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        store.deleteMeta("catchup");
+        if (!cut) { if (fromStart) for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
+        store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
       }
@@ -251,23 +324,54 @@ export class Indexer {
       for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
-    } catch (e) { this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
+    } catch (e) { if (e instanceof ListingCut) { const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() }); }
+      this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
   }
 
-  /** the wallet of a seat became known: the transactions that were told as unknown for want of it are unseen again (rememberSeats), and only a full pass reaches them */
+  /** one that the node hands out again is unseen, and a full pass reads it in its place */
+  private async askOwed(): Promise<void> {
+    for (const sig of this.o.store.owed()) {
+      let tx: unknown;
+      try { tx = await this.rpc("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]); } catch { continue; }
+      if (tx) this.o.store.readAgain(sig);
+    }
+  }
+
+  /**
+   * The finalized chain does not hold `signature` at `slot`: the block of that slot lacks it, or the first block after the slot names a parent below it (the chain passed over the slot).
+   * A `null` from getTransaction shows neither: a node that is behind, or lost a piece of its history, answers it, too. A block names its parent also on such a node. No answer, or an error, shows nothing.
+   */
+  private async notInChain(signature: string, slot: number): Promise<boolean> {
+    try {
+      const [first] = (await this.rpc("getBlocks", [slot, slot + 500, { commitment: "finalized" }])) as number[];
+      if (first === undefined) return false; // not finalized that far yet, or this node is behind
+      const block = (await this.rpc("getBlock", [first, { commitment: "finalized", transactionDetails: first === slot ? "signatures" : "none", rewards: false, maxSupportedTransactionVersion: 1 }])) as { parentSlot?: number; signatures?: string[] } | null;
+      if (first === slot) return Array.isArray(block?.signatures) && !block.signatures.includes(signature);
+      return typeof block?.parentSlot === "number" && block.parentSlot < slot;
+    } catch { return false; }
+  }
+
+  /** something came that an earlier transaction waited for, the wallet of a seat (rememberSeats) or what a dead-leg clear is worked out from (insertLeanEvents): those transactions are unseen again, and only a full pass reaches them */
   private readWaiting(): void {
     const { store } = this.o; if (store.getMeta("named") === null) return;
-    store.setMeta("catchup", new Date().toISOString()); store.deleteMeta("named"); this.behind = true;
+    store.catchUp(); store.deleteMeta("named"); this.behind = true;
   }
+
+  /** as for a transaction: after BOTH this many passes AND this much time */
+  private get patience() { return { fails: Number(this.env.LEAN_MAX_FETCH_FAILS ?? 20), ms: Number(this.env.LEAN_GIVE_UP_MS ?? 600_000) }; }
+  private givenUp(source: string): boolean { const c = this.cuts.get(source), p = this.patience; return !!c && c.n >= p.fails && this.now() - c.since >= p.ms; }
 
   private fetchFailed(f: { signature: string; error: string }): void {
     const { store } = this.o;
-    const giveUpMs = Number(this.env.LEAN_GIVE_UP_MS ?? 600_000); // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
-    const maxFails = Number(this.env.LEAN_MAX_FETCH_FAILS ?? 20);
+    const { fails: maxFails, ms: giveUpMs } = this.patience; // gives up only after BOTH N passes AND this much wall-clock time (a catch-up pass repeats every second)
     const prev = this.failures.get(f.signature), n = (prev?.n ?? 0) + 1, since = prev?.since ?? this.now();
     this.failures.set(f.signature, { n, since });
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);
-    if (n >= maxFails && this.now() - since >= giveUpMs) {
+    // one that is on record and was only to be read again: newer ones do not wait for it for long. It is owed, not given up: asked for again with each second look (askOwed)
+    const owed = store.getMeta(`owed:${f.signature}`) !== null; // let go before: it had its passes
+    if (owed || (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature))) {
+      store.markSeen(f.signature, 0); store.setMeta(`owed:${f.signature}`, f.error.slice(0, 200)); this.failures.delete(f.signature); this.log(`ALARM ${f.signature} is not read again after ${n} passes, asked for again later: ${f.error.slice(0, 120)}`);
+    } else if (n >= maxFails && this.now() - since >= giveUpMs) {
       store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); store.setMeta("lastSkip", String(this.now())); this.failures.delete(f.signature);
       this.log(`ALARM gave up on ${f.signature} after ${n} passes: ${f.error.slice(0, 120)}`);
     }
@@ -327,8 +431,8 @@ export class Indexer {
     for (const u of first.unresolved) {
       const a = u.matcher;
       if (!a || !this.o.programs.propAmm?.has(a.program)) continue;
-      const was = data.matcherWrite(a.ctx, u64(a.request, RwReqOff.number));
-      const answer = was && propAmmAnswer(was, a.request); // recomputed from the request and the settings of that write
+      // The write that answered this request: its quotes are what its own settings make of the request. Settings changed since then keep number and quotes, so they do not fit any more, and are not the fill's.
+      const answer = data.matcherWrites(a.ctx, u64(a.request, RwReqOff.number)).find((w) => { const again = propAmmAnswer(w, a.request); return !!again && Buffer.compare(again, w) === 0; });
       if (answer) answers.set(a.ctx, answer);
     }
     return (k) => (answers.has(k) ? { post: answers.get(k) } : undefined);

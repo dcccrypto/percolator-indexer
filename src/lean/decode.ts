@@ -377,7 +377,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown"> = {}) =>
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown" | "proven"> = {}) =>
     out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
@@ -989,7 +989,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const a = rw ? [dexKey ?? "", l.ix.accounts[0], l.ix.accounts[1]] : l.ix.accounts;
     const pre = readPortfolio(snap(a[2]).pre);
     const post = readPortfolio(snap(a[2]).post);
-    const units = coreWords(l)?.[1]; // rewrite-v1 logs the units it cleared
+    const kept = ctx?.clearedUnits?.(tx.signature, a[2], a[1]);
+    const units = coreWords(l)?.[1] ?? (kept != null ? BigInt(kept) : undefined); // rewrite-v1 logs the units it cleared; a later reading of the same transaction can come without the log
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
@@ -1025,7 +1026,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       subject: a[2],
       actor: owner,
       amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
-      detail: { dex: a[0], side, wind_down: windDown, ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
+      detail: { dex: a[0], side, wind_down: windDown, ...(units !== undefined ? { units: units.toString() } : {}), ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
     });
     if (windDown && size !== null && side !== null && owner) {
       out.trades.push({
@@ -1186,8 +1187,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
       return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
     }
-    // From the upgrade on (percolator-lean #406) both sides of this call count in K units, 10,000 per price unit. The bytes do not say which.
-    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? Infinity) ? fundE6 : fundE6 * K_SCALE;
+    // From the upgrade on (percolator-lean #406) — and always under rewrite-v1 (NewPrice.lean) — both sides of this call count in K units, 10,000 per price unit.
+    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? (rw ? 0 : Infinity)) ? fundE6 : fundE6 * K_SCALE;
     const units = (k: bigint): string => (k % K_SCALE === 0n ? `${k / K_SCALE}` : `${k / K_SCALE}.${(k % K_SCALE).toString().padStart(4, "0").replace(/0+$/, "")}`);
     event(l, "relay_crank", {
       slab_address: market,
@@ -1394,6 +1395,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
+  // Multi-market instructions can produce several unresolved_fill markers for one (ix_index, inner_index): disambiguate inner_index so none collide on the lean_events PK.
+  const usedUnresolved = new Set<string>();
+  let unresolvedSeq = 0;
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
     // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
@@ -1402,16 +1406,19 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const ac = x?.ix.accounts ?? [];
     const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
     const pfl = scope.pfl.filter((p): p is string => !!p);
+    let inner = u.innerIndex;
+    while (usedUnresolved.has(`${u.ixIndex}:${inner}`)) inner = 3 * FILL_INNER_BASE + unresolvedSeq++;
+    usedUnresolved.add(`${u.ixIndex}:${inner}`);
     out.events.push({
       signature: tx.signature,
       ix_index: u.ixIndex,
-      inner_index: u.innerIndex,
+      inner_index: inner,
       kind: "unresolved_fill",
       slab_address: scope.slab ?? null,
       actor: null,
       subject: null,
       amount: null,
-      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}) },
+      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}), ...(u.proven ? { proven: u.proven } : {}) },
       slot: tx.slot,
       block_time: blockTime,
     });

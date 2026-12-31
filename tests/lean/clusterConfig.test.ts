@@ -184,12 +184,15 @@ describe("service process: fails closed before anything is read or written", () 
     expect(r.code).toBe(1); expect(r.out).toMatch(/belongs to another cluster/);
   }, 20_000);
   it("a database that another decoder wrote is refused with one sentence, exit code 1, and stays as it is; the same start with a new file runs, and runs again", async () => {
-    const d = dir(), node = await fakeNode(GENESIS.devnet), env = { LEAN_RPC_URL: node.url, LEAN_RPC_FALLBACKS: "off" }, file = path.join(d, "idx.sqlite"), old = new DatabaseSync(file);
+    const node = await fakeNode(GENESIS.devnet), env = { LEAN_RPC_URL: node.url, LEAN_RPC_FALLBACKS: "off" };
+    for (const d of [dir(), path.join(dir(), "d".repeat(200))]) { // the advice stands last, and a long path does not cut it off
+    fs.mkdirSync(d, { recursive: true }); const file = path.join(d, "idx.sqlite"), old = new DatabaseSync(file);
     old.exec(`PRAGMA journal_mode=WAL; BEGIN; ${fs.readFileSync(path.join(__dirname, "fixtures/older-file.sql"), "utf8")} COMMIT;`); old.close();
     const before = fs.readFileSync(file), r = await runService(DEV, env, d);
     expect(r.code).toBe(1); expect(r.out).not.toMatch(/lean indexer on/);
     expect(r.out.match(/^FATAL.*$/gm)).toEqual([expect.stringMatching(/^FATAL refusing the --db file, nothing was touched \(it does not carry this version's mark: .*\): give a new path, the history is read again from the chain$/)]);
     expect(fs.readFileSync(file).equals(before)).toBe(true); expect(fs.readdirSync(d).sort()).toEqual(["idx.sqlite", "stack.json"]);
+    }
     const fresh = dir(); for (let i = 0; i < 2; i++) { const s = await runService(DEV, env, fresh); expect(s.code).toBe(0); expect(s.out).toMatch(/lean indexer on/); }
     node.close();
   }, 30_000);
