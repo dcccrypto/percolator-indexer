@@ -6,6 +6,7 @@
  * And once more in #597: the table `meta` has one row more, the mark of the decoder that made the file (local-store.ts, `DECODER`). No other table and no answer moved.
  * And in the change after #597: `meta` has one row more per source, up to which slot it was read (live.ts, `listed:`). No other table and no answer moved.
  * And in #601: under rewrite-v1, a fill whose fee could not be attributed writes `trades.fee: null` (matching `fee_atoms: null`) instead of 0. Only `rewrite-world` trades moved.
+ * With the repairs after #597 the mark is another one; again nothing else moved.
  * A change that moves a row or an answer on purpose must regenerate the file in the same commit and say why.
  */
 import fs from "node:fs";

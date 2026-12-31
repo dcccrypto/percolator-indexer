@@ -50,7 +50,7 @@ export interface RewriteContext {
   out: LeanDecoded;
   snap: (key: string | undefined) => AccountSnap;
   shape: (l: Loc, name: string, minData: number, minAccounts: number) => boolean;
-  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown">) => void;
+  unresolved: (l: Loc, op: string, reason: string, rowWritten?: boolean, extra?: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown" | "proven">) => void;
   event: (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex?: number) => void;
   feeOf: (market: string) => { atoms: bigint | null; why: string | null };
   coreWords: (l: Loc) => bigint[] | null;
@@ -328,8 +328,8 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
    * `unresolved_fill` beside it says so). The size is that of this reading, or of an earlier one of the same transaction: a node can answer with less of the log the next time.
    * Core logs nothing and the call names no side and no price, so both are null, always. Nothing is worked out from accounts that a node shows or from other transactions. It is no trade and counts in no volume.
    */
-  const closeRow = (l: Loc, n: number, x: { portfolio: string; market: string; trader: string; size: bigint | null; detail: Record<string, unknown> }): void => {
-    const leg = LIQ_LEG_BASE + l.ixIndex * 100 + n, size = x.size?.toString() ?? c.closeSize(leg, x.market);
+  const closeRow = (l: Loc, x: { leg: number; portfolio: string; market: string; trader: string; size: string | null; detail: Record<string, unknown> }): void => {
+    const { leg, size } = x;
     out.trades.push({
       slab_address: x.market,
       trader: x.trader,
@@ -339,16 +339,16 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
       fee: 0,
       tx_signature: tx.signature,
       asset_index: 0,
-      leg_index: leg, // `n` counts through the whole transaction, so it needs no cap: a later call's numbers are all higher
+      leg_index: leg,
       is_liquidation: true,
       size_provenance: null,
       created_at: c.blockTime ?? undefined,
     });
-    c.event(l, "liquidation", { slab_address: x.market, actor: x.trader, subject: x.portfolio, amount: size, detail: { leg_index: leg, ...x.detail } }, FILL_INNER_BASE + n);
+    c.event(l, "liquidation", { slab_address: x.market, actor: x.trader, subject: x.portfolio, amount: size, detail: { leg_index: leg, ...x.detail } }, FILL_INNER_BASE + leg - LIQ_LEG_BASE - l.ixIndex * 100);
     if (size === null) c.unresolved(l, "Liquidate", "the log is cut before the controller's line with the size, or missing", false, { scope: { slab: x.market, portfolios: [x.portfolio] }, unknown: ["size"] });
   };
   /** a close that has no row: told, and no volume is missing by it */
-  const noRow = (l: Loc, reason: string, scope: { slab: string | null; portfolios: string[] }, seat?: { address: string; rcProgram: string }): void => c.unresolved(l, "Liquidate", reason, false, { scope, unknown: ["row"], ...(seat ? { seat } : {}) });
+  const noRow = (l: Loc, reason: string, scope: { slab: string | null; portfolios: string[] }, more: { seat?: { address: string; rcProgram: string }; proven?: { leg_index: number; size: string } } = {}): void => c.unresolved(l, "Liquidate", reason, false, { scope, unknown: ["row"], ...more });
 
   function liquidate(l: Loc): void {
     if (!c.shape(l, "Liquidate", 1, 3)) return;
@@ -359,14 +359,15 @@ export function rewriteCoreHandlers(c: RewriteContext): (l: Loc) => boolean {
     // somebody's own call names no wallet, and the portfolio's address can have had another owner before: told, never a row
     if (!rc) return void noRow(l, OWN_CALL, scope);
     const seat = closeSeats(rc)?.find((x) => x.pfl === portfolio)?.seat, wallet = seat ? c.seatWallet(seat, rc.programId, rc.accounts[0], "") : null;
-    if (!seat || !wallet || markets.length !== 1) {
-      return void noRow(l, !seat ? "CloseUnder names no seat for this portfolio" : !wallet ? `the wallet of seat ${seat} is not known` : "a Core Op 12 over several markets", scope, seat && !wallet ? { address: seat, rcProgram: rc.programId } : undefined);
-    }
+    if (!seat || markets.length !== 1) return void noRow(l, !seat ? "CloseUnder names no seat for this portfolio" : "a Core Op 12 over several markets", scope);
     const first8 = Buffer.from(new PublicKey(portfolio).toBytes()).readBigUInt64LE(0);
     // the controller writes one line for each seat, in the order of its calls: the k-th line is the k-th Core Op 12's
     const line = c.frameEvents(c.locs.find((x) => x.ix === rc)!).filter((e) => e.name === "EVT_UNDER" && e.fields.how === 2n)[c.locs.filter((x) => x.parent === rc && programs.core.has(x.ix.programId) && x.ix.data[0] === l.ix.data[0]).indexOf(l)];
-    const size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty : null;
-    closeRow(l, n, { portfolio, market, trader: wallet, size, detail: { dex, mode: "broke", via: "CloseUnder", seat } });
+    // `n` counts through the whole transaction, so the row's number needs no cap: a later call's numbers are all higher
+    const leg = LIQ_LEG_BASE + l.ixIndex * 100 + n, size = line && line.fields.portfolio === first8 && line.fields.qty > 0n ? line.fields.qty.toString() : c.closeSize(leg, market);
+    // without the wallet no row; a size that is proven is kept with what is told
+    if (!wallet) return void noRow(l, `the wallet of seat ${seat} is not known`, scope, { seat: { address: seat, rcProgram: rc.programId }, ...(size !== null ? { proven: { leg_index: leg, size } } : {}) });
+    closeRow(l, { leg, portfolio, market, trader: wallet, size, detail: { dex, mode: "broke", via: "CloseUnder", seat } });
   }
 
   /** a takeover names the loser's portfolio, not its wallet, and closes what Core works out, which can be less than was asked for: told, never a row */

@@ -540,4 +540,240 @@ describe("one transaction read twice, late, or in another order", () => {
     await ixer.pass();
     expect(rows()).toEqual([{ trader: A.wallet }]);
   });
+
+  it("the first owner's own second opening comes late, and somebody else opened the address after the clear: the clear keeps its row", async () => {
+    const w = makeWorld({ complete: true });
+    const A = mkSeat(), B = { ...mkSeat(), pfl: A.pfl };
+    windDown(w); bought(w, A, "300");
+    w.land([openSeatTx(A)], null);
+    const again = w.land([openSeatTx(A)], null);
+    const { sig } = w.land([{ top: ix(F.core, [MARKET, A.pfl], [13], 1) }], null, [F.dex]);
+    w.land([openSeatTx(B)], null);
+    w.hidden.add(again.sig);
+    const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader, size FROM trades WHERE tx_signature=?").all(sig);
+    await ixer.pass();
+    expect(rows()).toEqual([{ trader: A.wallet, size: "300" }]);
+    w.hidden.delete(again.sig);
+    w.txs.push(...w.txs.splice(1, 1)); // the listing has it on top
+    await ixer.pass();
+    expect(w.store.db.prepare("SELECT COUNT(*) c FROM lean_events WHERE kind='portfolio_open' AND subject=?").get(A.pfl)).toEqual({ c: 3 });
+    expect(rows()).toEqual([{ trader: A.wallet, size: "300" }]);
+  });
+
+  // round 8 of the review
+  const broke = (s: Seat[], sizes: bigint[]) => [`Program ${F.riskController} invoke [1]`, ...s.flatMap((x, i) => [`Program ${F.core} invoke [2]`, `Program ${F.core} success`, evtUnder(x, 2, sizes[i])]), `Program ${F.riskController} success`];
+  const says = (w: ReturnType<typeof makeWorld>, sig: string) => ({
+    rows: w.store.db.prepare("SELECT trader, size FROM trades WHERE tx_signature=? ORDER BY leg_index").all(sig),
+    events: (w.store.db.prepare("SELECT amount FROM lean_events WHERE signature=? AND kind='liquidation' ORDER BY inner_index").all(sig) as { amount: string | null }[]).map((e) => e.amount),
+    told: (w.store.db.prepare("SELECT json_extract(row,'$.detail.unknown') u FROM lean_events WHERE signature=? AND kind='unresolved_fill' ORDER BY inner_index").all(sig) as { u: string }[]).map((e) => e.u),
+  });
+
+  it("a size that is proven while the seat's wallet is not known yet stays, whatever the later answers have: in a pass, in a peek, in a new file", async () => {
+    for (const [how, complete] of [["pass", true], ["peek", true], ["peek", false]] as const) {
+      const w = makeWorld({ complete }), A = mkSeat(), open = w.land([openSeatTx(A)], null);
+      const { sig } = w.land([{ top: over(22, [A]), inner: [core12(A)] }], broke([A], [500n]), [LAUNCHER]);
+      w.logOverrides.set(sig, (c, orig) => (c === 0 ? orig : ["Log truncated"]));
+      const ixer = w.makeIndexer();
+      if (how === "pass") { w.hidden.add(open.sig); await ixer.pass(); await w.makeIndexer().pass(); } else await ixer.pass([LAUNCHER], true);
+      expect(says(w, sig)).toEqual({ rows: [], events: [], told: ['["row"]'] });
+      w.hidden.clear();
+      const again = w.makeIndexer(); for (let i = 0; i < 3; i++) await again.pass();
+      expect(says(w, sig)).toEqual({ rows: [{ trader: A.wallet, size: "500" }], events: ["500"], told: [] });
+    }
+  });
+
+  const windDownTx = () => ({ top: ix(F.core, [MARKET, key()], [14], 1) }), clearTx = (s: Seat) => ({ top: ix(F.core, [MARKET, s.pfl], [13], 1) });
+  it("a dead-leg clear whose opening, or a trade before it, was left out by the listing: it is read again when that comes, and is as in a new file", async () => {
+    for (const late of ["opening", "trade", "none"]) {
+      const w = makeWorld({ complete: true }), A = mkSeat();
+      event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+      const open = w.land([openSeatTx(A)], null);
+      w.land([{ top: settle(A), inner: [vsPool(A, true, 300n)] }], null);
+      const more = w.land([{ top: settle(A), inner: [vsPool(A, true, 200n)] }], null);
+      w.land([windDownTx()], null, [F.dex]);
+      const { sig } = w.land([clearTx(A)], null, [F.dex]);
+      if (late !== "none") w.hidden.add(late === "opening" ? open.sig : more.sig);
+      const ixer = w.makeIndexer();
+      await ixer.pass();
+      if (late !== "none") expect(w.store.db.prepare("SELECT size FROM trades WHERE tx_signature=?").all(sig)).not.toEqual([{ size: "500" }]);
+      w.hidden.clear(); await ixer.pass();
+      if (late !== "none") expect(ixer.complete()).toBe(false);
+      await w.makeIndexer().pass(); await ixer.pass();
+      expect(w.store.db.prepare("SELECT trader, size, closed FROM (SELECT trader, size, json_extract(row,'$.closed_side') closed FROM trades WHERE tx_signature=?)").all(sig), late).toEqual([{ trader: A.wallet, size: "500", closed: "long" }]);
+      expect(ixer.complete()).toBe(true);
+    }
+  });
+
+  it("a clear that is read again is reached also when it lies more than a page under the mark: the catch-up reads back to it", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat();
+    event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    const open = w.land([openSeatTx(A)], null);
+    w.land([{ top: settle(A), inner: [vsPool(A, true, 300n)] }], null);
+    const more = w.land([{ top: settle(A), inner: [vsPool(A, true, 200n)] }], null);
+    w.land([windDownTx()], null, [F.dex]);
+    const { sig } = w.land([clearTx(A)], null, [F.dex]);
+    for (let i = 0; i < 1100; i++) w.land([], null, [F.dex]); // more than one page of newer ones on the clear's source
+    w.hidden.add(more.sig);
+    await w.makeIndexer().pass();
+    w.hidden.clear();
+    const ixer = w.makeIndexer();
+    await ixer.pass([F.riskController]); // one source alone, as after a push: it finds the late fill, not the clear, which is to be read again
+    expect(w.store.seen(sig)).toBe(false);
+    await ixer.pass();
+    expect(w.store.db.prepare("SELECT trader, size FROM trades WHERE tx_signature=?").all(sig)).toEqual([{ trader: A.wallet, size: "500" }]);
+    expect(ixer.complete()).toBe(true);
+  }, 60_000);
+
+  it("whichever one transaction the listing leaves out until later: the clear ends as in a file that read all in time", async () => {
+    const two = (a: string) => ({ top: ix(F.core, [F.dex, a, MARKET, MARKET2], [12], 1) });
+    const ends: Record<string, unknown[]> = { "none": [[true, "200", "short"]], "a broke seat's close": [], "a call over two markets": [], "an earlier clear": [[true, "500", "short"]], "a fill in the clear's slot": [] };
+    for (const extra of Object.keys(ends)) for (const known of [false, true]) {
+      const life = async (left: number | null) => {
+        const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+        if (known) w.store.deps().rememberSeats!([A, B]); // then a fill has its row without the opening
+        const all = [w.land([openSeatTx(A)], null), w.land([openSeatTx(B)], null), w.land([{ top: settle(A), inner: [vsPool(A, true, 300n)] }], null)];
+        if (extra === "an earlier clear") all.push(w.land([clearTx(A)], null, [F.dex]));
+        const sold = w.land([{ top: settle(A), inner: [vsPool(A, false, 500n)] }], null); all.push(sold);
+        if (extra === "a broke seat's close") all.push(w.land([{ top: over(22, [B]), inner: [core12(B)] }], broke([B], [700n]))); else if (extra === "a call over two markets") all.push(w.land([two(key())], null));
+        all.push(w.land([windDownTx()], null, [F.dex])); const { sig, slot } = w.land([clearTx(A)], null, [F.dex]);
+        if (extra === "a fill in the clear's slot") { const t = w.txs.find((x) => x.sig === sold.sig)!; t.slot = t.resp.slot = slot; w.txs.splice(w.txs.indexOf(t), 1); w.txs.splice(w.txs.length - 1, 0, t); }
+        if (left !== null) w.hidden.add(all[left].sig);
+        const ixer = w.makeIndexer(); await ixer.pass(); w.hidden.clear(); let n = 0; do { await ixer.pass(); n++; } while (!ixer.complete() && n < 6);
+        expect(ixer.complete()).toBe(true);
+        return { count: all.length, end: (w.store.db.prepare("SELECT trader, size, json_extract(row,'$.closed_side') side FROM trades WHERE tx_signature=?").all(sig) as { trader: string; size: string; side: string }[]).map((x) => [x.trader === A.wallet, x.size, x.side]) };
+      };
+      const whole = await life(null); expect(whole.end, extra).toEqual(ends[extra]);
+      for (let i = 0; i < whole.count; i++) expect((await life(i)).end, `${extra}, ${i} left out, wallets known before: ${known}`).toEqual(whole.end);
+    }
+  });
+
+  it("random histories with clears, any of their transactions listed late, read in passes and peeks: the end is that of a new file", async () => {
+    let rowsSeen = 0;
+    for (let seed = 1; seed <= Number(process.env.CLEAR_LIVES ?? 60); seed++) {
+      let x = seed * 2654435761; const dice = (n: number) => { x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) >>> 0; x = (x + 0x9e3779b9) >>> 0; return ((x ^ (x >>> 13)) >>> 0) % n; };
+      const w = makeWorld({ complete: true }), one = [mkSeat(), mkSeat(), mkSeat()], again = { ...mkSeat(), pfl: one[0].pfl }, seats = [...one, again], pos = new Map<string, bigint>();
+      const born = () => { for (const m of [MARKET, MARKET2]) event(w, `mc_${m}`, "market_created", m, null, null, null, S0 - 10); };
+      born(); for (const s of one) w.land([openSeatTx(s)], null, dice(3) ? [] : [LAUNCHER]);
+      const clears: string[] = [], down = 6 + dice(8), end = down + 2 + dice(6);
+      for (let i = 0; i < end; i++) {
+        const s = seats[dice(i > 3 ? 4 : 3)], at = pos.get(s.pfl) ?? 0n, near = dice(4) ? [] : [LAUNCHER];
+        if (i === down) w.land([windDownTx()], null, [F.dex]);
+        else if (dice(9) === 0) w.land([openSeatTx(dice(2) ? s : again)], null, near);
+        else if (i > down || dice(7) === 0) { clears.push(w.land([clearTx(s)], dice(2) && at !== 0n ? [`Program ${F.core} invoke [1]`, `Program log: 0xd, 0x0, 0x${(at < 0n ? -at : at).toString(16)}, 0x0, 0x0`, `Program ${F.core} success`] : null, [F.dex, ...near]).sig); pos.set(s.pfl, 0n); }
+        else if (dice(12) === 0) { w.land([{ top: over(22, [s]), inner: [core12(s)] }], dice(2) ? broke([s], [at < 0n ? -at : at || 5n]) : null, near); pos.set(s.pfl, 0n); }
+        else { const q = BigInt(1 + dice(9)) * 10n, buys = !!dice(2); w.land([{ top: settle(s), inner: [vsPool(s, buys, q)] }], null, near); pos.set(s.pfl, at + (buys ? q : -q)); }
+      }
+      const all = [...w.txs]; w.txs.length = 0; const late = new Set(all.filter(() => dice(4) === 0).map((t) => t.sig));
+      let ixer = w.makeIndexer(); const pass = async () => { if (dice(3) === 0) await ixer.pass([LAUNCHER], true); if (dice(5) === 0) ixer = w.makeIndexer(); await ixer.pass(); };
+      for (const t of all) { w.txs.push(t); if (late.has(t.sig)) w.hidden.add(t.sig); if (dice(2)) await pass(); if (dice(6) === 0) for (const h of [...w.hidden]) if (dice(2)) w.hidden.delete(h); }
+      w.hidden.clear(); let n = 0; do { await ixer.pass(); n++; } while (n < 3 || (!ixer.complete() && n < 20));
+      const says = () => clears.map((sig) => [w.store.db.prepare("SELECT trader, size, json_extract(row,'$.closed_side') side FROM trades WHERE tx_signature=?").all(sig), w.store.db.prepare("SELECT actor, amount FROM lean_events WHERE signature=? AND kind='dead_leg_cleared'").all(sig)]);
+      const got = says(); expect(ixer.complete(), `seed ${seed}`).toBe(true);
+      w.store.db.exec("DELETE FROM trades; DELETE FROM lean_events; DELETE FROM seen; DELETE FROM seats; DELETE FROM meta"); born();
+      const fresh = w.makeIndexer(); for (let i = 0; i < 4; i++) await fresh.pass();
+      const want = says(); rowsSeen += want.filter(([r]) => (r as unknown[]).length).length; expect(got, `seed ${seed}`).toEqual(want);
+    }
+    expect(rowsSeen).toBeGreaterThan(20);
+  }, 120_000);
+
+  it("a late opening while the list leaves the clears out: a row that is not proven any more goes at once, the others stay", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(), other = { ...mkSeat(), pfl: B.pfl }, after = { ...mkSeat(), pfl: A.pfl };
+    w.store.deps().rememberSeats!([A, B]); windDown(w);
+    for (const s of [A, B]) { bought(w, s, "300"); event(w, `op_${s.pfl}`, "portfolio_open", null, s.seat, s.pfl, null, S0 - 10); }
+    const late = [w.land([openSeatTx(other)], null), w.land([openSeatTx(A)], null)]; for (const t of late) w.hidden.add(t.sig);
+    const { sig } = w.land([{ top: ix(key(), [MARKET, A.pfl, B.pfl], [1], 1), inner: [ix(F.core, [MARKET, A.pfl], [13], 2), ix(F.core, [MARKET, B.pfl], [13], 2)] }], null, [F.dex]);
+    w.land([openSeatTx(after)], null);
+    const ixer = w.makeIndexer(), rows = () => w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=? ORDER BY leg_index").all(sig);
+    await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }, { trader: B.wallet }]);
+    w.hidden.clear(); w.hidden.add(sig); await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }]);
+    w.hidden.clear(); await ixer.pass(); await ixer.pass(); expect(rows()).toEqual([{ trader: A.wallet }]);
+  });
+
+  it("two broke seats in one call, one line of the two in the first answer: the size of one is never the other's", async () => {
+    for (const waits of [2, 1, 0]) { // how many of the seats wait for their wallets, the first one first
+      const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(), open = [w.land([openSeatTx(A)], null), w.land([openSeatTx(B)], null)];
+      const logs = broke([A, B], [500n, 700n]), first = logs.map((l) => (l === evtUnder(A, 2, 500n) ? evtUnder(mkSeat(), 2, 500n) : l)); // the line of the first seat cannot be used
+      const { sig } = w.land([{ top: over(22, [A, B]), inner: [core12(A), core12(B)] }], first, [LAUNCHER]);
+      w.logOverrides.set(sig, (c, l) => (c === 0 ? l : null)); for (const t of open.slice(0, waits)) w.hidden.add(t.sig);
+      const ixer = w.makeIndexer(); if (waits) await ixer.pass(); else await ixer.pass([LAUNCHER], true);
+      w.hidden.clear(); for (let i = 0; i < 3; i++) await ixer.pass();
+      expect(says(w, sig), String(waits)).toEqual({ rows: [{ trader: A.wallet, size: null }, { trader: B.wallet, size: "700" }], events: [null, "700"], told: ['["size"]'] });
+      w.store.db.prepare("DELETE FROM seen WHERE signature=?").run(sig); w.store.setMeta("catchup", "x"); await w.makeIndexer().pass();
+      expect(says(w, sig), String(waits)).toEqual({ rows: [{ trader: A.wallet, size: null }, { trader: B.wallet, size: "700" }], events: [null, "700"], told: ['["size"]'] });
+    }
+  });
+
+  it("CloseUnder with a Core Op 12 over two markets: no row, told", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(); w.land([openSeatTx(A)], null);
+    const { sig } = w.land([{ top: over(22, [A]), inner: [ix(F.core, [F.dex, A.pfl, MARKET, MARKET2], [12], 2)] }], broke([A], [500n]));
+    await w.makeIndexer().pass(); expect(says(w, sig)).toEqual({ rows: [], events: [], told: ['["row"]'] });
+  });
+
+  it("a transaction that is read again and cannot be fetched for a while: its row comes when it can. One that only a peek has read is not let go", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), open = w.land([openSeatTx(A)], null);
+    const { sig } = w.land([{ top: over(22, [A]), inner: [core12(A)] }], broke([A], [500n])); w.hidden.add(open.sig);
+    const ixer = w.makeIndexer(); await ixer.pass(); w.hidden.clear(); const t = w.txs.find((x) => x.sig === sig)!, resp = t.resp; t.resp = null;
+    for (let i = 0; i < 5; i++) await ixer.pass(); t.resp = resp; await ixer.pass(); await ixer.pass();
+    expect(says(w, sig)).toEqual({ rows: [{ trader: A.wallet, size: "500" }], events: ["500"], told: [] });
+    const p = w.land([{ top: settle(A), inner: [vsPool(A, false, 500n)] }], null, [LAUNCHER]); await ixer.pass([LAUNCHER], true); expect(says(w, p.sig).rows).toHaveLength(1);
+    w.txs.find((x) => x.sig === p.sig)!.resp = null; for (let i = 0; i < 25; i++) await ixer.pass();
+    expect(w.store.seen(p.sig)).toBe(false);
+  });
+
+  it("two clears of one slot do not have each other read again and again", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    const open = w.land([openSeatTx(A)], null); w.land([openSeatTx(B)], null); for (const s of [A, B]) w.land([{ top: settle(s), inner: [vsPool(s, true, 300n)] }], null);
+    w.land([windDownTx()], null, [F.dex]);
+    const c = [A, B, A].map((s) => w.land([clearTx(s)], null, [F.dex])), slot = c[0].slot; for (const t of w.txs.filter((x) => c.some((y) => y.sig === x.sig))) t.slot = t.resp.slot = slot;
+    w.hidden.add(open.sig); const ixer = w.makeIndexer(); await ixer.pass(); w.hidden.clear();
+    let passes = 0; do { await ixer.pass(); passes++; } while (!ixer.complete() && passes < 10);
+    expect(passes).toBeLessThanOrEqual(3);
+  });
+
+  it("a peek reads a transaction again that has a clear's row and two broke seats: the clear stays, and the closes change with what is told", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(), C = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    w.land([openSeatTx(A)], null); w.land([openSeatTx(C)], null); const oB = w.land([openSeatTx(B)], null, [LAUNCHER]);
+    w.land([{ top: settle(C), inner: [vsPool(C, true, 300n)] }], null); w.land([windDownTx()], null, [F.dex]);
+    const logs = [`Program ${F.core} invoke [1]`, `Program ${F.core} success`, ...broke([A, B], [500n, 700n])];
+    const { sig } = w.land([clearTx(C), { top: over(22, [A, B], MARKET2), inner: [core12(A, MARKET2), core12(B, MARKET2)] }], logs, [LAUNCHER]);
+    w.logOverrides.set(sig, (c, l) => (c === 0 ? null : l)); w.hidden.add(oB.sig);
+    const ixer = w.makeIndexer(); await ixer.pass();
+    expect(says(w, sig)).toEqual({ rows: [{ trader: A.wallet, size: null }, { trader: C.wallet, size: "300" }], events: [null], told: ['["size"]', '["row"]'] });
+    w.hidden.clear(); await ixer.pass([LAUNCHER], true);
+    const end = { rows: [{ trader: A.wallet, size: "500" }, { trader: B.wallet, size: "700" }, { trader: C.wallet, size: "300" }], events: ["500", "700"], told: [] };
+    const cleared = () => w.store.db.prepare("SELECT actor, amount FROM lean_events WHERE signature=? AND kind='dead_leg_cleared'").all(sig);
+    expect(says(w, sig)).toEqual(end); expect(cleared()).toEqual([{ actor: C.wallet, amount: "300" }]); await ixer.pass(); await ixer.pass(); expect(says(w, sig)).toEqual(end); expect(cleared()).toEqual([{ actor: C.wallet, amount: "300" }]);
+  });
+
+  it("the same with a seat that is not broke as the one that waited for its wallet", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(), C = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    w.land([openSeatTx(A)], null); w.land([openSeatTx(C)], null); const oB = w.land([openSeatTx(B)], null, [LAUNCHER]);
+    w.land([{ top: settle(C), inner: [vsPool(C, true, 300n)] }], null); w.land([windDownTx()], null, [F.dex]);
+    const logs = [`Program ${F.core} invoke [1]`, `Program ${F.core} success`, `Program ${F.riskController} invoke [1]`, `Program ${F.core} invoke [2]`, `Program ${F.core} success`, `Program ${F.core} invoke [2]`, `Program ${F.core} success`, evtUnder(A, 2, 500n), evtUnder(B, 1, 700n), `Program ${F.riskController} success`];
+    const { sig } = w.land([clearTx(C), { top: over(22, [A, B], MARKET2), inner: [core12(A, MARKET2), core11([LP, PDA], [B.pfl, B.seat], 700n, 60_000_000n, MARKET2)] }], logs, [LAUNCHER]);
+    w.logOverrides.set(sig, (c, l) => (c === 0 ? null : l)); w.hidden.add(oB.sig);
+    const ixer = w.makeIndexer(); await ixer.pass();
+    expect(says(w, sig).rows).toEqual([{ trader: A.wallet, size: null }, { trader: C.wallet, size: "300" }]); expect(says(w, sig).told).toHaveLength(2);
+    w.hidden.clear(); await ixer.pass([LAUNCHER], true);
+    const end = [{ trader: B.wallet, size: "700" }, { trader: A.wallet, size: "500" }, { trader: C.wallet, size: "300" }];
+    expect(says(w, sig)).toMatchObject({ rows: end, told: [] }); await ixer.pass(); await ixer.pass(); expect(says(w, sig)).toMatchObject({ rows: end, told: [] });
+  });
+
+  it("a close is read again and the node does not have it any more: newer trades do not wait for it for long, nothing is given up on, and it stays told", async () => {
+    const w = makeWorld({ complete: true }), A = mkSeat(), C = mkSeat(), open = w.land([openSeatTx(A)], null); w.land([openSeatTx(C)], null);
+    const { sig } = w.land([{ top: over(22, [A]), inner: [core12(A)] }], null); w.hidden.add(open.sig);
+    const ixer = w.makeIndexer(); await ixer.pass(); w.hidden.clear(); w.txs.find((t) => t.sig === sig)!.resp = null;
+    const next = w.land([{ top: settle(C), inner: [vsPool(C, false, 500n)] }], null);
+    for (let i = 0; i < 25; i++) await ixer.pass();
+    expect(w.store.db.prepare("SELECT trader FROM trades WHERE tx_signature=?").all(next.sig)).toEqual([{ trader: C.wallet }]);
+    expect(says(w, sig).told).toEqual(['["row"]']); expect(w.store.skipped()).toBe(0); expect(ixer.complete()).toBe(true);
+  });
+
+  it("a trade that is told as unknown is read again from an answer without a block time: it stays in its day", async () => {
+    const w = makeWorld({ complete: false }), A = mkSeat(); w.land([openSeatTx(A)], null);
+    const bad = w.land([{ top: ix(F.core, [F.dex, key(), key(), key(), key(), MARKET], (() => { const d = Buffer.alloc(19); d[0] = 11; d.writeBigUInt64LE(999n, 3); return d; })(), 1) }], null);
+    const ixer = w.makeIndexer(); await ixer.pass(); w.txs.find((t) => t.sig === bad.sig)!.resp.blockTime = null; await ixer.pass(); await ixer.pass();
+    expect(w.store.db.prepare("SELECT block_time b, json_extract(row,'$.block_time') r FROM lean_events WHERE signature=? AND kind='unresolved_fill'").all(bad.sig)).toEqual([{ b: at, r: at }]);
+    expect(w.stats().volume24hE6).toBeNull();
+  });
 });

@@ -17,40 +17,42 @@ import type { LeanRecorderDeps } from "../services/leanRecorder.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 
 /** Who writes the rows: in every file from its making on (meta `decoder`, its first row). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
-export const DECODER = "1";
+export const DECODER = "2";
 
 /**
  * The file to open for `--db`. One rule: it carries this decoder's mark, or nothing at all lies at the path (no file, -wal, -journal, -shm or link), and then it is made. Everything else is refused, untouched.
  * All of it happens in a folder of its own beside the path. A new file is made there whole and put in place by a link, which never replaces anything. A file that is there gets a second name there, and copies of its -wal and -journal:
  * SQLite reads it read-only as it would open it, also half written by a kill, and what it makes or clears away is there.
- * Somebody can write into the file meanwhile, and then the copies do not fit together. So "give a new path" is said only when two looks at the same bytes have failed; is it locked, or does it go on changing for 3 seconds, then another process is using it.
+ * Somebody can write into the file meanwhile, and then the copies do not fit together. So "give a new path" is said only when two looks have failed at the same bytes, and nobody held the file or wrote into it from the start of the first to the end of the second;
+ * is it held, or does it go on changing, for 3 seconds, then another process is using it.
  */
 export function ownFile(given: string): string {
   for (let was = "", end = Date.now() + 3000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)) {
-    let why = "it does not carry this version's mark", folder = "", now = "", locked = false;
+    let why = "it does not carry this version's mark", folder = "", now = "", locked = false, stamp = () => "";
     try {
       const at = path.join(fs.realpathSync.native(path.dirname(given)), path.basename(given)), lies = (f: string) => fs.lstatSync(f, { throwIfNoEntry: false }) !== undefined;
       const file = lies(at) ? fs.realpathSync.native(at) : at, isNew = !["", "-wal", "-journal", "-shm"].some((e) => lies(at + e));
       folder = fs.mkdtempSync(`${file}.look-`); const here = path.join(folder, "db");
       if (isNew) { new LocalLeanStore(`${here}.new`, true).db.close(); try { fs.linkSync(`${here}.new`, at); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; } } // there now: another start was first
       if (fs.statSync(file).isFile()) {
-        now = ["", "-wal", "-journal"].map((e) => fs.statSync(file + e, { bigint: true, throwIfNoEntry: false })?.mtimeNs).join();
+        now = (stamp = () => { try { return ["", "-wal", "-journal"].map((e) => fs.statSync(file + e, { bigint: true, throwIfNoEntry: false })?.mtimeNs).join(); } catch (e) { return String(e); } })();
         fs.linkSync(file, here); for (const e of ["-wal", "-journal"]) if (lies(file + e)) copy(file + e, here + e);
         const db = new DatabaseSync(here, { readOnly: true });
         try { if (db.prepare("SELECT v FROM meta WHERE k='decoder'").get()?.v === DECODER) return file; } finally { db.close(); }
       }
     } catch (e) { why = (e as Error).message; locked = ((e as { errcode?: number }).errcode! & 255) === 5; } finally { if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
     const no = (then: string) => new Error(`refusing the --db file, nothing was touched (${why}: ${given}): ${then}`);
-    if (!locked && now === was) throw no("give a new path, the history is read again from the chain");
-    if (Date.now() > end) throw no("another process is using it, try again");
-    was = now;
+    const still = !locked && stamp() === now;
+    if (still && now === was) throw no("give a new path, the history is read again from the chain");
+    if (Date.now() > end && !(still && !was)) throw no("another process is using it, try again"); // the first look at a file at rest: one more, however long it took
+    was = still ? now : "";
   }
 }
 /** Reads to the end that the file has then. fs.copyFileSync never comes back when somebody cuts the file meanwhile. */
 function copy(from: string, to: string): void {
   if (!fs.statSync(from).isFile()) throw new Error(`${path.basename(from)} is no file`);
   const a = fs.openSync(from, "r"), b = fs.openSync(to, "w"), part = Buffer.allocUnsafe(1 << 20);
-  try { for (let n; (n = fs.readSync(a, part)) > 0; ) fs.writeSync(b, part, 0, n); } finally { fs.closeSync(a); fs.closeSync(b); }
+  try { for (let left = fs.fstatSync(a).size, n; left > 0 && (n = fs.readSync(a, part, 0, Math.min(left, part.length), null)) > 0; left -= n) fs.writeSync(b, part, 0, n); } finally { fs.closeSync(a); fs.closeSync(b); }
 }
 
 export class LocalLeanStore {
@@ -146,15 +148,15 @@ export class LocalLeanStore {
   }
   /** an opening of this portfolio by another owner came onto the record late (the node's list had left it out): whose dead legs were cleared from there on is not known any more (PositionContext.ownerOfPortfolio) */
   private reopened(portfolio: string, slot: number): void {
-    if (this.st("SELECT COUNT(DISTINCT actor) c FROM lean_events WHERE kind='portfolio_open' AND subject=?").get(portfolio)!.c as number < 2) return;
-    const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=?";
+    // of those clears, the ones with two owners up to their own slot, as ownerOfPortfolio counts them
+    const clears = "kind='dead_leg_cleared' AND subject=? AND slot>=? AND (SELECT COUNT(DISTINCT o.actor) FROM lean_events o WHERE o.kind='portfolio_open' AND o.subject=lean_events.subject AND o.slot<=lean_events.slot) > 1";
     this.st(`DELETE FROM trades WHERE kind='wind_down_close' AND (tx_signature, leg_index) IN (SELECT signature, COALESCE(json_extract(row,'$.detail.leg_index'), ${WIND_DOWN_LEG_BASE} + ix_index) FROM lean_events WHERE ${clears})`).run(portfolio, slot);
     this.st(`UPDATE lean_events SET actor=NULL, row=json_set(row,'$.actor',NULL) WHERE ${clears}`).run(portfolio, slot);
   }
   /** Marks a catch-up as begun. The word before the time says that `listed:` and `unread` tell how far back it must read; a version without them writes the time alone. */
   catchUp(): void { this.setMeta("catchup", `marks ${new Date().toISOString()}`); }
   /** Drops `seen` marks, so that their transactions are read again: `unread` is the oldest of them, and every source is listed back to there (live.ts) until a full pass ended clean. Returns their number. */
-  private unsee(where: string, ...args: string[]): number {
+  private unsee(where: string, ...args: (string | number | null)[]): number {
     const { n, s } = this.st(`SELECT COUNT(*) n, MIN(slot) s FROM seen WHERE ${where}`).get(...args) as { n: number; s: number };
     if (!n) return 0;
     const had = this.getMeta("unread");
@@ -178,7 +180,8 @@ export class LocalLeanStore {
   /** Lookups of what this store recorded earlier (see PositionContext). */
   positionContext(): PositionContext {
     const owners = this.st("SELECT DISTINCT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND slot<=? LIMIT 2");
-    const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=? AND leg_index=? AND slab_address=? AND side IS NULL AND price IS NULL"); // a row with one of them is no close of a broke seat
+    // from the row, or from what is told while the wallet is not known. A row with a side or a price is no close of a broke seat
+    const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=?1 AND leg_index=?2 AND slab_address=?3 AND side IS NULL AND price IS NULL UNION ALL SELECT json_extract(row,'$.detail.proven.size') FROM lean_events WHERE signature=?1 AND kind='unresolved_fill' AND slab_address=?3 AND json_extract(row,'$.detail.proven.leg_index')=?2");
     const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
     const q = (sql: string) => this.st(sql);
     // ANY liquidation of the market (not only of this portfolio): its ADL cuts the effective size of every leg on the other side with no row and no event naming them
@@ -302,11 +305,16 @@ export class LocalLeanStore {
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
     const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15)
-    const closesOf = this.st("SELECT rowid r, leg_index, slab_address, created_at FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
+    const closesOf = this.st("SELECT rowid r, leg_index, slab_address, created_at, kind FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
     const setT = this.st("UPDATE trades SET trader=?, side=?, size=?, price=?, fee=?, is_liquidation=?, created_at=?, kind=?, row=? WHERE rowid=?");
-    const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR kind='dead_leg_cleared')`), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
+    const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR (kind='dead_leg_cleared' AND ?=0))`), timeU = this.st("SELECT MAX(block_time) t FROM lean_events WHERE signature=? AND kind='unresolved_fill'"), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
     // told because nothing named the wallet of a seat: read again as soon as one is known
     const waiting = "signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)";
+    // whose dead leg was cleared, and how much, is worked out from what came before: when something of that portfolio or market comes late, the clear is read again. What is told without a market counts for every market. What a second reading writes anew wakes only later slots: two clears of one slot would wake each other for ever
+    const clears = "signature IN (SELECT signature FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?1 AND signature<>?2 AND (subject=?3 OR slab_address=?4 OR ?5))";
+    const once = new Set(["portfolio_open", "fill", "market_winddown"]), anew = new Set(["liquidation", "unresolved_fill", "dead_leg_cleared"]);
+    const wake = (e: LeanEventRow): void => { if ((once.has(e.kind) || anew.has(e.kind)) && this.unsee(clears, e.slot + (once.has(e.kind) ? 0 : 1), e.signature, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", e.signature); };
+    const told = new Map<string, string>(); // the block time of what was told, for an answer that has none
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
     const json = (o: unknown) => JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
@@ -315,20 +323,21 @@ export class LocalLeanStore {
       walletOfSeat: (seat) => (seatOf.get(seat) as { wallet: string } | undefined)?.wallet ?? null,
       rememberSeats: (seats: readonly SeatOwner[]) => { for (const s of seats) if (insS.run(s.seat, s.wallet).changes) { this.nameSeats(s.seat); if (this.unsee(waiting, s.seat)) this.setMeta("named", s.seat); } },
       transaction: (fn) => this.transaction(fn),
-      forgetCloses: (sig, now) => {
-        for (const o of closesOf.all(sig) as { r: number; leg_index: number; slab_address: string; created_at: string | null }[]) {
+      forgetCloses: (sig, now, ahead = false) => {
+        for (const o of closesOf.all(sig) as { r: number; leg_index: number; slab_address: string; created_at: string | null; kind: string | null }[]) {
+          if (ahead && o.kind === "wind_down_close") continue;
           const t = now.find((x) => x.leg_index === o.leg_index && x.slab_address === o.slab_address);
           if (!t) { bump(Number(dropT.run(o.r).changes)); continue; }
           const at = t.created_at ?? o.created_at ?? undefined; // in place: the row keeps its number, so a client of the stream gets it once
           bump(Number(setT.run(t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, at ?? null, t.kind ?? null, json({ ...t, created_at: at }), o.r).changes));
         }
-        dropE.run(sig);
+        dropE.run(sig, ahead ? 1 : 0);
       },
-      forgetTold: (sig) => { dropU.run(sig); },
+      forgetTold: (sig) => { const t = timeU.get(sig)!.t as string | null; if (t) told.set(sig, t); dropU.run(sig); },
       insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,
       insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => bump(Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes)) > 0),
-      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const e of rows) if (insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes) { n++; if (e.kind === "portfolio_open") this.reopened(e.subject!, e.slot); } return bump(n); },
+      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const x of rows) { const e = x.block_time === null && x.kind === "unresolved_fill" ? { ...x, block_time: told.get(x.signature) ?? null } : x; if (insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes) { n++; if (e.kind === "portfolio_open") this.reopened(e.subject!, e.slot); wake(e); } } told.clear(); return bump(n); },
       upsertLpVaultEvents: async (_network: string, events: readonly LpVaultEvent[]) => { for (const e of events) insL.run(e.signature, e.ixIndex, json(e)); },
     };
   }

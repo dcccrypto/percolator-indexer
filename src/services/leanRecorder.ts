@@ -32,8 +32,8 @@ export interface LeanRecorderDeps {
   /** the wallet of a RiskController seat recorded earlier, and the writer that records one (the local store); without them only the seats of one ingest pass are known */
   walletOfSeat?: SeatLookup;
   rememberSeats?: (seats: readonly SeatOwner[]) => void;
-  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. A row that is in `now` changes in place */
-  forgetCloses?: (signature: string, now: readonly IndexerTradeRow[]) => void;
+  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. A row that is in `now` changes in place. `ahead`: a reading ahead of older transactions says nothing about a Core Op 13, so what is there of one stays */
+  forgetCloses?: (signature: string, now: readonly IndexerTradeRow[], ahead?: boolean) => void;
   /** drop what an earlier reading of this transaction told as unknown: the new reading tells everything that is still unknown */
   forgetTold?: (signature: string) => void;
 }
