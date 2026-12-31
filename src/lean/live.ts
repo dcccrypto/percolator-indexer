@@ -171,6 +171,8 @@ export class Indexer {
   private sampleNow = true;
   private slotAsked = -Infinity;
   private readonly failures = new Map<string, { n: number; since: number; slot: number }>();
+  /** rows on record whose signature is not marked read (read ahead, or to be read again), by slot: no other check looks at them */
+  private readonly unseenRows = new Map<string, number>();
   /** pushed signatures not yet recorded */
   private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
@@ -201,6 +203,7 @@ export class Indexer {
     const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
+    this.holdUnseenRows();
     this.behind = o.store.getMeta("catchup") !== null || o.store.getMeta("named") !== null; // persisted (also by the two lines above): a restart in the middle of a catch-up must resume it
     // A file from before the mark, or a source added since: listed whole once, for what may be missing in it. Not written down: the missing mark says it at the next start, too, and a version without marks can take the file back as it was.
     if (o.store.getMeta("backfilled") !== null && o.sources.some((s) => this.listedTo(s) === null)) this.behind = true;
@@ -252,7 +255,7 @@ export class Indexer {
       let droppedHighSlot = -1;
       let listing = null as ReadonlyMap<string, unknown> | null; // what a whole pass was shown
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek && above === undefined ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: true, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek && above === undefined ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: above === undefined, // a read ahead after a doubted listing marks nothing: one that is not answered holds nothing back fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
         reached: to,
         shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
@@ -268,6 +271,7 @@ export class Indexer {
             }
           }
           const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
+          await this.checkUnseenRows(signatures, floor);
           const missing = store.unlistedRows(signatures, floor);
           if (!missing.length) { this.cuts.delete(ALL); return; } // nothing known is lacking: short listings between good ones do not add up
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
@@ -292,9 +296,9 @@ export class Indexer {
         },
         onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s, slot) => { const known = store.seen(s) || (peek && (this.peeked.has(s) || (above !== undefined && slot < above))); if (known) this.scanned++; return known; },
-        onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
+        onFailedOnChain: (sig, slot) => { if (!peek) { store.markSeen(sig, slot); this.failures.delete(sig); } },
         onDecoded: (d, info) => {
-          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) { this.peeked.add(info.signature); this.unseenRows.set(info.signature, info.slot); } else { this.unseenRows.delete(info.signature); store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
@@ -331,7 +335,7 @@ export class Indexer {
       if (e instanceof ListingCut) {
         const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() });
         // the listing is doubted, so nothing is marked read and no mark moves; what it shows as newer than all that is read is still recorded, read ahead as a push is
-        if (whole) await this.pass(this.o.sources, true, Number((store.db.prepare("SELECT MAX(slot) s FROM seen").get() as { s: number | null }).s ?? 0));
+        if (whole) await this.pass(this.o.sources, true, Number((store.db.prepare("SELECT MAX(IFNULL((SELECT MAX(slot) FROM seen), 0), IFNULL((SELECT MAX(slot) FROM lean_events), 0)) s").get() as { s: number }).s));
       }
       this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
   }
@@ -340,8 +344,31 @@ export class Indexer {
   private async unlistedFailures(listed: ReadonlyMap<string, unknown>): Promise<void> {
     for (const [signature, f] of this.failures) {
       if (listed.has(signature)) continue;
-      if (await this.notInChain(signature, f.slot)) { this.failures.delete(signature); this.log(`dropped block: ${signature} at slot ${f.slot} was never read, forgotten`); }
+      if (await this.notInChain(signature, f.slot)) this.forget(signature, f.slot);
       else this.fetchFailed({ signature, slot: f.slot, error: "no longer listed" });
+    }
+  }
+
+  /** a row that no pass marked read is removed as any other: when the finalized chain lacks it where it was read */
+  private async checkUnseenRows(listed: ReadonlyMap<string, { slot: number }>, floor: number): Promise<void> {
+    let asked = 0;
+    for (const [signature, slot] of this.unseenRows) {
+      if (this.o.store.seen(signature)) { this.unseenRows.delete(signature); continue; }
+      const now = listed.get(signature)?.slot;
+      if (now === slot || (now === undefined && slot < floor)) continue;
+      if (++asked > 64) return; // a node that is behind lacks many: a dropped block holds few
+      if (await this.notInChain(signature, slot)) this.forget(signature, slot);
+    }
+  }
+  private forget(signature: string, slot: number): void {
+    const { store, market } = this.o;
+    store.dropTransaction(signature); store.deleteMeta(`owed:${signature}`); market?.data.dropSlot(slot);
+    this.unseenRows.delete(signature); this.peeked.delete(signature); this.failures.delete(signature);
+    this.log(`dropped block: purged ${signature} at slot ${slot}`);
+  }
+  private holdUnseenRows(): void {
+    for (const r of this.o.store.db.prepare("SELECT signature, slot FROM (SELECT signature, slot FROM lean_events UNION ALL SELECT signature, json_extract(row, '$.slot') AS slot FROM lp_vault_events) e WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.signature = e.signature)").all() as { signature: string; slot: number | null }[]) {
+      if (r.slot !== null) this.unseenRows.set(r.signature, r.slot);
     }
   }
 
@@ -371,7 +398,7 @@ export class Indexer {
   /** something came that an earlier transaction waited for, the wallet of a seat (rememberSeats) or what a dead-leg clear is worked out from (insertLeanEvents): those transactions are unseen again, and only a full pass reaches them */
   private readWaiting(): void {
     const { store } = this.o; if (store.getMeta("named") === null) return;
-    store.catchUp(); store.deleteMeta("named"); this.behind = true;
+    store.catchUp(); store.deleteMeta("named"); this.behind = true; this.holdUnseenRows();
   }
 
   /** as for a transaction: after BOTH this many passes AND this much time */

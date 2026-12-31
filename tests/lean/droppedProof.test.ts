@@ -35,7 +35,7 @@ const response = (sig: string, slot: number) => ({
   meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] },
 });
 
-interface Block { slot: number; sigs: string[] }
+interface Block { slot: number; sigs: string[]; failed?: string[] }
 /** what one node sees of the chain: blocks up to `tip` (finalized up to `final`), without those in `lost` */
 interface View { tip?: number; final?: number; lost?: number[] }
 
@@ -47,7 +47,7 @@ function chain(blocks: Block[]) {
     const held = sorted().filter((b) => b.slot <= tip && !v.lost?.includes(b.slot));
     if (method === "getSignaturesForAddress") {
       const [, o] = params as [string, { limit: number; before?: string }];
-      let l = held.flatMap((b) => b.sigs.map((signature) => ({ signature, slot: b.slot, err: null }))).reverse();
+      let l = held.flatMap((b) => b.sigs.map((signature) => ({ signature, slot: b.slot, err: b.failed?.includes(signature) ? { failed: true } : null }))).reverse();
       if (o.before) { const i = l.findIndex((x) => x.signature === o.before); l = i < 0 ? [] : l.slice(i + 1); }
       return l.slice(0, o.limit);
     }
@@ -275,5 +275,83 @@ describe("a listing that lacks a known signature does not stop new trades", () =
     expect(sigs(t.store)).toEqual(["a", "b", "c", "d", "e"]);
     expect(t.store.seen("d") && t.store.seen("e")).toBe(true);
     expect(t.idx.complete()).toBe(true);
+  });
+});
+
+describe("a row read ahead or read before is held against the chain like any other", () => {
+  const times = (store: LocalLeanStore) => (store.db.prepare("SELECT tx_signature s, created_at t FROM trades ORDER BY s").all() as { s: string; t: string }[]).map((r) => `${r.s} ${r.t}`);
+  /** c's block is lost by the node, so the listing is doubted and d is read ahead */
+  async function readAheadD() {
+    const t = await readThen();
+    t.views.listing = { lost: [110] };
+    t.c.blocks.push({ slot: 115, sigs: ["d"] });
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "d"]);
+    return t;
+  }
+
+  it("read ahead, then its block is dropped: removed once a listing shows it", async () => {
+    const t = await readAheadD();
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: ["e"] }); t.views.listing = {};
+    await t.pass(); await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+  });
+
+  it("the same across a restart", async () => {
+    const t = await readAheadD();
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 119, sigs: ["e"] });
+    const { node } = chain(t.c.blocks);
+    const again = indexer(node(() => ({})), t.store);
+    await again.pass(); await again.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+  });
+
+  it("a vault row with no read mark is held against the chain after a restart, too", async () => {
+    const t = await readThen();
+    t.store.db.prepare("INSERT INTO lp_vault_events (signature, ix_index, row) VALUES ('v', 0, ?)").run(JSON.stringify({ signature: "v", slot: 108 }));
+    const { node } = chain(t.c.blocks);
+    await indexer(node(() => ({})), t.store).pass();
+    expect(t.store.db.prepare("SELECT COUNT(*) n FROM lp_vault_events").get()).toEqual({ n: 0 });
+  });
+
+  it("read ahead, then it lands in another slot: it has the time of that slot", async () => {
+    const t = await readAheadD();
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: ["d"] }); t.views.listing = {};
+    await t.pass(); await t.pass();
+    expect(t.store.seenSlot("d")).toBe(117);
+    expect(times(t.store).find((r) => r.startsWith("d "))).toBe(`d ${new Date((1_800_000_000 - 1_000 + 117) * 1000).toISOString()}`);
+  });
+
+  it("read before, asked again and not answered, then its block is dropped: the row goes with it", async () => {
+    const t = await readThen();
+    t.store.readAgain("c");
+    t.views.tx = { lost: [110] };
+    await t.pass();
+    expect(t.idx.failing).toBe(true);
+    t.c.blocks.splice(2, 1); t.c.blocks.push({ slot: 112, sigs: ["y"] }); t.views.tx = {};
+    await t.pass(); await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "y"]);
+    expect(t.idx.failing).toBe(false);
+  });
+
+  it("never read, then on chain as failed: not waited for any more", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 120, sigs: ["x"] });
+    t.views.tx = { lost: [120] };
+    await t.pass();
+    expect(t.idx.failing).toBe(true);
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 122, sigs: ["x"], failed: ["x"] }); t.views.tx = {};
+    await t.pass();
+    expect(t.idx.failing).toBe(false);
+  });
+
+  it("one that is not answered does not hold back newer ones in a read ahead", async () => {
+    const t = await readThen();
+    t.views.listing = { lost: [110] };
+    t.views.tx = { lost: [115] };
+    t.c.blocks.push({ slot: 115, sigs: ["d"] }, { slot: 116, sigs: ["e"] });
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+    expect(t.store.seen("e")).toBe(false);
   });
 });
