@@ -171,8 +171,8 @@ export class Indexer {
   private sampleNow = true;
   private slotAsked = -Infinity;
   private readonly failures = new Map<string, { n: number; since: number; slot: number }>();
-  /** rows on record whose signature is not marked read (read ahead, or to be read again), by slot: no other check looks at them */
-  private readonly unseenRows = new Map<string, number>();
+  /** signatures with rows that no pass marked read at the slot they carry (read ahead, or to be read again): no other check looks at those rows */
+  private readonly unseenRows = new Set<string>();
   /** pushed signatures not yet recorded */
   private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
@@ -255,7 +255,7 @@ export class Indexer {
       let droppedHighSlot = -1;
       let listing = null as ReadonlyMap<string, unknown> | null; // what a whole pass was shown
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
-      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek && above === undefined ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: above === undefined, // a read ahead after a doubted listing marks nothing: one that is not answered holds nothing back fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8),
+      const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek && above === undefined ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: above === undefined, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8), // a read ahead after a doubted listing marks nothing: one that is not answered holds nothing back
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
         reached: to,
         shown: (source) => (peek || this.givenUp(source) ? null : this.listedTo(source)),
@@ -270,8 +270,8 @@ export class Indexer {
               this.log(`dropped block: re-indexing ${sig} (slot ${prevSlot} -> ${info.slot})`);
             }
           }
+          await this.checkUnseenRows(signatures);
           const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
-          await this.checkUnseenRows(signatures, floor);
           const missing = store.unlistedRows(signatures, floor);
           if (!missing.length) { this.cuts.delete(ALL); return; } // nothing known is lacking: short listings between good ones do not add up
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
@@ -281,7 +281,7 @@ export class Indexer {
             if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
             return;
           }
-          for (const m of missing) if (!(await this.notInChain(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
+          for (const m of missing) if (!(await this.gone(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
             if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
             this.log(`ALARM ${missing.length} known signature(s) are not listed and the chain does not show them dropped: kept`);
             return;
@@ -298,7 +298,7 @@ export class Indexer {
         skip: (s, slot) => { const known = store.seen(s) || (peek && (this.peeked.has(s) || (above !== undefined && slot < above))); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) { store.markSeen(sig, slot); this.failures.delete(sig); } },
         onDecoded: (d, info) => {
-          if (peek) { this.peeked.add(info.signature); this.unseenRows.set(info.signature, info.slot); } else { this.unseenRows.delete(info.signature); store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) { this.peeked.add(info.signature); this.unseenRows.add(info.signature); } else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
@@ -344,21 +344,40 @@ export class Indexer {
   private async unlistedFailures(listed: ReadonlyMap<string, unknown>): Promise<void> {
     for (const [signature, f] of this.failures) {
       if (listed.has(signature)) continue;
-      if (await this.notInChain(signature, f.slot)) this.forget(signature, f.slot);
+      if (await this.gone(signature, f.slot)) this.forget(signature, f.slot);
       else this.fetchFailed({ signature, slot: f.slot, error: "no longer listed" });
     }
   }
 
-  /** a row that no pass marked read is removed as any other: when the finalized chain lacks it where it was read */
-  private async checkUnseenRows(listed: ReadonlyMap<string, { slot: number }>, floor: number): Promise<void> {
+  /**
+   * A row that no pass marked read at the slot it carries is held against the finalized chain until that answers: it holds the transaction there (the row is right for good)
+   * or lacks it (the row goes, as any other). A read mark at another slot, or at none (0: given up, owed), says nothing about the row.
+   */
+  private async checkUnseenRows(listed: ReadonlyMap<string, { slot: number }>): Promise<void> {
+    const { store } = this.o;
     let asked = 0;
-    for (const [signature, slot] of this.unseenRows) {
-      if (this.o.store.seen(signature)) { this.unseenRows.delete(signature); continue; }
+    for (const signature of [...this.unseenRows]) {
+      const at = store.rowSlot(signature), mark = store.seenSlot(signature);
+      if (at === null || mark === at) { this.unseenRows.delete(signature); continue; } // no row, or read in its place: the checks of the marks hold it from here
       const now = listed.get(signature)?.slot;
-      if (now === slot || (now === undefined && slot < floor)) continue;
-      if (++asked > 64) return; // a node that is behind lacks many: a dropped block holds few
-      if (await this.notInChain(signature, slot)) this.forget(signature, slot);
+      if (mark === null && now === at) continue; // listed where it was read: the pass reads it in its place
+      if (++asked > 64) return; // the rest at the next pass: those asked are now behind them
+      const has = await this.onChain(signature, at);
+      this.unseenRows.delete(signature);
+      if (has === undefined) this.unseenRows.add(signature);
+      if (has !== false) continue;
+      this.forget(signature, at);
+      if (mark !== null) { // it was marked read elsewhere: a pass reads back to there for it (readWaiting)
+        const from = now ?? at, had = store.getMeta("unread");
+        store.setMeta("unread", String(had === null ? from : Math.min(from, Number(had))));
+        store.setMeta("named", signature);
+      }
     }
+  }
+  /** the chain lacks `signature` at `slot`, and also at the slot that its rows carry: only then may they go */
+  private async gone(signature: string, slot: number): Promise<boolean> {
+    const at = this.o.store.rowSlot(signature);
+    return (await this.notInChain(signature, slot)) && (at === null || at === slot || (await this.notInChain(signature, at)));
   }
   private forget(signature: string, slot: number): void {
     const { store, market } = this.o;
@@ -367,9 +386,7 @@ export class Indexer {
     this.log(`dropped block: purged ${signature} at slot ${slot}`);
   }
   private holdUnseenRows(): void {
-    for (const r of this.o.store.db.prepare("SELECT signature, slot FROM (SELECT signature, slot FROM lean_events UNION ALL SELECT signature, json_extract(row, '$.slot') AS slot FROM lp_vault_events) e WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.signature = e.signature)").all() as { signature: string; slot: number | null }[]) {
-      if (r.slot !== null) this.unseenRows.set(r.signature, r.slot);
-    }
+    for (const r of this.o.store.db.prepare("SELECT signature, slot FROM (SELECT signature, slot FROM lean_events UNION ALL SELECT signature, json_extract(row, '$.slot') AS slot FROM lp_vault_events) e WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.signature = e.signature AND s.slot = e.slot)").all() as { signature: string }[]) this.unseenRows.add(r.signature);
   }
 
   /** one that the node hands out again is unseen, and a full pass reads it in its place */
@@ -382,18 +399,20 @@ export class Indexer {
   }
 
   /**
-   * The finalized chain does not hold `signature` at `slot`: the block of that slot lacks it, or the first block after the slot names a parent below it (the chain passed over the slot).
-   * A `null` from getTransaction shows neither: a node that is behind, or lost a piece of its history, answers it, too. A block names its parent also on such a node. No answer, or an error, shows nothing.
+   * What the finalized chain says of `signature` at `slot`. true: the block of that slot holds it. false: that block lacks it, or the first block after the slot names a parent below it (the chain passed over the slot).
+   * undefined: nothing is shown. A `null` from getTransaction shows neither: a node that is behind, or lost a piece of its history, answers it, too. A block names its parent also on such a node. No answer, or an error, shows nothing.
    */
-  private async notInChain(signature: string, slot: number): Promise<boolean> {
+  private async onChain(signature: string, slot: number): Promise<boolean | undefined> {
     try {
       const [first] = (await this.rpc("getBlocks", [slot, slot + 500, { commitment: "finalized" }])) as number[];
-      if (first === undefined) return false; // not finalized that far yet, or this node is behind
+      if (first === undefined) return undefined; // not finalized that far yet, or this node is behind
       const block = (await this.rpc("getBlock", [first, { commitment: "finalized", transactionDetails: first === slot ? "signatures" : "none", rewards: false, maxSupportedTransactionVersion: 1 }])) as { parentSlot?: number; signatures?: string[] } | null;
-      if (first === slot) return Array.isArray(block?.signatures) && !block.signatures.includes(signature);
-      return typeof block?.parentSlot === "number" && block.parentSlot < slot;
-    } catch { return false; }
+      if (first === slot) return Array.isArray(block?.signatures) ? block.signatures.includes(signature) : undefined;
+      return typeof block?.parentSlot === "number" && block.parentSlot < slot ? false : undefined;
+    } catch { return undefined; }
   }
+  /** the finalized chain does not hold `signature` at `slot`, and shows it */
+  private async notInChain(signature: string, slot: number): Promise<boolean> { return (await this.onChain(signature, slot)) === false; }
 
   /** something came that an earlier transaction waited for, the wallet of a seat (rememberSeats) or what a dead-leg clear is worked out from (insertLeanEvents): those transactions are unseen again, and only a full pass reaches them */
   private readWaiting(): void {

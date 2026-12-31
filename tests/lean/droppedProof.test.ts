@@ -382,3 +382,153 @@ describe("a source that answers an empty listing does not hold up the others", (
     expect(idx.complete()).toBe(false);
   });
 });
+
+// A row written outside the in-order pass is watched until the finalized chain has answered for ITS slot. A read mark at another slot says nothing about it.
+describe("a row read ahead is not settled by a read mark at another slot", () => {
+  const AT = (slot: number) => new Date((1_800_000_000 - 1_000 + slot) * 1000).toISOString();
+  const rows = (store: LocalLeanStore) => (store.db.prepare("SELECT tx_signature s, created_at t FROM trades ORDER BY s").all() as { s: string; t: string }[]).map((r) => `${r.s} ${r.t}`);
+  /** c's block is lost by the node, so the listing is doubted and d is read ahead at slot 115 */
+  async function ahead(env: Record<string, string> = {}) {
+    const t = await readThen(env);
+    t.views.listing = { lost: [110] };
+    t.c.blocks.push({ slot: 115, sigs: ["d"] });
+    await t.pass();
+    expect(rows(t.store)).toContain(`d ${AT(115)}`);
+    return t;
+  }
+  /** 115 is given up by the chain and d lands again at 117; nothing above 112 is finalized yet, and the listing is whole */
+  async function forked(t: Awaited<ReturnType<typeof readThen>>, failed: boolean) {
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: ["d"], ...(failed ? { failed: ["d"] } : {}) });
+    t.views.listing = {}; t.views.blocks = { final: 112 };
+    await t.pass();
+    expect(t.store.seenSlot("d")).toBe(117);
+  }
+  async function allFinal(t: Awaited<ReturnType<typeof readThen>>) {
+    t.views.blocks = {}; t.c.blocks.push({ slot: 200, sigs: ["e"] });
+    for (let i = 0; i < 4; i++) await t.pass();
+  }
+
+  it("it landed again as failed, before the old slot was finalized: the row goes", async () => {
+    const t = await ahead();
+    await forked(t, true); await allFinal(t);
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+    expect(t.idx.complete()).toBe(true);
+  });
+
+  it("it landed again in another slot, before the old slot was finalized: the row gets that slot's time", async () => {
+    const t = await ahead();
+    await forked(t, false); await allFinal(t);
+    expect(rows(t.store)).toContain(`d ${AT(117)}`);
+    expect(t.idx.complete()).toBe(true);
+  });
+
+  it("the same for a row of the Launcher poll, with no doubted listing", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 115, sigs: ["d"] }); await t.idx.pass([DEX], true);
+    await forked(t, true); await allFinal(t);
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+  });
+
+  it("a restart between the mark and the chain's answer does not end the watch", async () => {
+    const t = await ahead();
+    await forked(t, true);
+    t.c.blocks.push({ slot: 200, sigs: ["e"] });
+    const again = indexer(chain(t.c.blocks).node(() => ({})), t.store);
+    for (let i = 0; i < 4; i++) await again.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+  });
+
+  it("read ahead again after a restart: the row keeps its own slot under watch, not the listed one", async () => {
+    const t = await ahead();
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: ["d"] });
+    const again = indexer(chain(t.c.blocks).node(() => ({})), t.store);
+    await again.idx.pass([DEX], true);
+    for (let i = 0; i < 4; i++) await again.pass();
+    expect(rows(t.store)).toContain(`d ${AT(117)}`);
+  });
+
+  it("given up at the new slot (not answered): the row of the old slot goes, and the gap is told", async () => {
+    const t = await ahead({ LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "0" });
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: ["d"] });
+    t.views.listing = {}; t.views.tx = { lost: [117] }; t.views.blocks = { final: 112 };
+    for (let i = 0; i < 4; i++) await t.pass();
+    expect(t.store.seen("d")).toBe(true);
+    await allFinal(t);
+    for (let i = 0; i < 6; i++) await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "e"]);
+    expect(t.store.skipped()).toBeGreaterThan(0);
+  });
+
+  it("newer trades push it out of the listing before the chain answers: still asked", async () => {
+    const t = await ahead();
+    await forked(t, true);
+    t.c.blocks.push({ slot: 130, sigs: Array.from({ length: 120 }, (_, i) => `n${i}`) });
+    await t.pass();
+    await allFinal(t);
+    expect(sigs(t.store)).not.toContain("d");
+  });
+
+  it("a row the chain holds stays when another slot, that the chain gave up, is all the read mark names", async () => {
+    const t = await ahead();
+    t.c.blocks.splice(3, 1, { slot: 117, sigs: ["d"] }); // a fork that does not last
+    t.views.listing = {}; t.views.blocks = { final: 112 };
+    await t.pass();
+    t.c.blocks.splice(3, 1, { slot: 115, sigs: ["d"] });
+    t.views.listing = { lost: [115] }; t.views.blocks = {}; t.c.blocks.push({ slot: 200, sigs: ["e"] });
+    await t.pass();
+    expect(rows(t.store)).toContain(`d ${AT(115)}`);
+    t.views.listing = {};
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(rows(t.store)).toContain(`d ${AT(115)}`);
+    expect(t.idx.complete()).toBe(true);
+  });
+
+  it("more than 64 rows that the chain does not answer for yet do not keep a later one from being asked", async () => {
+    const t = await readThen();
+    const add = t.store.db.prepare("INSERT INTO lp_vault_events (signature, ix_index, row) VALUES (?, 0, ?)");
+    for (let i = 0; i < 70; i++) add.run(`v${100 + i}`, JSON.stringify({ signature: `v${100 + i}`, slot: 900 })); // above all that is finalized
+    add.run("z", JSON.stringify({ signature: "z", slot: 108 })); // the chain passed over 108
+    const again = indexer(chain(t.c.blocks).node(() => ({})), t.store);
+    await again.pass(); await again.pass();
+    expect(t.store.db.prepare("SELECT COUNT(*) n FROM lp_vault_events WHERE signature='z'").get()).toEqual({ n: 0 });
+    expect(t.store.db.prepare("SELECT COUNT(*) n FROM lp_vault_events").get()).toEqual({ n: 70 });
+  });
+
+  it("asked again, listed at a wrong slot and not answered, then left out: the row stays", async () => {
+    const t = await readThen();
+    t.store.readAgain("c");
+    const { c, node } = chain([...t.c.blocks]);
+    const real = node(() => ({}));
+    let listing: "wrong slot" | "without it" = "wrong slot";
+    const again = indexer(async (m, p) => {
+      if (m === "getTransaction" && p[0] === "c") return null;
+      const v = await real(m, p);
+      if (m !== "getSignaturesForAddress") return v;
+      const l = v as { signature: string; slot: number }[];
+      return listing === "wrong slot" ? l.map((x) => (x.signature === "c" ? { ...x, slot: 113 } : x)) : l.filter((x) => x.signature !== "c");
+    }, t.store);
+    c.blocks.push({ slot: 115, sigs: [] });
+    await again.pass();
+    expect(again.idx.failing).toBe(true);
+    listing = "without it";
+    await again.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+});
+
+it("a pass fetches several transactions at a time (LEAN_FETCH_AHEAD, 8 unless set)", async () => {
+  for (const [env, most] of [[{}, 8], [{ LEAN_FETCH_AHEAD: "3" }, 3]] as const) {
+    const { node } = chain(Array.from({ length: 30 }, (_, i) => ({ slot: 100 + i, sigs: [`s${i}`] })));
+    const real = node(() => ({}));
+    let open = 0, top = 0;
+    const t = indexer(async (m, p) => {
+      if (m !== "getTransaction") return real(m, p);
+      top = Math.max(top, ++open);
+      await new Promise((r) => setTimeout(r, 1));
+      try { return await real(m, p); } finally { open--; }
+    }, new LocalLeanStore(":memory:"), env);
+    await t.pass();
+    expect(top).toBe(most);
+    expect(sigs(t.store)).toHaveLength(30);
+  }
+});
