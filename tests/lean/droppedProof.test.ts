@@ -216,3 +216,64 @@ describe("a cut listing: counted while it lasts, and remembered until the histor
     expect(sigs(t.store)).toEqual(["a", "b", "c", "d"]);
   });
 });
+
+// A state entered on one event must not wait for a second one that never comes, and a doubted listing must not stop what it does show from being recorded.
+describe("a transaction that was never read does not stay open for good", () => {
+  const PATIENCE = { LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "0" };
+
+  it("its block is dropped: forgotten on the chain's proof, without a gap mark", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 120, sigs: ["x"] });
+    t.views.tx = { lost: [120] };
+    await t.pass();
+    expect(t.idx.failing).toBe(true);
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 122, sigs: ["y"] }); t.views.tx = {};
+    await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "y"]);
+    expect(t.idx.failing).toBe(false);
+    expect(t.idx.complete()).toBe(true);
+    expect(t.store.skipped()).toBe(0);
+  });
+
+  it("the listing leaves it out but the chain holds it: still counted, then given up with a mark", async () => {
+    const t = await readThen(PATIENCE);
+    t.c.blocks.push({ slot: 120, sigs: ["x"] });
+    t.views.tx = { lost: [120] };
+    await t.pass();
+    t.c.blocks.push({ slot: 122, sigs: ["y"] });
+    t.views.listing = { lost: [120] };
+    await t.pass();
+    expect(t.idx.failing).toBe(true); // no proof that it is gone
+    expect(t.idx.complete()).toBe(false);
+    await t.pass(); await t.pass(); await t.pass();
+    expect(t.idx.failing).toBe(false);
+    expect(t.store.skipped()).toBe(1); // a trade is missing, and the history says so
+    expect(t.idx.complete()).toBe(false);
+  });
+});
+
+describe("a listing that lacks a known signature does not stop new trades", () => {
+  it("they are recorded at once; the marks stay, nothing is deleted, and the next whole listing reads them in place", async () => {
+    const t = await readThen();
+    const mark = t.store.getMeta(`listed:${DEX}`);
+    t.views.listing = { lost: [110] }; // the node lost the block of c
+    for (const [slot, sig] of [[115, "d"], [116, "e"]] as const) {
+      t.c.blocks.push({ slot, sigs: [sig] });
+      await t.pass();
+      expect(sigs(t.store)).toContain(sig);
+      expect(t.idx.lastErr).toContain("lacks");
+    }
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(t.store.getMeta(`listed:${DEX}`)).toBe(mark);
+    expect(t.store.seen("d")).toBe(false); // read ahead: the full order is still owed
+    expect(t.purged()).toEqual([]);
+    for (let i = 0; i < 6; i++) await t.pass();
+    expect(t.idx.complete()).toBe(false);
+
+    t.views.listing = {};
+    await t.pass(); await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(t.store.seen("d") && t.store.seen("e")).toBe(true);
+    expect(t.idx.complete()).toBe(true);
+  });
+});

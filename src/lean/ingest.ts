@@ -98,7 +98,7 @@ export interface IngestOptions {
   /** addresses whose signatures are listed (default: every configured program id). A persistent service lists the Dex account + the Launcher / RiskController programs: relay cranks and other keeper traffic touch only Core and the relay, so they are never fetched. */
   sourceAddresses?: string[];
   /** a signature the caller already ingested: not fetched, not decoded. While paging a source newest-first, the first page that contains a skipped signature is the last one fetched (everything older was ingested earlier), unless `reached` says how far to go. */
-  skip?: (signature: string) => boolean;
+  skip?: (signature: string, slot: number) => boolean;
   /** the slot up to which the caller has read this source whole (null = not at all): its listing is paged until it is older than that. For a caller that reads some sources more often than others: a skipped signature may then be known from another source. */
   reached?: (source: string) => number | null;
   /** the slot of the newest signature this source has shown before (null = none). Its listing holds that signature: one that ends above it came from a node that does not know the page's `before`, or not the source. The pass then throws ListingCut and records nothing. */
@@ -139,7 +139,7 @@ export interface IngestReport {
   provenForeignTxs: number;
   /** those instructions, per signature */
   ownerUnknown: Array<{ signature: string; program: string; op: number; account: string | null }>;
-  fetchErrors: Array<{ signature: string; error: string }>;
+  fetchErrors: Array<{ signature: string; error: string; slot: number }>;
   trades: number;
   markets: number;
   events: number;
@@ -183,7 +183,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       if (list.length) lowest = list[list.length - 1].slot;
       opts.onPage?.();
       if (list.length < limit) { if (lowest > shown && shown) throw new ListingCut(program, `ends at slot ${lowest === Infinity ? "-" : lowest}, above ${shown}, which it has shown before`); reachedBottom = true; break; }
-      if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature))) break; // reached what an earlier pass ingested
+      if (opts.reached ? to !== null && lowest < to : !opts.pageToEnd && opts.skip && list.some((s) => opts.skip!(s.signature, s.slot))) break; // reached what an earlier pass ingested
       if (page === (opts.maxPages ?? 10) - 1) truncated = true;
       before = list[list.length - 1].signature;
     }
@@ -251,8 +251,8 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
   };
   for (let at = 0; at < ordered.length; at++) {
     const [signature, info] = ordered[at];
-    if (ahead > 1) for (let j = at; j < ordered.length && j < at + ahead; j++) if (!ordered[j][1].err && !opts.skip?.(ordered[j][0])) startFetch(ordered[j][0]); // only the fetches run ahead: the loop body below still records one transaction at a time, oldest first
-    if (opts.skip?.(signature)) continue;
+    if (ahead > 1) for (let j = at; j < ordered.length && j < at + ahead; j++) if (!ordered[j][1].err && !opts.skip?.(ordered[j][0], ordered[j][1].slot)) startFetch(ordered[j][0]); // only the fetches run ahead: the loop body below still records one transaction at a time, oldest first
+    if (opts.skip?.(signature, info.slot)) continue;
     report.signatures.push(signature);
     report.newest = signature;
     if (info.err) {
@@ -264,13 +264,13 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
     const got = await startFetch(signature); inflight.delete(signature);
     if ("error" in got) {
       const e = got.error;
-      report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+      report.fetchErrors.push({ signature, slot: info.slot, error: e instanceof Error ? e.message : String(e) });
       if (opts.stopOnFetchError) break;
       continue;
     }
     resp = got.resp;
     if (!resp) {
-      report.fetchErrors.push({ signature, error: "getTransaction returned null (not yet available or pruned)" });
+      report.fetchErrors.push({ signature, slot: info.slot, error: "getTransaction returned null (not yet available or pruned)" });
       if (opts.stopOnFetchError) break;
       continue;
     }
@@ -281,7 +281,7 @@ export async function ingestLean(opts: IngestOptions): Promise<IngestReport> {
       const unknownSeats = first.unresolved.map((u) => u.seat).filter((x): x is NonNullable<typeof x> => !!x);
       if (unknownSeats.length) {
         try { await readSeats(tx, unknownSeats); } catch (e) {
-          report.fetchErrors.push({ signature, error: e instanceof Error ? e.message : String(e) });
+          report.fetchErrors.push({ signature, slot: info.slot, error: e instanceof Error ? e.message : String(e) });
           if (opts.stopOnFetchError) break;
           continue;
         }
