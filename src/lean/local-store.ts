@@ -112,6 +112,7 @@ export class LocalLeanStore {
     if (this.getMeta("winddown_close_v2") !== null) return false;
     const sigs = "SELECT DISTINCT signature FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown','unresolved_fill')";
     this.unsee(`signature IN (${sigs})`);
+    this.db.exec("INSERT OR REPLACE INTO meta (k,v) SELECT 'units:' || signature || ':' || subject || ':' || slab_address, json_extract(row,'$.detail.units') FROM lean_events WHERE kind='dead_leg_cleared' AND json_extract(row,'$.detail.units') IS NOT NULL"); // the next reading can come without the log
     this.db.exec(`DELETE FROM lean_events WHERE kind IN ('dead_leg_cleared','market_winddown')`); // what is told as unknown stays until its transaction is read (forgetTold)
     if (this.getMeta("backfilled") !== null) this.catchUp();
     return true;
@@ -166,11 +167,13 @@ export class LocalLeanStore {
   }
   /** those let go while they were only to be read again (live.ts, fetchFailed) */
   owed(): string[] { return (this.st("SELECT substr(k,6) s FROM meta WHERE k LIKE 'owed:%'").all() as { s: string }[]).map((r) => r.s); }
-  /** Unsees one transaction whose slot is told by what is on record of it, so that a catch-up reads back to there and not from the start. */
+  /** Unsees an owed transaction, also when it is unseen already (a listing left it out last time). `unread` goes back to the slot that what is on record of it tells, so that the catch-up reads to there and not from the start. */
   readAgain(sig: string): void {
-    this.st("UPDATE seen SET slot=COALESCE((SELECT MAX(slot) FROM lean_events WHERE signature=?1), slot) WHERE signature=?1").run(sig);
-    this.unsee("signature=?", sig);
-    this.deleteMeta(`owed:${sig}`); this.setMeta("named", sig);
+    const { s } = this.st("SELECT MAX(slot) s FROM lean_events WHERE signature=?").get(sig) as { s: number | null };
+    const had = this.getMeta("unread");
+    if (s !== null) this.setMeta("unread", String(had === null ? s : Math.min(s, Number(had))));
+    this.st("DELETE FROM seen WHERE signature=?").run(sig);
+    this.setMeta("named", sig);
   }
   /** the full pass after startReread() ended clean: the re-read is done */
   finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
@@ -189,7 +192,7 @@ export class LocalLeanStore {
   positionContext(): PositionContext {
     const owners = this.st("SELECT DISTINCT actor FROM lean_events WHERE kind='portfolio_open' AND subject=? AND slot<=? LIMIT 2");
     // from the row, or from what is told while the wallet is not known. A row with a side or a price is no close of a broke seat
-    const clearedUnits = this.st("SELECT json_extract(row,'$.detail.units') u FROM lean_events WHERE signature=? AND kind='dead_leg_cleared' AND subject=? AND slab_address=?");
+    const clearedUnits = this.st("SELECT COALESCE((SELECT json_extract(row,'$.detail.units') FROM lean_events WHERE signature=?1 AND kind='dead_leg_cleared' AND subject=?2 AND slab_address=?3), (SELECT v FROM meta WHERE k='units:' || ?1 || ':' || ?2 || ':' || ?3)) u");
     const closeSize = this.st("SELECT size FROM trades WHERE tx_signature=?1 AND leg_index=?2 AND slab_address=?3 AND side IS NULL AND price IS NULL UNION ALL SELECT json_extract(row,'$.detail.proven.size') FROM lean_events WHERE signature=?1 AND kind='unresolved_fill' AND slab_address=?3 AND json_extract(row,'$.detail.proven.leg_index')=?2");
     const wd = this.st("SELECT MIN(slot) s FROM lean_events WHERE kind='market_winddown' AND slab_address=?");
     const q = (sql: string) => this.st(sql);

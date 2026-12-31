@@ -292,7 +292,7 @@ export class Indexer {
         skip: (s) => { const known = store.seen(s) || (peek && this.peeked.has(s)); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) store.markSeen(sig, slot); },
         onDecoded: (d, info) => {
-          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.aside ? 0 : info.slot); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) this.peeked.add(info.signature); else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
@@ -332,7 +332,7 @@ export class Indexer {
   private async askOwed(): Promise<void> {
     for (const sig of this.o.store.owed()) {
       let tx: unknown;
-      try { tx = await this.rpc("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]); } catch { return; }
+      try { tx = await this.rpc("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]); } catch { continue; }
       if (tx) this.o.store.readAgain(sig);
     }
   }
@@ -368,7 +368,8 @@ export class Indexer {
     this.failures.set(f.signature, { n, since });
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);
     // one that is on record and was only to be read again: newer ones do not wait for it for long. It is owed, not given up: asked for again with each second look (askOwed)
-    if (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature)) {
+    const owed = store.getMeta(`owed:${f.signature}`) !== null; // let go before: it had its passes
+    if (owed || (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature))) {
       store.markSeen(f.signature, 0); store.setMeta(`owed:${f.signature}`, f.error.slice(0, 200)); this.failures.delete(f.signature); this.log(`ALARM ${f.signature} is not read again after ${n} passes, asked for again later: ${f.error.slice(0, 120)}`);
     } else if (n >= maxFails && this.now() - since >= giveUpMs) {
       store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); store.setMeta("lastSkip", String(this.now())); this.failures.delete(f.signature);

@@ -754,6 +754,57 @@ describe("one transaction read twice, late, or in another order", () => {
     expect(says(w, sig)).toEqual({ rows: [{ trader: A.wallet, size: "500" }], events: ["500"], told: [] });
   });
 
+  /** broke-seat closes of the named seats that waited for their wallets and were let go */
+  async function letGo(n = 1) {
+    const clock = { at: 0 }, w = makeWorld({ complete: true }), seats = Array.from({ length: n }, mkSeat);
+    const opens = seats.map((s) => w.land([openSeatTx(s)], null));
+    const closes = seats.map((s) => w.land([{ top: over(22, [s]), inner: [core12(s)] }], broke([s], [500n])));
+    for (const o of opens) w.hidden.add(o.sig);
+    const ixer = w.makeIndexer(() => clock.at); await ixer.pass(); w.hidden.clear();
+    const txs = closes.map((c) => w.txs.find((x) => x.sig === c.sig)!), resps = txs.map((t) => t.resp); for (const t of txs) t.resp = null;
+    for (let i = 0; i < 25 * n; i++) await ixer.pass();
+    for (const c of closes) expect(w.store.seen(c.sig)).toBe(true);
+    return { w, seats, closes, txs, resps, ixer, clock };
+  }
+
+  it("one that is asked for again stays owed until it is read, also when the next listing leaves it out", async () => {
+    const t = await letGo(), sig = t.closes[0].sig;
+    const later = (n: number, by: number) => { for (let i = 0; i < n; i++) { const f = t.w.land([], null, [F.dex, F.riskController]), x = t.w.txs.find((y) => y.sig === f.sig)!; x.slot = x.resp.slot = f.slot + by; } };
+    later(1100, 10_000); later(10, 30_000); // the second look's first page goes past its cut, so it does not come to this one
+    for (let i = 0; i < 3; i++) await t.ixer.pass();
+    t.txs[0].resp = t.resps[0]; t.w.hidden.add(sig); t.clock.at = 700_000; await t.ixer.pass(); await t.ixer.pass();
+    t.w.hidden.clear(); t.clock.at = 1_400_000; for (let i = 0; i < 3; i++) await t.ixer.pass();
+    expect(says(t.w, sig).rows).toEqual([{ trader: t.seats[0].wallet, size: "500" }]);
+  }, 60_000);
+
+  it("one that the node answers with an error does not keep the others from being asked for", async () => {
+    const t = await letGo(2);
+    t.txs[0].resp = { get broken(): never { throw new Error("node error"); } }; t.txs[1].resp = t.resps[1];
+    t.clock.at = 700_000; for (let i = 0; i < 4; i++) await t.ixer.pass();
+    expect(says(t.w, t.closes[1].sig).rows).toEqual([{ trader: t.seats[1].wallet, size: "500" }]);
+  });
+
+  it("one that was let go and fails again holds newer ones for one pass, not for the patience again", async () => {
+    const t = await letGo(), C = mkSeat(); t.w.land([openSeatTx(C)], null); await t.ixer.pass();
+    let answers = 0; Object.defineProperty(t.txs[0], "resp", { get: () => (answers++ === 0 ? t.resps[0] : null) }); // there when asked for, gone when read
+    t.clock.at = 700_000; await t.ixer.pass();
+    const next = t.w.land([{ top: settle(C), inner: [vsPool(C, false, 500n)] }], null);
+    await t.ixer.pass(); await t.ixer.pass(); await t.ixer.pass();
+    expect(says(t.w, next.sig).rows).toHaveLength(1);
+  });
+
+  it("a new file keeps the size that the Core logged, too: its second reading of a clear can come without the log", async () => {
+    const w = makeWorld({ complete: false }), A = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
+    w.land([openSeatTx(A)], null);
+    const fills = [300n, 200n, 100n].map((q) => w.land([{ top: settle(A), inner: [vsPool(A, true, q)] }], null));
+    w.land([windDownTx()], null, [F.dex]);
+    const { sig } = w.land([clearTx(A)], [`Program ${F.core} invoke [1]`, `Program log: 0xd, 0x0, 0x258, 0x0, 0x0`, `Program ${F.core} success`], [F.dex]);
+    w.logOverrides.set(sig, (c, l) => (c === 0 ? l : null));
+    w.hidden.add(fills[1].sig); w.hidden.add(fills[2].sig);
+    const ixer = w.makeIndexer(); for (let i = 0; i < 3; i++) await ixer.pass();
+    expect([w.store.db.prepare("SELECT size FROM trades WHERE tx_signature=?").all(sig), w.store.db.prepare("SELECT amount FROM lean_events WHERE signature=? AND kind='dead_leg_cleared'").all(sig)]).toEqual([[], [{ amount: "600" }]]);
+  });
+
   it("two clears of one slot do not have each other read again and again", async () => {
     const w = makeWorld({ complete: true }), A = mkSeat(), B = mkSeat(); event(w, "mc", "market_created", MARKET, null, null, null, S0 - 10);
     const open = w.land([openSeatTx(A)], null); w.land([openSeatTx(B)], null); for (const s of [A, B]) w.land([{ top: settle(s), inner: [vsPool(s, true, 300n)] }], null);
