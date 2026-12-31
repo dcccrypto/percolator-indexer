@@ -355,3 +355,30 @@ describe("a row read ahead or read before is held against the chain like any oth
     expect(t.store.seen("e")).toBe(false);
   });
 });
+
+describe("a source that answers an empty listing does not hold up the others", () => {
+  it("new trades are recorded pass after pass, nothing is deleted, and the history does not say complete", async () => {
+    const OTHER = pk(9);
+    const { c, node } = chain(HISTORY());
+    const inner = node(() => ({}));
+    let empty = false;
+    // the second source has one signature of its own; later its node has no history of it and answers nothing
+    const rpc: RpcCall = async (method, params) => (method === "getSignaturesForAddress" && params[0] === OTHER ? (empty ? [] : [{ signature: "a", slot: 100, err: null }]) : inner(method, params));
+    let now = 1_800_000_000_000;
+    const store = new LocalLeanStore(":memory:");
+    const idx = new Indexer({ store, rpc, programs, sources: [DEX, OTHER], pollMs: 30_000, now: () => now });
+    const pass = async () => { now += 60_000; return idx.pass(); };
+    await pass(); await pass();
+    expect(store.getMeta(`listed:${OTHER}`)).toBe("100");
+    empty = true;
+    for (const [slot, sig] of [[115, "d"], [116, "e"], [117, "f"]] as const) {
+      c.blocks.push({ slot, sigs: [sig] });
+      await pass();
+      expect(sigs(store)).toContain(sig);
+    }
+    expect(idx.lastErr).toContain("shown before");
+    for (let i = 0; i < 6; i++) await pass();
+    expect(sigs(store)).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(idx.complete()).toBe(false);
+  });
+});
