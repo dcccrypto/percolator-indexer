@@ -246,6 +246,7 @@ export class Indexer {
       const end = full && whole; // it ends a catch-up: nothing under it is looked for again
       const bottom = end && sources.some((s) => this.listedTo(s) === null); // one of them is listed whole: so are all, or what is known could not be looked for in the listings (onListed)
       const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
+      const fromStart = end && sources.every((s) => (to(s) ?? 0) <= 0); // taken now: the marks move with this pass
       let pages = 0;
       let found = 0;
       let droppedHighSlot = -1;
@@ -266,7 +267,7 @@ export class Indexer {
           }
           const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
           const missing = store.unlistedRows(signatures, floor);
-          if (!missing.length) return;
+          if (!missing.length) { this.cuts.delete(ALL); return; } // nothing known is lacking: short listings between good ones do not add up
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
           // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
           const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
@@ -274,12 +275,10 @@ export class Indexer {
             if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
             return;
           }
-          for (const m of missing) {
-            const tx = await this.rpc("getTransaction", [m.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: COMMITMENT }]);
-            if (tx && !tx.meta?.err && Number(tx.slot) === m.slot) {
-              if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
-              return;
-            }
+          for (const m of missing) if (!(await this.notInChain(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
+            if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+            this.log(`ALARM ${missing.length} known signature(s) are not listed and the chain does not show them dropped: kept`);
+            return;
           }
           for (const m of missing) {
             store.dropTransaction(m.signature);
@@ -314,7 +313,7 @@ export class Indexer {
       for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        if (!cut) { for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again
+        if (!cut) { if (fromStart) for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
         store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
@@ -327,6 +326,20 @@ export class Indexer {
       return r;
     } catch (e) { if (e instanceof ListingCut) { const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() }); }
       this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
+  }
+
+  /**
+   * The finalized chain does not hold `signature` at `slot`: the block of that slot lacks it, or the first block after the slot names a parent below it (the chain passed over the slot).
+   * A `null` from getTransaction shows neither: a node that is behind, or lost a piece of its history, answers it, too. A block names its parent also on such a node. No answer, or an error, shows nothing.
+   */
+  private async notInChain(signature: string, slot: number): Promise<boolean> {
+    try {
+      const [first] = (await this.rpc("getBlocks", [slot, slot + 500, { commitment: "finalized" }])) as number[];
+      if (first === undefined) return false; // not finalized that far yet, or this node is behind
+      const block = (await this.rpc("getBlock", [first, { commitment: "finalized", transactionDetails: first === slot ? "signatures" : "none", rewards: false, maxSupportedTransactionVersion: 1 }])) as { parentSlot?: number; signatures?: string[] } | null;
+      if (first === slot) return Array.isArray(block?.signatures) && !block.signatures.includes(signature);
+      return typeof block?.parentSlot === "number" && block.parentSlot < slot;
+    } catch { return false; }
   }
 
   /** the wallet of a seat became known: the transactions that were told as unknown for want of it are unseen again (rememberSeats), and only a full pass reaches them */

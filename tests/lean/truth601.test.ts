@@ -242,6 +242,8 @@ describe("dropped confirmed block is purged from trades, candles, and never bloc
         return l.slice(0, o.limit).map((x) => ({ signature: x.signature, slot: x.slot, err: null }));
       }
       if (method === "getTransaction") return visible.find((x) => x.signature === params[0])?.response ?? null;
+      if (method === "getBlocks") return visible.map((x) => x.slot).filter((s) => s >= (params[0] as number) && s <= (params[1] as number));
+      if (method === "getBlock") { const i = visible.findIndex((x) => x.slot === params[0]); return { parentSlot: i > 0 ? visible[i - 1].slot : 0, signatures: [visible[i].signature] }; }
       if (method === "getMultipleAccounts") return { context: { slot: 110 }, value: (params[0] as string[]).map(() => null) };
       if (method === "getRecentPerformanceSamples") return [];
       throw new Error(method);
