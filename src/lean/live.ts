@@ -231,7 +231,7 @@ export class Indexer {
     const skipped = this.o.store.getMeta("lastSkip");
     return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000) && !this.unproven();
   }
-  /** a row that the finalized chain has neither shown nor ruled out for longer than the patience: the history may hold a trade that the chain does not */
+  /** a row of the last 24 h that the finalized chain has neither shown nor ruled out for longer than the patience: the history may hold a trade that the chain does not */
   private unproven(): boolean { const until = this.now() - this.patience.ms; for (const since of this.unseenRows.values()) if (since !== null && since <= until) return true; return false; }
   private hold(signature: string): void { if (!this.unseenRows.has(signature)) this.unseenRows.set(signature, null); }
 
@@ -371,8 +371,10 @@ export class Indexer {
       const has = await this.onChain(signature, at), since = this.unseenRows.get(signature);
       this.unseenRows.delete(signature);
       if (has === undefined) {
-        this.unseenRows.set(signature, mark === 0 ? null : since ?? this.now()); // mark 0: a pass had read it, and it is owed or given up, which is told in its own way
-        if (since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${at}: kept, and the history does not say complete`);
+        // mark 0: a pass had read it, and it is owed or given up, which is told in its own way. Over a day old (or undated), it is in no figure of the last 24 h and does not hold them back, as a given-up transaction does not
+        const time = store.rowTime(signature), counts = mark !== 0 && time !== null && this.now() - time < 86_400_000;
+        this.unseenRows.set(signature, counts ? since ?? this.now() : null);
+        if (counts && since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${at}: kept, and the history does not say complete`);
       }
       if (has !== false) continue;
       this.forget(signature, at);

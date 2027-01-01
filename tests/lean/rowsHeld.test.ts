@@ -155,6 +155,18 @@ describe("rows and the finalized chain", () => {
     expect(t.idx.complete()).toBe(true);
   });
 
+  it("held 1c: a day after the block time of the row, complete() is true again, also after a restart; the row stays", async () => {
+    const t = await unanswered();
+    for (let i = 0; i < 11; i++) await t.pass();
+    expect(t.idx.complete()).toBe(false);
+    t.later(86_400_000); await t.pass();
+    expect(t.idx.complete()).toBe(true);
+    const again = indexer(t.c.rpc, t.store); again.later(86_400_000);
+    for (let i = 0; i < 12; i++) await again.pass();
+    expect(again.idx.complete()).toBe(true);
+    expect(sigs(t.store)).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
   it("held 1b: the same for a row that the chain moved to another slot, where it was read again", async () => {
     const t = await readThen();
     t.c.blocks.push({ slot: 115, sigs: ["d"] }); await t.idx.pass([DEX], true);

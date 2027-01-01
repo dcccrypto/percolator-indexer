@@ -248,6 +248,8 @@ export class LocalLeanStore {
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
   /** the slots that the rows of this signature carry; none = no row */
   rowSlots(sig: string): number[] { return (this.st("SELECT slot FROM lean_events WHERE signature=?1 UNION SELECT json_extract(row,'$.slot') FROM lp_vault_events WHERE signature=?1").all(sig) as { slot: number | null }[]).flatMap((r) => (r.slot === null ? [] : [r.slot])); }
+  /** the block time (unix ms) of the newest dated event of this signature; null = none is dated */
+  rowTime(sig: string): number | null { const t = (this.st("SELECT MAX(block_time) t FROM lean_events WHERE signature=?").get(sig) as { t: string | null }).t; return t === null ? null : Date.parse(t); }
   /** the row number up to which the stream of `t` has been: a number is given once, also when its row is removed */
   lastNumber(t: "trades" | "markets"): number { return Number((this.st(`SELECT ${lastNumber(t)} m`).get() as { m: number }).m); }
   seenSlot(sig: string): number | null { const r = this.st("SELECT slot FROM seen WHERE signature=?").get(sig) as { slot: number } | undefined; return r ? r.slot : null; }
