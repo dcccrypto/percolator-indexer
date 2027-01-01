@@ -30,6 +30,10 @@ export interface SocketLike {
 const LOOK_MS = 600_000, LOOK_SLOTS = 5000;
 /** in the place of a source: the listings of all of them taken together */
 const ALL = "all sources";
+/** the mark of known signatures that the node does not list and that the indexer went on from: it is a gap mark like any other (owners are not worked out), but hides no 24 h figure */
+const LACKING = "skipped:listing:lacking";
+/** the last good figures stand through this many whole passes that leave something waited for; a hole is marked at the next one, not before HOLE_MS (the finalized chain needs a while to show a dropped block) */
+const GRACE = 2, HOLE_MS = 60_000;
 const SILENT_MS = 10_000, COMMITMENT = "confirmed";
 /** how often the slot time is read from the chain (one request; a failed read is asked again then), and how long the first one is waited for */
 const SLOT_TIME_MS = 60_000, FIRST_SLOT_WAIT_MS = 2000;
@@ -126,6 +130,7 @@ export function websocketUrl(rpc: string, configured: string | undefined): strin
   return u.toString();
 }
 
+const lowest = (slots: ReadonlyMap<string, number>): number => [...slots.values()].reduce((a, b) => Math.min(a, b), Infinity);
 const accountOf = (v: any): Account | null => (v && Array.isArray(v.data) ? { data: new Uint8Array(Buffer.from(v.data[0], "base64")), owner: String(v.owner) } : null);
 
 export interface IndexerOptions {
@@ -155,6 +160,11 @@ export class Indexer {
   behind: boolean;
   private rereadPending: boolean;
   private lastFull = 0;
+  /** when the last pass over every source ran clean (0 = none in this process), and how many over every source left something waited for since */
+  private wholeAt = 0;
+  private unclean = 0;
+  /** for each lacking signature that is a hole (something at or after it is listed): the whole passes that saw it so, and since when. Which are lacking is in the file (`hole:`) */
+  private readonly holes = new Map<string, { n: number; since: number }>();
   /** a full pass this often while the socket is up, and an account sample this often (LEAN_SAFETY_PASS_MS, LEAN_SAMPLE_MS) */
   private safetyMs = 60_000; private sampleMs = 30_000;
   /** the history counts as read up to now while the last pass is younger than this: longer than the safety pass, never under 5 minutes */
@@ -199,7 +209,12 @@ export class Indexer {
     // a catch-up begun by a version without `unread` (a way back and forth between versions): it did not say how far back it must read, so to the end
     const begun = o.store.getMeta("catchup"), unread = o.store.getMeta("unread");
     if (begun !== null ? !begun.startsWith("marks ") : o.store.getMeta("named") !== null && unread === null) o.store.setMeta("unread", "0");
-    if (o.store.cutListings().length) { o.store.setMeta("unread", "0"); o.store.catchUp(); } // a listing that was taken although it was cut: tried whole again at each start
+    const cuts = o.store.cutListings();
+    if (cuts.length) { // a listing that was taken although it was cut: tried whole again at each start; for lacking signatures alone, from a little before the oldest of them
+      const lacked = cuts.every((k) => k === LACKING) ? lowest(o.store.noted("unlisted:")) : Infinity;
+      o.store.setMeta("unread", String(lacked === Infinity ? 0 : Math.max(0, Math.min(lacked - LOOK_SLOTS, Number(o.store.getMeta("unread") ?? Infinity))))); o.store.catchUp();
+    }
+    this.lastSlot = o.store.newestSeen(); // not 0 until the first transaction of this process: a reader would take that for the whole chain behind
     const fills = o.store.rereadFastFills(); // before startReread, which drops the marks it looks for
     if (fills) this.log(`${fills} seat fill / close transaction(s) that could not be read are read again`);
     this.rereadPending = o.store.startReread(); // the transactions decoded before the wind-down close existed are decoded again by the next full pass
@@ -225,10 +240,12 @@ export class Indexer {
   }
 
   requestsLastMinute(): number { const cut = this.now() - 60_000; return this.calls.filter((t) => t > cut).length; }
+  /** the last clean pass over every source is younger than `limit`, no catch-up runs, and nothing (a fetch, a doubted listing) has been waited for through more than GRACE whole passes */
+  upToDate(limit: number): boolean { return this.wholeAt > 0 && this.now() - this.wholeAt < limit && !this.behind && this.unclean <= GRACE; }
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && this.upToDate(this.staleMs) && (skipped === null || this.now() - Number(skipped) > 86_400_000);
   }
 
   /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
@@ -248,12 +265,14 @@ export class Indexer {
       const look = whole && (this.deepLook || (!full && this.now() - this.lastLook >= LOOK_MS)), unread = Number(store.getMeta("unread") ?? Infinity);
       const end = full && whole; // it ends a catch-up: nothing under it is looked for again
       const bottom = end && sources.some((s) => this.listedTo(s) === null); // one of them is listed whole: so are all, or what is known could not be looked for in the listings (onListed)
-      const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread); };
+      const doubt = whole ? lowest(store.noted("hole:")) : Infinity; // a doubted one is looked for however far back it lies by now
+      const to = (source: string): number | null => { const t = this.listedTo(source); return bottom || t === null ? null : Math.min(look ? t - LOOK_SLOTS : t, unread, doubt); };
       const fromStart = end && sources.every((s) => (to(s) ?? 0) <= 0); // taken now: the marks move with this pass
       let pages = 0;
       let found = 0;
       let droppedHighSlot = -1;
       let listing = null as ReadonlyMap<string, unknown> | null; // what a whole pass was shown
+      const held = store.skipped(); // gap marks before this pass
       // oldest first; the pass STOPS at the first transaction it cannot fetch (nothing newer is recorded ahead of it) and retries it next pass
       const r = await ingestLean({ rpc: this.rpc, programs, sourceAddresses: sources, limit: full || look ? 1000 : peek && above === undefined ? 20 : 100, maxPages: full ? Number(this.env.LEAN_BACKFILL_PAGES ?? 3000) : peek ? 1 : 40, abortIfTruncated: !full && !peek, deps: peek ? this.ahead : store.deps(), headState: true, stopOnFetchError: above === undefined, fetchAhead: Number(this.env.LEAN_FETCH_AHEAD ?? 8), // a read ahead after a doubted listing marks nothing: one that is not answered holds nothing back
         extraStates: market ? (_tx, d) => this.extraStates(d) : undefined,
@@ -272,27 +291,49 @@ export class Indexer {
           }
           await this.checkUnseenRows(signatures);
           const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
-          const missing = store.unlistedRows(signatures, floor);
+          const marked = store.noted("unlisted:"), doubted = store.noted("hole:");
+          if (look) for (const [signature, slot] of [...marked].filter(([s]) => !signatures.has(s)).sort((a, b) => b[1] - a[1]).slice(0, 64)) // marked before the chain showed it dropped: asked again with each second look
+            if (await this.gone(signature, slot)) { store.dropTransaction(signature); market?.data.dropSlot(slot); droppedHighSlot = Math.max(droppedHighSlot, slot); this.log(`dropped block: purged ${signature} at slot ${slot}`); }
+          const lacking = new Map(store.unlistedRows(signatures, floor).filter((m) => !marked.has(m.signature)).map((m) => [m.signature, m.slot]));
+          for (const [sig, slot] of doubted) if (!signatures.has(sig)) lacking.set(sig, slot);
+          const missing = [...lacking].map(([signature, slot]) => ({ signature, slot }));
           if (!missing.length) { this.cuts.delete(ALL); return; } // nothing known is lacking: short listings between good ones do not add up
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
-          // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
-          const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
-          if (!canBeDropped) {
-            if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
-            return;
-          }
-          for (const m of missing) if (!(await this.gone(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
-            if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
-            this.log(`ALARM ${missing.length} known signature(s) are not listed and the chain does not show them dropped: kept`);
-            return;
-          }
-          for (const m of missing) {
+          const purge = (m: { signature: string; slot: number }): void => {
             store.dropTransaction(m.signature);
             market?.data.dropSlot(m.slot);
             droppedHighSlot = Math.max(droppedHighSlot, m.slot);
+            this.holes.delete(m.signature);
             this.log(`dropped block: purged ${m.signature} at slot ${m.slot}`);
+          };
+          // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
+          const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
+          if (!canBeDropped && !end && !missing.some((m) => minSlot < m.slot || doubted.has(m.signature))) { this.cuts.delete(ALL); return; } // all older than everything listed: a node that keeps less history
+          if (canBeDropped) {
+            let gone = true;
+            for (const m of missing) if (!(await this.gone(m.signature, m.slot))) { gone = false; break; } // nothing is deleted until the chain shows it for each
+            if (gone) { missing.forEach(purge); this.cuts.delete(ALL); return; }
           }
-          this.cuts.delete(ALL);
+          // Kept, and on record from now on, so that newer signatures do not push it out of sight. One with something listed at or after it is a hole: after the grace it is marked and gone on from
+          let rest = 0, noted = 0;
+          for (const m of missing) {
+            if (!doubted.has(m.signature)) store.setMeta(`hole:${m.signature}`, String(m.slot));
+            // ends early, as far as can be told: a node that is behind. More than 64 in a catch-up: a broken page rather than signatures that are lacked for good. Both wait out the whole patience
+            if (m.slot > maxSlot || (end && missing.length > 64)) { rest++; continue; } // its count as a hole stays: listings of two nodes may take turns
+            const h = this.holes.get(m.signature), n = (h?.n ?? 0) + 1, since = h?.since ?? this.now();
+            this.holes.set(m.signature, { n, since });
+            if (n <= GRACE || this.now() - since < Math.min(HOLE_MS, this.patience.ms)) { rest++; continue; }
+            if (missing.length <= 64 && (await this.gone(m.signature, m.slot))) { purge(m); continue; }
+            store.deleteMeta(`hole:${m.signature}`); this.holes.delete(m.signature);
+            store.setMeta(`unlisted:${m.signature}`, String(m.slot)); noted++;
+          }
+          if (noted) {
+            if (store.getMeta(LACKING) === null) store.setMeta(LACKING, new Date(this.now()).toISOString());
+            this.log(`ALARM ${noted} known signature(s) are not listed and the chain does not show them dropped: kept and marked, there may be a gap beside them`);
+          }
+          if (!rest) { this.cuts.delete(ALL); return; }
+          if (!givenUp) throw new ListingCut(ALL, `lacks ${rest} known signature(s)`);
+          this.log(`ALARM ${rest} known signature(s) are not listed and the chain does not show them dropped: kept`);
         },
         onPage: () => { if (full && ++pages > this.deepest) { this.deepest = pages; this.scanned++; } },
         skip: (s, slot) => { const known = store.seen(s) || (peek && (this.peeked.has(s) || (above !== undefined && slot < above))); if (known) this.scanned++; return known; },
@@ -315,24 +356,31 @@ export class Indexer {
       }
       if (look && !r.truncated && !r.fetchErrors.length) { this.lastLook = this.now(); this.deepLook = false; await this.askOwed(); }
       this.deepest = 0;
+      // read: what a listing shows again is not lacked any more
+      if (listing && !r.truncated && !r.fetchErrors.length) for (const kind of ["hole:", "unlisted:"] as const) for (const sig of store.noted(kind).keys()) if (listing.has(sig)) { store.deleteMeta(kind + sig); this.holes.delete(sig); }
       let cut = false;
       for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        if (!cut) { if (fromStart) for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
+        if (!cut) { if (fromStart) for (const k of store.cutListings()) if (k !== LACKING) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
         store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
       }
+      if (!store.noted("unlisted:").size) store.deleteMeta(LACKING);
+      // no gap mark is left: the clears that had no row because of one (positionContext: an owner and a position need the whole history) are read again
+      if (held && !store.skipped() && store.rereadClears()) store.setMeta("named", "a gap mark that went");
       this.readWaiting();
       this.lastPass = this.now(); this.passes++; this.lastErr = "";
       if (r.fetchErrors.length) this.fetchFailed(r.fetchErrors[0]);
       if (listing) await this.unlistedFailures(listing);
+      if (whole) { if (r.truncated || r.fetchErrors.length || this.failures.size || this.cuts.size) this.unclean++; else { this.wholeAt = this.now(); this.unclean = 0; } }
       for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
     } catch (e) {
       if (e instanceof ListingCut) {
+        if (whole) this.unclean++;
         const c = this.cuts.get(e.source); this.cuts.set(e.source, { n: (c?.n ?? 0) + 1, since: c?.since ?? this.now() });
         // the listing is doubted, so nothing is marked read and no mark moves; what it shows as newer than all that is read is still recorded, read ahead as a push is
         if (whole) await this.pass(this.o.sources, true, Number((store.db.prepare("SELECT MAX(IFNULL((SELECT MAX(slot) FROM seen), 0), IFNULL((SELECT MAX(slot) FROM lean_events), 0)) s").get() as { s: number }).s));

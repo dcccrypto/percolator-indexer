@@ -236,7 +236,7 @@ describe("a transaction that was never read does not stay open for good", () => 
   });
 
   it("the listing leaves it out but the chain holds it: still counted, then given up with a mark", async () => {
-    const t = await readThen(PATIENCE);
+    const t = await readThen({ ...PATIENCE, LEAN_MAX_FETCH_FAILS: "5" });
     t.c.blocks.push({ slot: 120, sigs: ["x"] });
     t.views.tx = { lost: [120] };
     await t.pass();
@@ -244,7 +244,9 @@ describe("a transaction that was never read does not stay open for good", () => 
     t.views.listing = { lost: [120] };
     await t.pass();
     expect(t.idx.failing).toBe(true); // no proof that it is gone
-    expect(t.idx.complete()).toBe(false);
+    expect(t.idx.complete()).toBe(true); // the last good figures stand for two whole passes
+    await t.pass();
+    expect([t.idx.failing, t.idx.complete()]).toEqual([true, false]);
     await t.pass(); await t.pass(); await t.pass();
     expect(t.idx.failing).toBe(false);
     expect(t.store.skipped()).toBe(1); // a trade is missing, and the history says so
@@ -253,7 +255,7 @@ describe("a transaction that was never read does not stay open for good", () => 
 });
 
 describe("a listing that lacks a known signature does not stop new trades", () => {
-  it("they are recorded at once; the marks stay, nothing is deleted, and the next whole listing reads them in place", async () => {
+  it("they are recorded at once and nothing is deleted; after two whole passes it is marked and the order goes on", async () => {
     const t = await readThen();
     const mark = t.store.getMeta(`listed:${DEX}`);
     t.views.listing = { lost: [110] }; // the node lost the block of c
@@ -268,12 +270,14 @@ describe("a listing that lacks a known signature does not stop new trades", () =
     expect(t.store.seen("d")).toBe(false); // read ahead: the full order is still owed
     expect(t.purged()).toEqual([]);
     for (let i = 0; i < 6; i++) await t.pass();
-    expect(t.idx.complete()).toBe(false);
+    expect([t.store.noted("unlisted:"), t.store.skipped(), t.purged()]).toEqual([new Map([["c", 110]]), 1, []]);
+    expect(t.store.seen("d") && t.store.seen("e")).toBe(true);
+    expect(t.idx.complete()).toBe(true);
 
     t.views.listing = {};
     await t.pass(); await t.pass();
     expect(sigs(t.store)).toEqual(["a", "b", "c", "d", "e"]);
-    expect(t.store.seen("d") && t.store.seen("e")).toBe(true);
+    expect([t.store.noted("unlisted:").size, t.store.skipped()]).toEqual([0, 0]);
     expect(t.idx.complete()).toBe(true);
   });
 });

@@ -7,7 +7,7 @@
  *        LEAN_RPC_FALLBACKS (comma list, `off` = none), LEAN_RPC_FALLBACK_FILE (file with one more url, never logged), LEAN_INDEXER_CORS_ORIGINS (devnet default *, mainnet-beta default none)
  *
  * HTTP (JSON; it serves public chain data; bind 127.0.0.1 unless you mean otherwise, LEAN_INDEXER_HOST):
- *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, lastProgressAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, backfilled }   503 only when there was neither a finished pass nor any progress for 5 min (a long first catch-up stays 200, status catching-up); degraded while a transaction was given up on
+ *   GET /health                       { ok, status (ok | catching-up | degraded | stale), behind, lastPassAgeSec, lastProgressAgeSec, passes, lastError, newestSlot, counts, skippedSignatures, unlistedSignatures, backfilled }   503 only when there was neither a finished pass nor any progress for 5 min (a long first catch-up stays 200, status catching-up); ok only with a recent clean pass over every listing and nothing waited for through more than two of them; unlistedSignatures = known ones that the node does not list, marked and gone on from; degraded for the day after a transaction or a listing was given up on
  *   GET /ready                        { ready, reasons[], ...same fields }   200 only when status is ok, the last pass is under 2 min old and the live feed is not down (apps wait for this; probes use /health)
  *   GET /lean/trades?trader=&market=&limit=      newest first
  *   GET /lean/markets?limit=&since=     since = unix ms: only rows written after it (compare with a row's `indexedAt`)

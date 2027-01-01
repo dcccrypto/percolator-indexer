@@ -394,6 +394,10 @@ describe("Indexer.complete() on fetch errors and >40k-sigs lookback termination"
     await idx.pass();
     expect(idx.failing).toBe(true);
     expect(store.seen("newerTrade")).toBe(false);
+    expect(idx.complete()).toBe(true); // the last good figures stand for two whole passes
+    now += 30_000; await idx.pass();
+    now += 30_000; await idx.pass();
+    expect(idx.failing).toBe(true);
     expect(idx.complete()).toBe(false);
   });
 

@@ -23,6 +23,8 @@ export interface IndexerView {
   lastPass: number; lastSlot: number; passes: number; lastErr: string; behind: boolean;
   socket: { healthy(): boolean } | null;
   complete(): boolean;
+  /** the last clean pass over every source is younger than `limit` and nothing waits */
+  upToDate(limit: number): boolean;
   /** a pass younger than this is not stale (the health check) */
   staleMs: number;
   requestsLastMinute(): number;
@@ -104,10 +106,11 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     // the configured limit (LEAN_HEALTH_STALE_MS, default 5 min), plus what a safety pass slower than the default adds (a slower safety pass is not an outage)
     // a gap counts against the status for the day in which it can be inside the 24 h figures (as Indexer.complete); its marks and their count stay
     const gap = store.getMeta("lastSkip"), inDay = gap !== null && t - Number(gap) <= 86_400_000;
-    const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: inDay ? store.skipped() : 0, websocket, failing: !!indexer.failing, staleMs: (ho?.staleMs ?? 300_000) + Math.max(0, indexer.staleMs - 300_000) };
+    const limit = (ho?.staleMs ?? 300_000) + Math.max(0, indexer.staleMs - 300_000);
+    const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: inDay ? store.skipped() : 0, websocket, failing: !!indexer.failing, waiting: !indexer.upToDate(limit), staleMs: limit };
     if (ho) ho.progress.observe(ho.snap(), t);
     const h = healthOf(i), r = readyOf(i);
-    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
+    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), unlistedSignatures: store.noted("unlisted:").size, backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
     return health;
   };
 
