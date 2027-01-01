@@ -1,3 +1,77 @@
+# Percolator indexer
+
+Trade history, markets and charts data for [Percolator](https://devnet.percolator.trade), an exchange for perpetual futures on Solana, written in [Lean](https://lean-lang.org) around [Toly's Percolator engine](https://github.com/aeyakovenko/percolator-lean). It reads the [programs'](https://github.com/dcccrypto/percolator-lean/tree/rw/launch) transactions and accounts from the chain, keeps them in SQLite and serves them as JSON over HTTP. It only reads.
+
+**Not audited. It runs on devnet with test money only.**
+
+Program ids and the public address: [devnet.percolator.trade/developers](https://devnet.percolator.trade/developers).
+
+## Try it: ask the public devnet indexer
+
+```bash
+curl "https://devnet-indexer-aws.percolator.trade/lean/markets?limit=1"
+```
+
+| Endpoint | What it gives |
+|---|---|
+| `/lean/markets` | Markets it knows |
+| `/lean/trades?trader=&market=&limit=` | Fills and liquidations, newest first |
+| `/lean/events?actor=&market=&kind=&limit=` | On-chain events, newest first |
+| `/lean/candles?market=&secs=` | Price candles |
+| `/lean/market-stats` | Figures for all markets |
+| `/health` | Whether it is up to date |
+
+## What devnet runs
+
+[`src/lean/service.ts`](src/lean/service.ts), from this branch (`idx/pool-closes`). The settings are listed at the top of that file.
+
+## Run your own
+
+Needs Node 22.12 or newer, git, curl, and a devnet RPC node.
+
+```bash
+git clone -b idx/pool-closes https://github.com/dcccrypto/percolator-indexer && cd percolator-indexer
+npx pnpm@10 install --frozen-lockfile
+curl -sSfO https://raw.githubusercontent.com/dcccrypto/percolator-infra/main/hosts/manifest/devnet2/stack-manifest.public.json
+npx pnpm@10 exec tsx src/lean/service.ts --stack stack-manifest.public.json --db lean.sqlite
+# in another terminal
+curl http://127.0.0.1:8791/health
+```
+
+It answers at once with `"status":"catching-up"` until it has read the history. On the free public node that takes a very long time, so give it a node of your own: `LEAN_RPC_URL=https://...` in front of the command.
+
+## Test it
+
+```bash
+npx pnpm@10 build && npx pnpm@10 test
+```
+
+## The other repositories
+
+| Repository | What it is | Branch devnet runs |
+|---|---|---|
+| [percolator-lean](https://github.com/dcccrypto/percolator-lean/tree/rw/launch) | Programs and proofs | `rw/launch` |
+| [percolator-launch](https://github.com/dcccrypto/percolator-launch/tree/longtail/ux-1226) | The website | `longtail/ux-1226` |
+| [percolator-sdk](https://github.com/dcccrypto/percolator-sdk/tree/rw/core-rewrite/lean) | TypeScript client (`lean/`) | `rw/core-rewrite` |
+| [percolator-oracle-keeper](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/longtail-keeper) | Keeper, and [price robots](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/feed-room-devnet) | `rw/longtail-keeper`, `rw/feed-room-devnet` |
+| **percolator-indexer** (here) | Trade history and public data | `idx/pool-closes` |
+| [percolator-infra](https://github.com/dcccrypto/percolator-infra) | Hosting | `main` |
+
+## Found a bug?
+
+Thank you, please tell us. [Open an issue](https://github.com/dcccrypto/percolator-indexer/issues) with what you did, what you expected and what you saw; a transaction signature helps a lot.
+
+If it could lose someone money, or let someone do what they should not, please **report it privately** instead: [report a vulnerability](https://github.com/dcccrypto/percolator-launch/security/advisories/new). That one form covers the website, the programs and the servers.
+
+## Licence
+
+[Apache-2.0](LICENSE).
+
+---
+
+<details>
+<summary>Reference for the earlier indexer (<code>src/index.ts</code>, for the programs before Lean; not what devnet.percolator.trade uses)</summary>
+
 # @percolator/indexer
 
 Percolator Indexer — market discovery, stats collection, trade indexing, and insurance LP tracking for Percolator perpetual futures on Solana.
@@ -70,3 +144,5 @@ docker run --env-file .env percolator-indexer
 ## License
 
 Apache-2.0
+
+</details>
