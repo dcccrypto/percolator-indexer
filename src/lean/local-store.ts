@@ -19,17 +19,24 @@ import type { LpVaultEvent } from "../lpVault/decoder.js";
 /** Who writes the rows: in every file from its making on (meta `decoder`, its first row). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
 export const DECODER = "2";
 
-/** an event that is being removed, as far as it says which clears were worked out with it */
-type Input = { kind: string; slot: number; subject: string | null; slab_address: string | null; row: string };
+/** an event as far as it says which clears are worked out with it (`row`: its stored JSON) */
+type Input = { signature: string; ix_index: number; inner_index: number; kind: string; slot: number; subject: string | null; slab_address: string | null; actor: string | null; row: string };
+type Clear = { signature: string; subject: string | null; slab_address: string | null; slot: number };
+const INPUT = "signature, ix_index, inner_index, kind, slot, subject, slab_address, actor, row";
+const detailOf = (e: Input) => ((JSON.parse(e.row) as { detail?: Record<string, unknown> }).detail ?? {}) as { by_trade?: boolean; op?: string; portfolios?: string[]; short_portfolio?: string; lp_portfolio?: string; other_portfolio?: string; via?: string };
+const keyOf = (e: { signature: string; ix_index: number; inner_index: number; kind: string }) => `${e.signature} ${e.ix_index} ${e.inner_index} ${e.kind}`;
+/** what a clear reads of `e`: an event written anew with the same of this changes no clear */
+function reads(e: Input): string {
+  const d = detailOf(e);
+  return JSON.stringify([e.kind, e.slot, e.subject, e.slab_address, e.kind === "portfolio_open" ? e.actor : null, d.by_trade ?? null, d.op ?? null, d.portfolios ?? null, d.short_portfolio ?? null, d.lp_portfolio ?? null, d.other_portfolio ?? null, d.via ?? null]);
+}
 /** does a clear of `c` read `e`? The same questions as `netPosition`, `ownerOfPortfolio` and `windDownSlot` ask: some count for every portfolio of a market, the others for the portfolios they name */
-function readBy(e: Input, c: { subject: string | null; slab_address: string | null }): boolean {
+function readBy(e: Input, c: Clear): boolean {
   if (e.slab_address !== null && e.slab_address !== c.slab_address) return false;
-  const d = ((JSON.parse(e.row) as { detail?: Record<string, unknown> }).detail ?? {}) as { by_trade?: boolean; op?: string; portfolios?: string[]; short_portfolio?: string; lp_portfolio?: string; other_portfolio?: string };
+  const d = detailOf(e);
   if (e.kind === "market_winddown" || (e.kind === "liquidation" && !d.by_trade) || (e.kind === "unresolved_fill" && (!d.portfolios || String(d.op).startsWith("Liquidate")))) return true;
   return [e.subject, d.short_portfolio, d.lp_portfolio, d.other_portfolio, ...(d.portfolios ?? [])].includes(c.subject ?? undefined);
 }
-/** the clears (`dead_leg_cleared`) from slot ?1 on that what came late may change: of its portfolio (?3) or its market (?4); ?5 = every market. ?2 = the transaction that brought it */
-const LATER_CLEARS = "signature IN (SELECT signature FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?1 AND signature<>?2 AND (subject=?3 OR slab_address=?4 OR ?5))";
 /** the kinds of event that `netPosition`, `ownerOfPortfolio` and `windDownSlot` read */
 const FEEDS_CLEARS = "'portfolio_open','fill','market_winddown','liquidation','unresolved_fill','dead_leg_cleared','rc_split','rc_drain'";
 /** the highest row number that `t` has given out: what is there, or what was removed (meta `last:`, kept by the triggers) */
@@ -183,15 +190,26 @@ export class LocalLeanStore {
     this.st(`DELETE FROM seen WHERE ${where}`).run(...args);
     return n;
   }
+  /** events deleted to be written anew by the reading at hand (forgetCloses, forgetTold): held against what that reading writes (insertLeanEvents) */
+  private readonly forgotten = new Map<string, Input>();
+  /** the clears from slot `from` on that read `e` are read again; `by` brought it */
+  private wakeReaders(e: Input, from: number, by: string): void {
+    const d = detailOf(e);
+    for (const c of this.st("SELECT signature, subject, slab_address, slot FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=? AND signature<>?").all(from, by) as Clear[]) {
+      if (!readBy(e, c)) continue;
+      // netPosition reads a portfolio's own fills, and its clears, only from its last clear before this one on
+      if ((e.kind === "dead_leg_cleared" || e.kind === "fill") && ![d.short_portfolio, d.lp_portfolio, d.other_portfolio].includes(c.subject ?? undefined)
+        && e.slot < ((this.st("SELECT MAX(slot) s FROM lean_events WHERE kind='dead_leg_cleared' AND subject=? AND slab_address=? AND slot<=? AND signature<>?").get(c.subject, c.slab_address, c.slot, c.signature) as { s: number | null }).s ?? -1)) continue;
+      if (this.unsee("signature=?", c.signature)) this.setMeta("named", by);
+    }
+  }
   /** those let go while they were only to be read again (live.ts, fetchFailed) */
   owed(): string[] { return (this.st("SELECT substr(k,6) s FROM meta WHERE k LIKE 'owed:%'").all() as { s: string }[]).map((r) => r.s); }
   /** Unsees an owed transaction, also when it is unseen already (a listing left it out last time). `unread` goes back to the slot that what is on record of it tells, so that the catch-up reads to there and not from the start. */
   readAgain(sig: string): void {
-    const { s } = this.st("SELECT MAX(slot) s FROM lean_events WHERE signature=?").get(sig) as { s: number | null };
+    const { s } = this.st("SELECT MIN(slot) s FROM lean_events WHERE signature=?").get(sig) as { s: number | null };
     const had = this.getMeta("unread");
     if (s !== null) this.setMeta("unread", String(had === null ? s : Math.min(s, Number(had))));
-    // only one that a pass had read is owed (live.ts, fetchFailed), so a file that does not say it yet says it now
-    this.st("INSERT OR IGNORE INTO meta (k,v) SELECT 'was:' || signature, slot FROM lean_events WHERE signature=? ORDER BY slot DESC LIMIT 1").run(sig);
     this.st("DELETE FROM seen WHERE signature=?").run(sig);
     this.setMeta("named", sig);
   }
@@ -282,7 +300,7 @@ export class LocalLeanStore {
     try {
       const created = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind='market_created' AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
       const statused = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind IN ('market_activated','market_unverified') AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
-      const fed = this.st(`SELECT kind, slot, subject, slab_address, row FROM lean_events WHERE signature=? AND kind IN (${FEEDS_CLEARS})`).all(sig) as Input[];
+      const fed = this.st(`SELECT ${INPUT} FROM lean_events WHERE signature=? AND kind IN (${FEEDS_CLEARS})`).all(sig) as Input[];
       let changed = 0;
       changed += Number(this.st("DELETE FROM trades WHERE tx_signature=?").run(sig).changes);
       changed += Number(this.st("DELETE FROM lean_events WHERE signature=?").run(sig).changes);
@@ -301,7 +319,7 @@ export class LocalLeanStore {
         changed += Number(this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?").run(st, st, m).changes);
       }
       // what was worked out with the removed events is worked out again: those clears are unseen, and `named` starts a catch-up (live.ts, readWaiting)
-      for (const e of fed) for (const c of this.st("SELECT signature, subject, slab_address FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?").all(e.slot) as { signature: string; subject: string | null; slab_address: string | null }[]) if (readBy(e, c) && this.unsee("signature=?", c.signature)) this.setMeta("named", sig);
+      for (const e of fed) this.wakeReaders(e, e.slot, sig);
       this.deleteMeta(`was:${sig}`);
       if (changed > 0) this.version++;
       if (own) this.db.exec("COMMIT");
@@ -338,7 +356,7 @@ export class LocalLeanStore {
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
     if (this.depth > 0) return fn();
     this.depth = 1;
-    try { this.db.exec("BEGIN IMMEDIATE"); const r = await fn(); this.db.exec("COMMIT"); return r; }
+    try { this.forgotten.clear(); this.db.exec("BEGIN IMMEDIATE"); const r = await fn(); this.db.exec("COMMIT"); return r; }
     catch (e) { try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw e; }
     finally { this.depth = 0; }
   }
@@ -352,12 +370,21 @@ export class LocalLeanStore {
     const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15)
     const closesOf = this.st("SELECT rowid r, leg_index, slab_address, created_at, kind FROM trades WHERE tx_signature=? AND leg_index>=1000"), dropT = this.st("DELETE FROM trades WHERE rowid=?"); // below 1000: the rows of Core Trades
     const setT = this.st("UPDATE trades SET trader=?, side=?, size=?, price=?, fee=?, is_liquidation=?, created_at=?, kind=?, row=? WHERE rowid=?");
-    const dropE = this.st(`DELETE FROM lean_events WHERE signature=? AND ((${ofCore}) OR (kind='dead_leg_cleared' AND ?=0))`), timeU = this.st("SELECT MAX(block_time) t FROM lean_events WHERE signature=? AND kind='unresolved_fill'"), dropU = this.st("DELETE FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
+    timeU = this.st("SELECT MAX(block_time) t FROM lean_events WHERE signature=? AND kind='unresolved_fill'");
     // told because nothing named the wallet of a seat: read again as soon as one is known
     const waiting = "signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)";
-    // whose dead leg was cleared, and how much, is worked out from what came before: when something of that portfolio or market comes late, the clear is read again. What is told without a market counts for every market. What a second reading writes anew wakes only later slots: two clears of one slot would wake each other for ever
-    const once = new Set(["portfolio_open", "fill", "market_winddown"]), anew = new Set(["liquidation", "unresolved_fill", "dead_leg_cleared"]);
-    const wake = (e: LeanEventRow): void => { if ((once.has(e.kind) || anew.has(e.kind)) && this.unsee(LATER_CLEARS, e.slot + (once.has(e.kind) ? 0 : 1), e.signature, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", e.signature); };
+    // whose dead leg was cleared, and how much, is worked out from what came before: when something that a clear reads comes late, moves or goes, that clear is read again. What a second reading writes anew wakes only later slots: two clears of one slot would wake each other for ever
+    const once = new Set(["portfolio_open", "fill", "market_winddown", "rc_split", "rc_drain"]), anew = new Set(["liquidation", "unresolved_fill", "dead_leg_cleared"]);
+    const wake = (e: LeanEventRow, row: string): void => {
+      const key = keyOf(e), was = this.forgotten.get(key), now: Input = { ...e, row };
+      this.forgotten.delete(key);
+      if (was && reads(was) === reads(now)) return;
+      if (was) this.wakeReaders(was, was.slot, e.signature);
+      if (once.has(e.kind) || anew.has(e.kind)) this.wakeReaders(now, e.slot + (once.has(e.kind) ? 0 : 1), e.signature);
+    };
+    const keep = (where: string, ...args: (string | number)[]): void => { for (const e of this.st(`SELECT ${INPUT} FROM lean_events WHERE ${where}`).all(...args) as Input[]) this.forgotten.set(keyOf(e), e); };
+    const DROP_CLOSES = `signature=? AND ((${ofCore}) OR (kind='dead_leg_cleared' AND ?=0))`, DROP_TOLD = "signature=? AND kind='unresolved_fill'";
+    const dropE = this.st(`DELETE FROM lean_events WHERE ${DROP_CLOSES}`), dropU = this.st(`DELETE FROM lean_events WHERE ${DROP_TOLD}`);
     const told = new Map<string, string>(); // the block time of what was told, for an answer that has none
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
@@ -375,13 +402,13 @@ export class LocalLeanStore {
           const at = t.created_at ?? o.created_at ?? undefined; // in place: the row keeps its number, so a client of the stream gets it once
           bump(Number(setT.run(t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, at ?? null, t.kind ?? null, json({ ...t, created_at: at }), o.r).changes));
         }
-        dropE.run(sig, ahead ? 1 : 0);
+        keep(DROP_CLOSES, sig, ahead ? 1 : 0); dropE.run(sig, ahead ? 1 : 0);
       },
-      forgetTold: (sig) => { const t = timeU.get(sig)!.t as string | null; if (t) told.set(sig, t); dropU.run(sig); },
+      forgetTold: (sig) => { const t = timeU.get(sig)!.t as string | null; if (t) told.set(sig, t); keep(DROP_TOLD, sig); dropU.run(sig); },
       insertMarketRow: async (row: IndexerMarketRow) => { const r = insM.run(row.slab_address, row.status, json(row), Date.now()); return bump(Number(r.changes)) ? "inserted" : "exists"; },
       setMarketStatus: async (slab, status) => bump(Number(updM.run(status, status, slab).changes)) > 0,
       insertTradeRows: async (rows: IndexerTradeRow[]) => rows.filter((t) => bump(Number(insT.run(t.tx_signature ?? "", t.leg_index, t.slab_address, t.trader, t.side, t.size === null ? null : String(t.size), t.price, t.fee, t.is_liquidation ? 1 : 0, t.created_at ?? null, t.kind ?? null, json(t)).changes)) > 0),
-      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const x of rows) { const e = x.block_time === null && x.kind === "unresolved_fill" ? { ...x, block_time: told.get(x.signature) ?? null } : x; if (insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, json(e)).changes) { n++; if (e.kind === "portfolio_open") this.reopened(e.subject!, e.slot); wake(e); } } told.clear(); return bump(n); },
+      insertLeanEvents: async (rows: readonly LeanEventRow[]) => { let n = 0; for (const x of rows) { const e = x.block_time === null && x.kind === "unresolved_fill" ? { ...x, block_time: told.get(x.signature) ?? null } : x; const row = json(e); if (insE.run(e.signature, e.ix_index, e.inner_index, e.kind, e.slab_address, e.actor, e.subject, e.amount, e.slot, e.block_time, row).changes) { n++; if (e.kind === "portfolio_open") this.reopened(e.subject!, e.slot); wake(e, row); } } for (const was of this.forgotten.values()) this.wakeReaders(was, was.slot, was.signature); this.forgotten.clear(); told.clear(); return bump(n); },
       upsertLpVaultEvents: async (_network: string, events: readonly LpVaultEvent[]) => { for (const e of events) insL.run(e.signature, e.ixIndex, json(e)); },
     };
   }

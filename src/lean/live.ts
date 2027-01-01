@@ -267,11 +267,14 @@ export class Indexer {
           if (!whole) return;
           listing = signatures;
           for (const [sig, info] of signatures) {
-            const prevSlot = store.seenSlot(sig);
-            if (prevSlot !== null && prevSlot > 0 && prevSlot !== info.slot && (await this.notInChain(sig, prevSlot))) { // one listing that names another slot is no proof either
+            const mark = store.seenSlot(sig), slots = new Set(store.rowSlots(sig)); // also without a mark: one that a removal unseen has its rows where it was
+            if (mark !== null && mark > 0) slots.add(mark);
+            for (const at of slots) {
+              if (at === info.slot || !(await this.notInChain(sig, at))) continue; // one listing that names another slot is no proof either
               store.dropTransaction(sig);
-              market?.data.dropSlot(prevSlot);
-              this.log(`dropped block: re-indexing ${sig} (slot ${prevSlot} -> ${info.slot})`);
+              market?.data.dropSlot(at);
+              this.log(`dropped block: re-indexing ${sig} (slot ${at} -> ${info.slot})`);
+              break;
             }
           }
           await this.checkUnseenRows(signatures);
@@ -369,23 +372,23 @@ export class Indexer {
       const now = listed.get(signature)?.slot;
       if (mark === null && open.length === 1 && now === open[0]) { this.unseenRows.set(signature, null); continue; } // listed where it was read: the pass reads it in its place
       if (++asked > 64) return; // the rest at the next pass: those asked are now behind them
-      let lacked: number | undefined, held: number | undefined, silent: number | undefined; // every slot that its rows carry is asked
-      for (const at of open) { const has = await this.onChain(signature, at); if (has === false) lacked ??= at; else if (has) held ??= at; else silent ??= at; }
+      let lacked: number | undefined, held: number | undefined; const silent: number[] = []; // every slot that its rows carry is asked
+      for (const at of open) { const has = await this.onChain(signature, at); if (has === false) lacked ??= at; else if (has) held ??= at; else silent.push(at); }
       const since = this.unseenRows.get(signature);
       this.unseenRows.delete(signature);
       if (lacked !== undefined) {
         this.forget(signature, lacked);
-        if (mark !== null || held !== undefined || silent !== undefined) { // it was marked read elsewhere, or another slot of its rows holds it or is not shown to lack it: a pass reads back for it (readWaiting)
+        if (mark !== null || held !== undefined || silent.length) { // it was marked read elsewhere, or another slot of its rows holds it or is not shown to lack it: a pass reads back for it (readWaiting)
           // to the lowest slot that may hold it (a mark of 0 names none)
-          const from = Math.min(now ?? held ?? lacked, silent ?? Infinity, mark || Infinity), had = store.getMeta("unread");
+          const from = Math.min(now ?? held ?? lacked, ...silent, mark || Infinity), had = store.getMeta("unread");
           store.setMeta("unread", String(had === null ? from : Math.min(from, Number(had))));
           store.setMeta("named", signature);
         }
-      } else if (silent !== undefined) {
+      } else if (silent.length) {
         // One that a pass had read there, and that is owed or given up now (no mark, or 0), is told in its own way. Over a day old (or undated), it is in no figure of the last 24 h and does not hold them back, as a given-up transaction does not
-        const time = store.rowTime(signature), counts = ((mark !== null && mark !== 0) || store.readAt(signature) !== silent) && time !== null && this.now() - time < 86_400_000;
+        const time = store.rowTime(signature), counts = ((mark !== null && mark !== 0) || silent.some((at) => store.readAt(signature) !== at)) && time !== null && this.now() - time < 86_400_000;
         this.unseenRows.set(signature, counts ? since ?? this.now() : null);
-        if (counts && since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${silent}: kept, and the history does not say complete`);
+        if (counts && since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${silent.join()}: kept, and the history does not say complete`);
       }
     }
   }

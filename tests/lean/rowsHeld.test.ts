@@ -260,6 +260,31 @@ describe("rows and the finalized chain", () => {
     expect(again.idx.complete()).toBe(true);
   });
 
+  it("held 12: rows at two slots, neither answered, a pass had read the lower one: not complete", async () => {
+    const t = await readThen();
+    await t.store.deps().insertLeanEvents([event("c", 117)]);
+    t.store.db.prepare("DELETE FROM seen WHERE signature='c'").run(); t.store.setMeta("was:c", "110");
+    t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: [] }); t.c.view.lost = [110, 117];
+    const again = indexer(t.c.rpc, t.store);
+    for (let i = 0; i < 12; i++) await again.pass();
+    expect(again.idx.complete()).toBe(false);
+  });
+
+  it("held 13: one that a file of an earlier version owed without having read it is not taken as read", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 115, sigs: ["d"] }); await t.idx.pass([DEX], true);
+    t.store.markSeen("d", 0); t.store.setMeta("owed:d", "x");
+    t.store.readAgain("d");
+    expect(t.store.readAt("d")).toBeNull();
+  });
+
+  it("held 14: an owed one with rows at two slots is read back to the lower one", async () => {
+    const t = await readThen();
+    await t.store.deps().insertLeanEvents([event("c", 117)]);
+    t.store.readAgain("c");
+    expect(t.store.getMeta("unread")).toBe("110");
+  });
+
   /** `c` read at 110 and `d` above it; then a second row of `c` at 117, whose block does not hold it, and `c` not listed */
   async function twoSlots() {
     const t = await readThen();

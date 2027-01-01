@@ -27,19 +27,19 @@ const I = {
   redeem: () => { const d = new Uint8Array(9); d[0] = 5; d[1] = 7; return ix([REG, REC, O1], d, VAULT); },
   vault: () => ix([REG, O1, DEX, LP], u(0), VAULT),
 };
-type Tx = { sig: string; ixs: ReturnType<typeof ix>[]; aside?: boolean };
+type Tx = { sig: string; ixs: ReturnType<typeof ix>[]; aside?: boolean; err?: boolean };
 type Block = { slot: number; txs: Tx[] };
 const T0 = 1_800_000_000;
 const blockTime = (slot: number) => T0 - 1000 + slot;
 function node(blocks: Block[]) {
-  const n = { blocks, lost: new Set<number>(), failTx: new Set<string>(), failOnce: 0, accountsFail: false, calls: 0 };
+  const n = { blocks, lost: new Set<number>(), failTx: new Set<string>(), failOnce: 0, accountsFail: false, calls: 0, fin: Infinity }; // `fin`: the highest slot that is finalized
   const sorted = () => [...n.blocks].sort((a, b) => a.slot - b.slot);
   const rpc: RpcCall = async (method, params) => {
     n.calls++;
     const held = sorted();
     if (method === "getSignaturesForAddress") {
       const a = params[0] as string, c = params[1] as any;
-      let l = held.flatMap((b) => b.txs.filter((t) => (a === DEX ? !t.aside : t.ixs.some((i) => i.accounts.includes(a)))).map((t) => ({ signature: t.sig, slot: b.slot, err: null }))).reverse();
+      let l = held.flatMap((b) => b.txs.filter((t) => (a === DEX ? !t.aside : t.ixs.some((i) => i.accounts.includes(a)))).map((t) => ({ signature: t.sig, slot: b.slot, err: t.err ? { InstructionError: [0, "x"] } : null }))).reverse();
       if (c?.before) { const at = l.findIndex((x) => x.signature === c.before); l = at < 0 ? [] : l.slice(at + 1); }
       return l.slice(0, c?.limit ?? 1000);
     }
@@ -49,10 +49,10 @@ function node(blocks: Block[]) {
       if (n.failOnce > 0) { n.failOnce--; throw new Error("busy"); }
       const b = held.find((x) => x.txs.some((t) => t.sig === sig)); if (!b) return null;
       const t = b.txs.find((x) => x.sig === sig)!, keys = [...new Set(["fee" , ...t.ixs.flatMap((i) => [...i.accounts, i.programId])])].map((k) => (k === "fee" ? pk(30) : k));
-      return { slot: b.slot, blockTime: blockTime(b.slot), transaction: { signatures: [sig], message: { accountKeys: keys.map((pubkey) => ({ pubkey })), instructions: t.ixs } }, meta: { err: null, innerInstructions: [], logMessages: null, preTokenBalances: [], postTokenBalances: [] } };
+      return { slot: b.slot, blockTime: blockTime(b.slot), transaction: { signatures: [sig], message: { accountKeys: keys.map((pubkey) => ({ pubkey })), instructions: t.ixs } }, meta: { err: t.err ? { InstructionError: [0, "x"] } : null, innerInstructions: [], logMessages: null, preTokenBalances: [], postTokenBalances: [] } };
     }
-    if (method === "getBlocks") { const [f, t] = params as [number, number]; return held.map((b) => b.slot).filter((s) => s >= f && s <= t && !n.lost.has(s)); }
-    if (method === "getBlock") { const at = held.findIndex((b) => b.slot === params[0]); if (at < 0 || n.lost.has(params[0] as number)) throw new Error("skipped"); return { parentSlot: at > 0 ? held[at - 1].slot : 0, signatures: held[at].txs.map((t) => t.sig) }; }
+    if (method === "getBlocks") { const [f, t] = params as [number, number]; return held.map((b) => b.slot).filter((s) => s >= f && s <= t && s <= n.fin && !n.lost.has(s)); }
+    if (method === "getBlock") { const at = held.findIndex((b) => b.slot === params[0]); if (at < 0 || (params[0] as number) > n.fin || n.lost.has(params[0] as number)) throw new Error("skipped"); return { parentSlot: at > 0 ? held[at - 1].slot : 0, signatures: held[at].txs.map((t) => t.sig) }; }
     if (method === "getMultipleAccounts") {
       if (n.accountsFail) throw new Error("accounts busy");
       return { context: { slot: 1e9 }, value: (params[0] as string[]).map((k) => { if (k !== M1 && k !== M2) return null; const b = Buffer.alloc(424); b.writeUInt32LE(MAGIC.MARKET, 0); b.set(new PublicKey(DEX).toBytes(), RwMktOff.dex); b[RwMktOff.status] = held.some((x) => x.txs.some((t) => t.ixs.some((i) => i.accounts.length === 1 && i.accounts[0] === k))) ? 1 : 0; b.writeBigUInt64LE(60_000_000n, RwMktOff.markPrice); return { owner: CORE, data: [b.toString("base64"), "base64"] }; }) };
@@ -157,6 +157,7 @@ describe("a dead-leg clear that cannot be fetched again", () => {
     expect(trades(t.store).some((x) => x.startsWith("f|"))).toBe(false);
     expect(trades(t.store).filter((x) => x.includes("wind_down"))).toEqual(before);
     expect(t.store.owed()).toContain("c");
+    expect(t.idx.complete()).toBe(true); // as the README says
     n.failTx.delete("c"); await t.pass(40);
     expect(trades(t.store)).toEqual((await fresh(n.blocks)).trades);
   });
@@ -198,5 +199,120 @@ describe("what wakes a clear", () => {
     const answered = ask();
     s.dropTransaction("x");
     expect([ask() !== answered, s.seenSlot("c") === null]).toEqual([changes, wakes]);
+  });
+});
+
+describe("records that land in other slots: the clears are as a new file has them", () => {
+  const P3 = pk(15), P4 = pk(16);
+  const T = (slot: number, ...t: Tx[]) => ({ slot, txs: t });
+  const wound = (): Block[] => [T(10, tx("mk", I.market(M1), I.market(M2), I.open(P1), I.open(P2), I.open(LP), I.open(P3, pk(17)), I.open(P4, pk(18)))), T(12, tx("f0", I.trade(P1, LP, M1, 100), I.trade(P2, LP, M1, 40))), T(20, tx("w", I.wind(M1)))];
+  const TAIL2 = T(60, tx("z", I.trade(P1, LP, M2, 1)));
+  const closes = (l: string[]) => l.filter((x) => x.includes("wind_down"));
+  /** finality comes; the file is then as a new one has it, also after a restart */
+  async function settle(n: ReturnType<typeof node>["n"], t: ReturnType<typeof svc>, rpc: RpcCall) {
+    await t.pass(2); n.fin = 60; await t.pass(10);
+    const want = closes((await fresh(n.blocks)).trades);
+    expect(closes(trades(t.store))).toEqual(want);
+    const again = svc(rpc, t.store, {}, t.clock); await again.pass(5);
+    expect([closes(trades(t.store)), again.idx.complete()]).toEqual([want, true]);
+  }
+  async function reorder(was: Block[], now: Block[]) {
+    const { n, rpc } = node([...wound(), ...was]), t = svc(rpc); n.fin = 20; await t.pass(4);
+    n.blocks = [...wound(), ...now, TAIL2];
+    await settle(n, t, rpc);
+  }
+  const c1 = tx("c1", I.clear(M1, P2)), c2 = tx("c2", I.clear(M1, P2)), cA = tx("cA", I.clear(M1, P1)), w2 = tx("w2", I.wind(M1)), f = tx("f", I.trade(P2, LP, M1, 7));
+  const l = tx("l", I.liq(P1, M2)), ll = tx("l", I.liq2(P1)), bundle = tx("b", I.liq(LP, M1), I.clear(M1, P2));
+  const sweep = tx("sweep", I.liq(P3, M1), I.clear(M1, P2)), l3 = tx("l3", I.liq(P3, M1)), l4 = tx("l4", I.liq(P4, M1));
+
+  it.each<[string, Block[], Block[]]>([
+    ["a Core Op 12 over two markets", [T(30, c1), T(33, ll), T(36, c2)], [T(41, c1), T(44, c2), T(46, ll)]],
+    ["a fill", [T(30, c1), T(33, f), T(36, c2)], [T(41, c1), T(44, c2), T(46, f)]],
+    ["a second StartWindDown", [T(30, c1), T(33, w2), T(36, c2)], [T(41, c1), T(44, c2), T(46, w2)]],
+    ["a fill, and of two clears one failed, then the other", [T(30, { ...c1, err: true }), T(33, f), T(36, c2)], [T(41, c1), T(44, { ...c2, err: true }), T(46, f)]],
+    ["a StartWindDown and a Core Op 12 bundled with a clear", [T(30, cA), T(33, w2), T(36, bundle)], [T(41, cA), T(44, bundle), T(46, w2)]],
+    ["a fill and a Core Op 12 bundled with a clear", [T(30, cA), T(33, f), T(36, bundle)], [T(41, cA), T(44, bundle), T(46, f)]],
+    ["nothing that it reads, beside a bundle", [T(30, cA), T(33, l), T(36, bundle)], [T(41, cA), T(44, bundle), T(46, l)]],
+    ["nothing that it reads", [T(30, c1), T(33, l), T(36, c2)], [T(41, c1), T(44, c2), T(46, l)]],
+    ["a fill after one clear", [T(30, c1), T(33, f)], [T(41, c1), T(46, f)]],
+    ["a bundle and a Core Op 12, a clear on both forks", [T(30, cA), T(33, l4), T(36, sweep)], [T(41, cA), T(44, sweep), T(46, l4)]],
+    ["a bundle and a Core Op 12, a clear on the last fork only", [T(33, l4), T(36, sweep)], [T(41, cA), T(44, sweep), T(46, l4)]],
+    ["a Core Op 12 that a pass had read", [T(36, l3)], [T(41, cA), T(44, l3)]],
+  ])("%s", async (_n, was, now) => { await reorder(was, now); });
+
+  it.each<[string, Tx]>([["a Core Op 12", l3], ["a Core Op 12 bundled with a clear", sweep], ["a Core Op 12 of another market", tx("l3", I.liq(P3, M2))]])("only read ahead, then in a later slot: %s", async (_n, x) => {
+    const { n, rpc } = node(wound()), t = svc(rpc); n.fin = 20; await t.pass(4);
+    n.blocks.push(T(36, x)); await t.idx.pass([DEX], true); n.blocks.pop(); n.blocks.push(T(41, cA), T(44, x), TAIL2);
+    await settle(n, t, rpc);
+  });
+
+  it.each<[string, Tx, boolean]>([["a Core Op 12 moves", l3, true], ["it stays", l3, false], ["a fill of the cleared portfolio moves", tx("l3", I.trade(P1, LP, M1, 3)), true]])("the service's own read-ahead: %s", async (_n, x, moved) => {
+    const { n, rpc } = node([...wound(), T(22, tx("x", I.trade(P2, LP, M2, 1)))]), t = svc(rpc); n.fin = 20; await t.pass(4);
+    n.blocks = [...wound(), T(24), T(36, x)]; await t.pass(1);
+    n.blocks = moved ? [...wound(), T(24), T(41, cA), T(44, x), TAIL2] : [...wound(), T(24), T(36, x), T(41, cA), TAIL2]; n.fin = 24;
+    await settle(n, t, rpc);
+  });
+});
+
+describe("a record leaves the chain: the rows of clears that did not read it stay", () => {
+  const many = Array.from({ length: 20 }, (_, i) => pk(100 + i));
+  many.forEach((p, i) => { owner[p] = pk(150 + i); });
+  const closes = (s: LocalLeanStore) => trades(s).filter((x) => x.includes("wind_down"));
+  const buy = (who: string) => ({ slot: 15, txs: [tx("x", I.trade(who, LP, M1, 5))] });
+  const two = { slot: 40, txs: [tx("c2", I.clear(M1, P2)), tx("c3", I.clear(M1, P2))] };
+  const others = [{ slot: 13, txs: many.map((p, i) => tx("m" + i, I.open(p), I.trade(p, LP, M1, 10 + i))) }];
+  /** `x` (slot 15) was read by the clears in `readers`. It goes (and lands at `to`). With `gap` the file has a gap mark over a day old, so a clear that is read again can not say a size any more */
+  async function gone(blocks: Block[], readers: string[], gap: boolean, to?: number) {
+    const { n, rpc } = node(structuredClone(blocks)), t = svc(rpc); await t.pass(4);
+    if (gap) { t.store.setMeta("skipped:old", "gone"); t.store.setMeta("lastSkip", String(t.clock.now - 2 * 86_400_000)); }
+    const kept = (l: string[]) => l.filter((x) => !readers.includes(x.split("|")[0]));
+    const before = kept(closes(t.store));
+    expect(before.length).toBeGreaterThan(0);
+    n.blocks = n.blocks.map((b) => (b.slot === 15 ? { slot: 15, txs: [] } : b));
+    if (to) n.blocks.push({ slot: to, txs: [tx("x", I.trade(P1, LP, M1, 5))] });
+    await t.pass(12);
+    expect(kept(closes(t.store))).toEqual(before);
+    expect(t.idx.complete()).toBe(true);
+    return { n, t };
+  }
+  const C2 = C(40, "c2", P2);
+  it("no gap mark: all as a new file has it", async () => {
+    const { n, t } = await gone([...base(), buy(P1), W, C(30), C2, TAIL], ["c"], false);
+    expect(closes(t.store)).toEqual((await fresh(n.blocks)).trades.filter((x) => x.includes("wind_down")));
+  });
+  it.each<[string, Block[], string[], number?]>([
+    ["a later clear of another portfolio", [...base(), buy(P1), W, C(30), C2, TAIL], ["c"]],
+    ["and the purchase lands again later", [...base(), buy(P1), W, C(30), C2, TAIL], ["c"], 50],
+    ["and it lands again between the two clears", [...base(), buy(P1), W, C(30), C2, TAIL], ["c"], 35],
+    ["two clears of one portfolio in one slot", [...base(), buy(P1), W, C(30), two, TAIL], ["c"]],
+    ["the pool's clear before it read the purchase", [...base(), buy(P2), W, C(28, "clp", LP), C(30), TAIL], ["clp"]],
+    ["the buyer's clear before it read the purchase", [...base(), buy(P2), W, C(28, "c2", P2), C(30), TAIL], ["c2"]],
+    ["the pool's clear after it", [...base(), buy(P2), W, C(30), C(34, "clp", LP), TAIL], ["clp"]],
+    ["the same portfolio's later clear, past its own last clear", [...base(), buy(P1), W, C(30), { slot: 33, txs: [tx("f", I.trade(P1, LP, M1, 7))] }, C(40, "cb"), TAIL], ["c"]],
+    ["twenty later clears of others", [...base(), ...others, buy(P1), W, C(30), ...many.map((p, i) => C(31 + i, "k" + i, p)), TAIL], ["c"]],
+  ])("with a gap mark: %s", async (_n, blocks, readers, to) => { await gone(blocks, readers, true, to); });
+
+  it("a StartWindDown that no source lists, with no answer for its block: not complete", async () => {
+    const { n, rpc } = node([...base(), { slot: 20, txs: [aside("w", I.wind(M1))] }, C(30), TAIL]), t = svc(rpc);
+    n.lost.add(20); await t.pass(20);
+    expect(t.idx.complete()).toBe(false);
+  });
+});
+
+describe("what wakes a clear that follows another of the same portfolio", () => {
+  const row = (signature: string, kind: string, slot: number, f: Record<string, unknown>) =>
+    ({ signature, ix_index: 0, inner_index: -1, kind, slab_address: M1, actor: null, subject: P1, amount: null, detail: {}, slot, block_time: null, ...f }) as never;
+  it.each<[string, string, number, Record<string, unknown>, boolean]>([
+    ["its own fill before that clear", "fill", 20, {}, false],
+    ["its own fill in that clear's slot", "fill", 25, {}, true],
+    ["a fill before that clear with it on the short side", "fill", 20, { subject: P2, detail: { short_portfolio: P1 } }, true],
+    ["a clear before that one", "dead_leg_cleared", 22, {}, false],
+    ["a liquidation before that clear", "liquidation", 20, { subject: P2 }, true],
+  ])("%s", async (_n, kind, slot, f, wakes) => {
+    const s = new LocalLeanStore(":memory:");
+    await s.deps().insertLeanEvents([row("p", "dead_leg_cleared", 25, {}), row("c", "dead_leg_cleared", 30, {}), row("x", kind, slot, f)]);
+    s.markSeen("c", 30);
+    s.dropTransaction("x");
+    expect(s.seenSlot("c") === null).toBe(wakes);
   });
 });
