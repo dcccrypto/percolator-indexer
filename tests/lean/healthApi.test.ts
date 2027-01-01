@@ -68,3 +68,17 @@ describe("/health and /ready through the API", () => {
     }
   });
 });
+
+describe("listing gaps in /health", () => {
+  it("each listing on record counts once, a single transaction does not; the status is what the marks make it", async () => {
+    const x = boot(); x.store.setMeta("backfilled", "1");
+    expect((await x.get("/health")).body).toMatchObject({ status: "ok", listingGaps: 0, listingGap: null });
+    x.store.setMeta("gap:listing:all sources", "2027-01-01T00:00:00.000Z");
+    x.store.setMeta("skipped:5abcSignature", "why");
+    x.store.setMeta("skipped:listing:all sources", "2027-01-01T01:00:00.000Z");
+    x.store.setMeta("skipped:listing:SomeProgram", "2027-01-01T02:00:00.000Z");
+    x.clock.t += 1_000; x.indexer.lastPass = x.clock.t;
+    expect((await x.get("/health")).body).toMatchObject({ status: "ok", skippedSignatures: 3, listingGaps: 2,
+      listingGap: "taken although not whole: SomeProgram at 2027-01-01T02:00:00.000Z, all sources at 2027-01-01T01:00:00.000Z; rows may be missing" });
+  });
+});
