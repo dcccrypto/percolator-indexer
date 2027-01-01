@@ -157,6 +157,19 @@ describe("rows and the finalized chain", () => {
     expect(t.idx.complete()).toBe(true);
   });
 
+  it("held 1b: the same for a row that the chain moved to another slot, where it was read again", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 115, sigs: ["d"] }); await t.idx.pass([DEX], true);
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: ["d"] }); t.c.view.lost = [117];
+    for (let i = 0; i < 13; i++) await t.pass();
+    expect(t.store.seenSlot("d")).toBe(119);
+    expect(t.idx.complete()).toBe(false);
+    t.c.view.lost = [];
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(times(t.store).find((r) => r.startsWith("d "))).toBe(`d ${AT(119)}`);
+    expect(t.idx.complete()).toBe(true);
+  });
+
   it("held 2: a row read in its place, asked again later and not answered for, leaves complete() as it was", async () => {
     const t = await readThen({ LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "60000" });
     const real = t.c.rpc;

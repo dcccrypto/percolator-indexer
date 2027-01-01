@@ -171,8 +171,9 @@ export class Indexer {
   private sampleNow = true;
   private slotAsked = -Infinity;
   private readonly failures = new Map<string, { n: number; since: number; slot: number }>();
-  /** signatures with rows that no pass marked read at the slot they carry (read ahead, or to be read again): no other check looks at those rows */
-  private readonly unseenRows = new Set<string>();
+  /** signatures with rows that no pass marked read at the slot they carry (read ahead, or to be read again): no other check looks at those rows.
+   *  The value: since when the chain was asked without an answer, about a row that no pass has read in its place (null otherwise). */
+  private readonly unseenRows = new Map<string, number | null>();
   /** pushed signatures not yet recorded */
   private readonly pending = new Map<string, { source: string; at: number; next: number; tries: number }>();
   /** recorded by the Launcher poll, not yet by a pass (which alone marks `seen`, so no older signature is ever hidden) */
@@ -228,8 +229,11 @@ export class Indexer {
   /** the history is read up to now: volumes and trade counts are whole */
   complete(): boolean {
     const skipped = this.o.store.getMeta("lastSkip");
-    return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000);
+    return this.o.store.getMeta("backfilled") !== null && !this.behind && !this.failing && this.now() - this.lastPass < this.staleMs && (skipped === null || this.now() - Number(skipped) > 86_400_000) && !this.unproven();
   }
+  /** a row that the finalized chain has neither shown nor ruled out for longer than the patience: the history may hold a trade that the chain does not */
+  private unproven(): boolean { const until = this.now() - this.patience.ms; for (const since of this.unseenRows.values()) if (since !== null && since <= until) return true; return false; }
+  private hold(signature: string): void { if (!this.unseenRows.has(signature)) this.unseenRows.set(signature, null); }
 
   /** a peek reads transactions ahead of older ones, so the record says nothing about a position there, nor about who owns a portfolio by then */
   private get ahead() {
@@ -298,7 +302,7 @@ export class Indexer {
         skip: (s, slot) => { const known = store.seen(s) || (peek && (this.peeked.has(s) || (above !== undefined && slot < above))); if (known) this.scanned++; return known; },
         onFailedOnChain: (sig, slot) => { if (!peek) { store.markSeen(sig, slot); this.failures.delete(sig); } },
         onDecoded: (d, info) => {
-          if (peek) { this.peeked.add(info.signature); this.unseenRows.add(info.signature); } else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (peek) { this.peeked.add(info.signature); this.hold(info.signature); } else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
@@ -323,11 +327,12 @@ export class Indexer {
         store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;
+        if (e.reread) this.holdUnseenRows(); // it unseen transactions that have rows
       }
-      this.readWaiting();
       this.lastPass = this.now(); this.passes++; this.lastErr = "";
       if (r.fetchErrors.length) this.fetchFailed(r.fetchErrors[0]);
       if (listing) await this.unlistedFailures(listing);
+      this.readWaiting(); // after every purge of this pass: what a purge unseen is read in the next one
       for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
@@ -352,19 +357,23 @@ export class Indexer {
   /**
    * A row that no pass marked read at the slot it carries is held against the finalized chain until that answers: it holds the transaction there (the row is right for good)
    * or lacks it (the row goes, as any other). A read mark at another slot, or at none (0: given up, owed), says nothing about the row.
+   * While it does not answer the row stays; one that no pass has read in its place takes complete() with it after the patience (unproven).
    */
   private async checkUnseenRows(listed: ReadonlyMap<string, { slot: number }>): Promise<void> {
     const { store } = this.o;
     let asked = 0;
-    for (const signature of [...this.unseenRows]) {
-      const at = store.rowSlot(signature), mark = store.seenSlot(signature);
-      if (at === null || mark === at) { this.unseenRows.delete(signature); continue; } // no row, or read in its place: the checks of the marks hold it from here
+    for (const signature of [...this.unseenRows.keys()]) {
+      const slots = store.rowSlots(signature), mark = store.seenSlot(signature), at = slots.find((s) => s !== mark);
+      if (at === undefined) { this.unseenRows.delete(signature); continue; } // no row, or read in its place: the checks of the marks hold it from here
       const now = listed.get(signature)?.slot;
-      if (mark === null && now === at) continue; // listed where it was read: the pass reads it in its place
+      if (mark === null && now === at) { this.unseenRows.set(signature, null); continue; } // listed where it was read: the pass reads it in its place
       if (++asked > 64) return; // the rest at the next pass: those asked are now behind them
-      const has = await this.onChain(signature, at);
+      const has = await this.onChain(signature, at), since = this.unseenRows.get(signature);
       this.unseenRows.delete(signature);
-      if (has === undefined) this.unseenRows.add(signature);
+      if (has === undefined) {
+        this.unseenRows.set(signature, mark === 0 ? null : since ?? this.now()); // mark 0: a pass had read it, and it is owed or given up, which is told in its own way
+        if (since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${at}: kept, and the history does not say complete`);
+      }
       if (has !== false) continue;
       this.forget(signature, at);
       if (mark !== null) { // it was marked read elsewhere: a pass reads back to there for it (readWaiting)
@@ -376,8 +385,8 @@ export class Indexer {
   }
   /** the chain lacks `signature` at `slot`, and also at the slot that its rows carry: only then may they go */
   private async gone(signature: string, slot: number): Promise<boolean> {
-    const at = this.o.store.rowSlot(signature);
-    return (await this.notInChain(signature, slot)) && (at === null || at === slot || (await this.notInChain(signature, at)));
+    for (const at of new Set([slot, ...this.o.store.rowSlots(signature)])) if (!(await this.notInChain(signature, at))) return false;
+    return true;
   }
   private forget(signature: string, slot: number): void {
     const { store, market } = this.o;
@@ -386,7 +395,7 @@ export class Indexer {
     this.log(`dropped block: purged ${signature} at slot ${slot}`);
   }
   private holdUnseenRows(): void {
-    for (const r of this.o.store.db.prepare("SELECT signature, slot FROM (SELECT signature, slot FROM lean_events UNION ALL SELECT signature, json_extract(row, '$.slot') AS slot FROM lp_vault_events) e WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.signature = e.signature AND s.slot = e.slot)").all() as { signature: string }[]) this.unseenRows.add(r.signature);
+    for (const r of this.o.store.db.prepare("SELECT signature, slot FROM (SELECT signature, slot FROM lean_events UNION ALL SELECT signature, json_extract(row, '$.slot') AS slot FROM lp_vault_events) e WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.signature = e.signature AND s.slot = e.slot)").all() as { signature: string }[]) this.hold(r.signature);
   }
 
   /** one that the node hands out again is unseen, and a full pass reads it in its place */

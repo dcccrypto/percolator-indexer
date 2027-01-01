@@ -9,7 +9,7 @@
  *   event: beat    data {"asOf":ms,"slot":n|null,"passAgeMs":ms|null,"ws":"up"|"down"|"off"}  every 5 s to everybody, no id: this server is alive and its chain view is passAgeMs old (an SSE comment is invisible to a browser's EventSource, so a page cannot tell a quiet market from a dead feed without this)
  * Filters: ?trader=A,B and ?market=X,Y take up to 8 comma-separated values each (a wallet and its seat accounts).
  * Resume: a client that reconnects sends `Last-Event-ID` (EventSource does it by itself); every row after that id is replayed, in order, each once.
- * The id is the pair of row numbers (trades, markets) the database had reached, so it survives a restart of the indexer (rows are never renumbered). It counts in
+ * The id is the pair of row numbers (trades, markets) the database had reached, so it survives a restart of the indexer (rows are never renumbered, and the number of a removed row is not given again). It counts in
  * one file only: an id of another one gets `reset` if it is ahead of this file or more than 1,000 rows behind, and else the rows after that number, which can be some twice or some too few.
  * What it is NOT: the source for anything a signature depends on (positions, margin, order limits): those are read from the chain.
  */
@@ -39,7 +39,7 @@ export class StreamHub {
   constructor(private readonly store: LocalLeanStore, private readonly data: MarketData | null, private readonly now: () => number = Date.now, private readonly corsOrigin: (origin: string | undefined) => string | null = () => "*", private readonly beatInfo: () => { slot: number | null; passAgeMs: number | null; ws: "up" | "down" | "off" } = () => ({ slot: null, passAgeMs: null, ws: "off" })) {
     this.tradeMark = this.max("trades"); this.marketMark = this.max("markets");
   }
-  private max(table: "trades" | "markets"): number { return Number((this.store.db.prepare(`SELECT COALESCE(MAX(rowid),0) m FROM ${table}`).get() as { m: number }).m); }
+  private max(table: "trades" | "markets"): number { return this.store.lastNumber(table); }
 
   get size(): number { return this.clients.size; }
   /** where the stream stands now: a list built at this id plus a stream resumed from it misses nothing */

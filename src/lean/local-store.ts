@@ -19,6 +19,13 @@ import type { LpVaultEvent } from "../lpVault/decoder.js";
 /** Who writes the rows: in every file from its making on (meta `decoder`, its first row). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
 export const DECODER = "2";
 
+/** the clears (`dead_leg_cleared`) worked out from what an event of slot ?1 says: its portfolio (?3) or its market (?4); ?5 = every market. ?2 = the transaction of the event itself */
+const LATER_CLEARS = "signature IN (SELECT signature FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?1 AND signature<>?2 AND (subject=?3 OR slab_address=?4 OR ?5))";
+/** the kinds of event that `netPosition`, `ownerOfPortfolio` and `windDownSlot` read */
+const FEEDS_CLEARS = "'portfolio_open','fill','market_winddown','liquidation','unresolved_fill','dead_leg_cleared','rc_split','rc_drain'";
+/** the highest row number that `t` has given out: what is there, or what was removed (meta `last:`, kept by the triggers) */
+const lastNumber = (t: "trades" | "markets") => `max(IFNULL((SELECT max(rowid) FROM ${t}),0), IFNULL((SELECT CAST(v AS INTEGER) FROM meta WHERE k='last:${t}'),0))`;
+
 /**
  * The file to open for `--db`. One rule: it carries this decoder's mark, or nothing at all lies at the path (no file, -wal, -journal, -shm or link), and then it is made. Everything else is refused, untouched.
  * All of it happens in a folder of its own beside the path. A new file is made there whole and put in place by a link, which never replaces anything. A file that is there gets a second name there, and copies of its -wal and -journal:
@@ -67,7 +74,8 @@ export class LocalLeanStore {
       CREATE TABLE IF NOT EXISTS seen (signature TEXT PRIMARY KEY, slot INTEGER);
       CREATE TABLE IF NOT EXISTS seats (seat TEXT PRIMARY KEY, wallet TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
-      INSERT OR IGNORE INTO meta (k,v) VALUES ('decoder','${DECODER}'); COMMIT;`); // the tables and the mark at once: a kill leaves a file with both or with neither
+      INSERT OR IGNORE INTO meta (k,v) VALUES ('decoder','${DECODER}');
+      ${(["trades", "markets"] as const).map((t) => `CREATE TRIGGER IF NOT EXISTS ${t}_removed AFTER DELETE ON ${t} BEGIN INSERT INTO meta (k,v) VALUES ('last:${t}', OLD.rowid) ON CONFLICT(k) DO UPDATE SET v=max(CAST(v AS INTEGER), OLD.rowid); END;`).join(" ")} COMMIT;`); // the tables and the mark at once: a kill leaves a file with both or with neither
     this.migrate();
     this.indexes();
   }
@@ -238,8 +246,10 @@ export class LocalLeanStore {
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
-  /** the slot that the rows of this signature carry; null = no row */
-  rowSlot(sig: string): number | null { const r = this.st("SELECT slot FROM lean_events WHERE signature=?1 UNION ALL SELECT json_extract(row,'$.slot') FROM lp_vault_events WHERE signature=?1 LIMIT 1").get(sig) as { slot: number | null } | undefined; return r?.slot ?? null; }
+  /** the slots that the rows of this signature carry; none = no row */
+  rowSlots(sig: string): number[] { return (this.st("SELECT slot FROM lean_events WHERE signature=?1 UNION SELECT json_extract(row,'$.slot') FROM lp_vault_events WHERE signature=?1").all(sig) as { slot: number | null }[]).flatMap((r) => (r.slot === null ? [] : [r.slot])); }
+  /** the row number up to which the stream of `t` has been: a number is given once, also when its row is removed */
+  lastNumber(t: "trades" | "markets"): number { return Number((this.st(`SELECT ${lastNumber(t)} m`).get() as { m: number }).m); }
   seenSlot(sig: string): number | null { const r = this.st("SELECT slot FROM seen WHERE signature=?").get(sig) as { slot: number } | undefined; return r ? r.slot : null; }
   /** the known signatures after `slot` that are not in `listed` (slot 0: given up on, or found aside of the sources) */
   unlistedRows(listed: ReadonlyMap<string, unknown>, slot: number): { signature: string; slot: number }[] {
@@ -256,6 +266,7 @@ export class LocalLeanStore {
     try {
       const created = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind='market_created' AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
       const statused = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind IN ('market_activated','market_unverified') AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
+      const fed = this.st(`SELECT kind, slot, subject, slab_address FROM lean_events WHERE signature=? AND kind IN (${FEEDS_CLEARS})`).all(sig) as { kind: string; slot: number; subject: string | null; slab_address: string | null }[];
       let changed = 0;
       changed += Number(this.st("DELETE FROM trades WHERE tx_signature=?").run(sig).changes);
       changed += Number(this.st("DELETE FROM lean_events WHERE signature=?").run(sig).changes);
@@ -273,6 +284,8 @@ export class LocalLeanStore {
         const st = last ? (last.kind === "market_activated" ? "active" : "unverified") : via === "Launcher" ? "unverified" : "active";
         changed += Number(this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?").run(st, st, m).changes);
       }
+      // what was worked out with the removed events is worked out again: those clears are unseen, and `named` starts a catch-up (live.ts, readWaiting)
+      for (const e of fed) if (this.unsee(LATER_CLEARS, e.slot, sig, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", sig);
       if (changed > 0) this.version++;
       if (own) this.db.exec("COMMIT");
       return changed;
@@ -314,9 +327,9 @@ export class LocalLeanStore {
   }
 
   deps(): LeanRecorderDeps {
-    const insM = this.st("INSERT OR IGNORE INTO markets (slab_address, status, row, indexed_at) VALUES (?,?,?,?)");
+    const insM = this.st(`INSERT OR IGNORE INTO markets (rowid, slab_address, status, row, indexed_at) VALUES (1+${lastNumber("markets")},?,?,?,?)`);
     const updM = this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?");
-    const insT = this.st("INSERT OR IGNORE INTO trades (tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    const insT = this.st(`INSERT OR IGNORE INTO trades (rowid, tx_signature, leg_index, slab_address, trader, side, size, price, fee, is_liquidation, created_at, kind, row) VALUES (1+${lastNumber("trades")},?,?,?,?,?,?,?,?,?,?,?,?)`);
     const insE = this.st("INSERT OR IGNORE INTO lean_events (signature, ix_index, inner_index, kind, slab_address, actor, subject, amount, slot, block_time, row) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     const seatOf = this.st("SELECT wallet FROM seats WHERE seat=?"), insS = this.st("INSERT OR IGNORE INTO seats (seat, wallet) VALUES (?,?)"); // a seat has one wallet for good
     const ofCore = "kind='liquidation' AND json_extract(row,'$.detail.by_trade') IS NULL"; // by Core Op 12 (and 15)
@@ -326,9 +339,8 @@ export class LocalLeanStore {
     // told because nothing named the wallet of a seat: read again as soon as one is known
     const waiting = "signature IN (SELECT signature FROM lean_events WHERE kind='unresolved_fill' AND instr(json_extract(row,'$.detail.reason'), 'the wallet of seat ' || ? || ' is not known') > 0)";
     // whose dead leg was cleared, and how much, is worked out from what came before: when something of that portfolio or market comes late, the clear is read again. What is told without a market counts for every market. What a second reading writes anew wakes only later slots: two clears of one slot would wake each other for ever
-    const clears = "signature IN (SELECT signature FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?1 AND signature<>?2 AND (subject=?3 OR slab_address=?4 OR ?5))";
     const once = new Set(["portfolio_open", "fill", "market_winddown"]), anew = new Set(["liquidation", "unresolved_fill", "dead_leg_cleared"]);
-    const wake = (e: LeanEventRow): void => { if ((once.has(e.kind) || anew.has(e.kind)) && this.unsee(clears, e.slot + (once.has(e.kind) ? 0 : 1), e.signature, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", e.signature); };
+    const wake = (e: LeanEventRow): void => { if ((once.has(e.kind) || anew.has(e.kind)) && this.unsee(LATER_CLEARS, e.slot + (once.has(e.kind) ? 0 : 1), e.signature, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", e.signature); };
     const told = new Map<string, string>(); // the block time of what was told, for an answer that has none
     const insL = this.st("INSERT OR IGNORE INTO lp_vault_events (signature, ix_index, row) VALUES (?,?,?)");
     const bump = <T extends number>(n: T): T => { if (n > 0) this.version++; return n; };
