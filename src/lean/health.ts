@@ -4,7 +4,7 @@
  *  /health = "is the process doing its job": 200 while a pass finished in the last 5 min OR the catch-up is still making progress
  *            (new signatures, slots or rows in the last 5 min). It used to turn 503 for the whole first pass of a fresh or restored database
  *            (39 min on 22 Dec), which looked like an outage to the tunnel probe and to the monitor. status says "catching-up" then.
- *            status is ok only if the last pass over every listing ran clean and is young, and nothing waits (Indexer.upToDate); else catching-up.
+ *            status is ok only with a young clean pass over every listing, no catch-up, and nothing waited for through more than two whole passes (Indexer.upToDate); else catching-up.
  *  /ready  = "is the data complete enough to show": 200 only when status is ok, the last pass is under 2 min old and the live feed is not down.
  *            An app that wants fresh numbers waits for /ready; a probe that wants to know whether to restart the process uses /health.
  */
@@ -23,7 +23,7 @@ export interface HealthIn {
   websocket?: "up" | "down" | "off";
   /** a transaction cannot be fetched: the rows after it wait, whatever the age of the last pass says */
   failing?: boolean;
-  /** no recent clean pass over every source, or something is still waited for (Indexer.upToDate) */
+  /** no recent clean pass over every source, or something has been waited for too long (Indexer.upToDate) */
   waiting?: boolean;
   staleMs?: number; // default 5 min (tests and drills shorten it)
 }
@@ -41,7 +41,7 @@ export function healthOf(i: HealthIn): { ok: boolean; status: Status; lastPassAg
 export function readyOf(i: HealthIn): { ready: boolean; reasons: string[] } {
   const h = healthOf(i), reasons: string[] = [];
   if (!h.ok) reasons.push("no pass and no progress for 5 min (stale)");
-  if (h.status === "catching-up") reasons.push(i.backfilled === null ? "first backfill not finished" : i.behind ? "catching up with the chain" : "no recent clean pass over every listing, or something is still waited for");
+  if (h.status === "catching-up") reasons.push(i.backfilled === null ? "first backfill not finished" : i.behind ? "catching up with the chain" : "no recent clean pass over every listing, or something has been waited for through more than two of them");
   if (h.status === "degraded") reasons.push("a transaction or a listing was given up on in the last 24 h (history has a gap)");
   if (i.lastPass && i.now - i.lastPass >= READY_PASS_MS) reasons.push(`last pass ${Math.round((i.now - i.lastPass) / 1000)}s ago (limit ${READY_PASS_MS / 1000}s)`);
   if (!i.lastPass) reasons.push("no pass finished yet");

@@ -110,7 +110,7 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: inDay ? store.skipped() : 0, websocket, failing: !!indexer.failing, waiting: !indexer.upToDate(limit), staleMs: limit };
     if (ho) ho.progress.observe(ho.snap(), t);
     const h = healthOf(i), r = readyOf(i);
-    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
+    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), unlistedSignatures: store.noted("unlisted:").size, backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
     return health;
   };
 

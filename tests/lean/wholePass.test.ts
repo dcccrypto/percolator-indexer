@@ -108,55 +108,109 @@ async function readThen(history = short(), env: Record<string, string> = {}) {
   expect(await first.told()).toEqual(OK);
   return { ...first, c, views, store, clock, net, start };
 }
-const OK = ["ok", 200, true], NOT = ["catching-up", 503, false], GAP = ["degraded", 503, false];
+const OK = ["ok", 200, true], NOT = ["catching-up", 503, false];
+/** what the site reads: the status and whether the 24 h figures are given. /ready is not asked: it also turns 503 when the last finished pass is 2 min old, as before */
+const figures = async (t: { told: () => Promise<unknown[]> }) => { const [status, , whole] = await t.told(); return [status, whole]; };
 
-describe("a listing taken after its patience although it lacks known signatures", () => {
-  it("with newer ones in it: a gap mark, degraded for the day, also when the node is whole again", async () => {
-    const t = await readThen(short(), PATIENCE);
-    t.views.listing = { lost: [110] };
-    t.c.blocks.push({ slot: 115, sigs: ["d"] });
-    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
+/** what /health says of signatures that the node does not list */
+const said = async (t: { get: (p: string) => Promise<{ body: any }> }) => { const h = (await t.get("/health")).body; return [h.status, h.unlistedSignatures, h.skippedSignatures]; };
+const noted = (store: LocalLeanStore) => [...store.noted("unlisted:").keys()].sort();
+
+describe("a known signature that the node does not list, with newer ones listed", () => {
+  it("figures stand for two whole passes, the third marks it and goes on: never catching-up or degraded, and /health says the gap", async () => {
+    const t = await readThen();
+    t.views.listing = { lost: [105] };
+    for (let i = 0; i < 2; i++) { expect(await t.pass()).toBeNull(); expect(await figures(t)).toEqual(["ok", true]); }
     expect(await t.pass()).not.toBeNull();
-    expect(t.store.cutListings()).toEqual([ALL_MARK]);
-    expect(await t.told()).toEqual(GAP);
+    expect(noted(t.store)).toEqual(["b"]);
+    expect(await t.told()).toEqual(OK);
+    for (let i = 0; i < 30; i++) expect(await t.pass()).not.toBeNull();
+    expect(await said(t)).toEqual(["ok", 1, 1]);
     t.views.listing = {};
     await t.pass();
-    expect(await t.told()).toEqual(GAP);
-    t.clock.t += 86_400_000; await t.pass();
-    expect(await t.told()).toEqual(OK);
+    expect(await said(t)).toEqual(["ok", 0, 0]);
   });
 
-  it("a narrow pass moved the marks on before: the gap mark all the same", async () => {
-    const t = await readThen(short(), PATIENCE);
+  it("a narrow pass moved the marks on before: marked all the same", async () => {
+    const t = await readThen();
     t.views.listing = { lost: [110] };
     t.c.blocks.push({ slot: 115, sigs: ["d"] });
     await t.pass([DEX]); await t.pass([LAUNCHER]);
-    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
-    expect(await t.pass()).not.toBeNull();
-    t.views.listing = {};
-    await t.pass();
-    expect(t.store.cutListings()).toEqual([ALL_MARK]);
-    expect(await t.told()).toEqual(GAP);
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect([noted(t.store), await t.told()]).toEqual([["c"], OK]);
   });
 
-  it("more than 64 lacking, newer ones in it: the same", async () => {
-    const t = await readThen(long(), PATIENCE);
+  it("more than 64 of them: the same, outside a catch-up", async () => {
+    const t = await readThen(long());
     t.views.listing = { lost: Array.from({ length: 70 }, (_, i) => 220 + i) };
     t.c.blocks.push({ slot: 300, sigs: ["new"] });
-    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
-    expect(await t.pass()).not.toBeNull();
-    expect(t.store.cutListings()).toEqual([ALL_MARK]);
-    expect(await t.told()).toEqual(GAP);
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect([noted(t.store).length, await t.told()]).toEqual([70, OK]);
+  });
+
+  it("pushed out of the page by newer ones before it is marked: still doubted, and what the node hid beside it is read when it lists it", async () => {
+    const t = await readThen(long());
+    t.c.blocks.push({ slot: 301, sigs: ["k"] }); await t.pass();
+    t.c.blocks.push({ slot: 302, sigs: ["y"] }); t.views.listing = { lost: [301, 302] };
+    t.c.blocks.push({ slot: 303, sigs: ["z"] });
+    expect(await t.pass()).toBeNull();
+    for (let i = 0; i < 150; i++) t.c.blocks.push({ slot: 310 + i, sigs: [`n${i}`] });
+    await t.pass([DEX]); await t.pass([LAUNCHER]);
+    expect(await t.pass()).toBeNull(); // the newest 100 no longer reach it
+    expect(t.idx.lastErr).toContain("lacks");
+    t.views.listing = {};
+    await t.pass();
+    expect([t.store.seen("y"), t.store.noted("hole:").size, t.store.skipped(), await t.told()]).toEqual([true, 0, 0, OK]);
+  });
+
+  it("the same across a restart while it is doubted", async () => {
+    const t = await readThen(long());
+    t.views.listing = { lost: [290] };
+    expect(await t.pass()).toBeNull();
+    for (let i = 0; i < 150; i++) t.c.blocks.push({ slot: 310 + i, sigs: [`n${i}`] });
+    await t.pass([DEX]); await t.pass([LAUNCHER]);
+    const again = await t.start();
+    for (let i = 0; i < 3; i++) await again.pass();
+    expect(noted(t.store)).toEqual(["s290"]);
+  });
+
+  it("after a restart it is not doubted again, and the catch-up lists back to a little before it, not to the start", async () => {
+    const t = await readThen(long().map((b) => ({ ...b, slot: b.slot + 100_000 })));
+    t.views.listing = { lost: [100_290] };
+    for (let i = 0; i < 3; i++) await t.pass();
+    const again = await t.start();
+    expect([again.idx.behind, t.store.getMeta("unread")]).toEqual([true, "95290"]);
+    await again.pass();
+    expect([await again.told(), noted(t.store)]).toEqual([OK, ["s290"]]);
+  });
+
+  it("listings that take turns, one behind and one lacking it: marked all the same", async () => {
+    const t = await readThen(short(), PATIENCE);
+    t.c.blocks.push({ slot: 115, sigs: ["d"] });
+    await t.pass();
+    for (let i = 0; i < 3; i++) {
+      t.views.listing = { lost: [110] }; await t.pass();
+      t.views.listing = { tip: 105 }; await t.pass();
+    }
+    t.views.listing = { lost: [110] }; await t.pass();
+    expect([noted(t.store), await t.told()]).toEqual([["c"], OK]);
+  });
+
+  it("a block that the chain dropped is purged at once, not marked", async () => {
+    const t = await readThen();
+    t.c.blocks.splice(1, 1);
+    await t.pass();
+    expect([t.store.seen("b"), noted(t.store), t.store.skipped(), await t.told()]).toEqual([false, [], 0, OK]);
   });
 });
 
 describe("a listing that ends more than 64 known signatures back", () => {
-  it("is not a good pass, and after its patience still not ok; no mark, and ok again when the node is", async () => {
+  it("is not a good pass: figures stand for two whole passes, then not ok even after the patience; no mark, and ok again when the node is", async () => {
     const t = await readThen(long(), PATIENCE);
     t.views.listing = { tip: 150 };
+    for (let i = 0; i < 2; i++) { expect(await t.pass()).toBeNull(); expect(await figures(t)).toEqual(["ok", true]); }
     expect(await t.pass()).toBeNull();
     expect(await t.told()).toEqual(NOT);
-    await t.pass(); await t.pass();
     expect(await t.pass()).not.toBeNull(); // taken as it is
     expect(await t.told()).toEqual(NOT);
     expect(t.store.skipped()).toBe(0); // it only ends early, nothing later is listed: no mark
@@ -167,11 +221,10 @@ describe("a listing that ends more than 64 known signatures back", () => {
     expect(await t.told()).toEqual(OK);
   });
 
-  it("the same with 64 or fewer: after its patience still not ok, and no mark", async () => {
+  it("the same with 64 or fewer: no mark, and not ok from the third whole pass", async () => {
     const t = await readThen(short(), PATIENCE);
     t.views.listing = { tip: 105 };
-    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
-    expect(await t.pass()).not.toBeNull();
+    for (let i = 0; i < 5; i++) await t.pass();
     expect(await t.told()).toEqual(NOT);
     expect(t.store.skipped()).toBe(0);
     t.views.listing = {};
@@ -182,16 +235,17 @@ describe("a listing that ends more than 64 known signatures back", () => {
   it("a node that only keeps less history stays ok", async () => {
     const t = await readThen(long());
     t.views.listing = { lost: Array.from({ length: 150 }, (_, i) => 100 + i) };
-    expect(await t.pass()).not.toBeNull();
-    expect(await t.told()).toEqual(OK);
+    for (let i = 0; i < 4; i++) expect(await t.pass()).not.toBeNull();
+    expect([await t.told(), t.store.skipped()]).toEqual([OK, 0]);
   });
 });
 
 describe("while something is waited for", () => {
-  it("a transaction not handed out yet: not ok until it is read", async () => {
+  it("a transaction not handed out yet: the last good figures stand for two whole passes, then not ok until it is read", async () => {
     const t = await readThen();
     t.c.blocks.push({ slot: 120, sigs: ["x"] });
     t.views.tx = { lost: [120] };
+    for (let i = 0; i < 2; i++) { await t.pass(); expect(await t.told()).toEqual(["ok", 503, true]); } // /ready says at once that it cannot be fetched
     await t.pass();
     expect(await t.told()).toEqual(NOT);
     t.views.tx = {};
@@ -199,21 +253,21 @@ describe("while something is waited for", () => {
     expect(await t.told()).toEqual(OK);
   });
 
-  it("a doubted listing before its patience is over: not ok at once", async () => {
+  it("a good pass over every source starts the count again", async () => {
     const t = await readThen();
-    t.views.listing = { lost: [110] };
-    expect(await t.pass()).toBeNull();
-    expect(await t.told()).toEqual(NOT);
-    t.views.listing = {};
-    await t.pass();
+    for (let i = 0; i < 4; i++) {
+      t.views.listing = { tip: 105 }; await t.pass(); await t.pass();
+      expect(await figures(t)).toEqual(["ok", true]);
+      t.views.listing = {}; await t.pass();
+    }
     expect(await t.told()).toEqual(OK);
   });
 
-  it("a pass over one source does not stand in for the failed one over all", async () => {
+  it("a pass over one source does not stand in for the failed ones over all", async () => {
     const t = await readThen();
     t.c.blocks.push({ slot: 120, sigs: ["x"] });
     t.views.tx = { lost: [120] };
-    await t.pass();
+    for (let i = 0; i < 3; i++) await t.pass();
     t.views.tx = {};
     await t.pass([DEX]);
     expect(t.idx.failing).toBe(false);
@@ -224,6 +278,13 @@ describe("while something is waited for", () => {
 });
 
 describe("the age of the last pass over every source", () => {
+  it("a new process names the newest slot on record before it has read one", async () => {
+    const t = await readThen();
+    const again = await t.start();
+    await again.told();
+    expect((await again.get("/health")).body.newestSlot).toBe(110);
+  });
+
   it("a new process on an old file is not ok before that pass", async () => {
     const t = await readThen();
     t.clock.t += 2 * 86_400_000;

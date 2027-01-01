@@ -17,7 +17,8 @@ import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { recordLeanTransaction } from "../../src/services/leanRecorder.js";
 import { decodeLeanTransaction } from "../../src/lean/decode.js";
 import { leanTxFromParsed } from "../../src/lean/tx.js";
-import { programsFromJson } from "../../src/lean/ingest.js";
+import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
+import { Indexer } from "../../src/lean/live.js";
 import { le64, marketBytes } from "./synth.js";
 
 const DIR = path.join(__dirname, "../fixtures/lean/winddown-devnet");
@@ -193,5 +194,34 @@ describe("F15 wind-down close in the history", () => {
     svc2.finishReread();
     expect(svc2.startReread()).toBe(false);
     expect(svc2.seen("other")).toBe(true);
+  });
+});
+
+describe("a clear read while a listing's gap mark stands", () => {
+  it("has no row then, and gets it once the listings show what they lacked", async () => {
+    let chain = txs.slice(0, 2), hidden = "";
+    const rpc: RpcCall = async (method, params: any) => {
+      if (method === "getSignaturesForAddress") {
+        let l = chain.filter((t) => t.signature !== hidden && t.tx.transaction.message.accountKeys.some((k: any) => (k.pubkey ?? k) === params[0])).reverse();
+        if (params[1].before) l = l.slice(l.findIndex((t) => t.signature === params[1].before) + 1);
+        return l.slice(0, params[1].limit).map((t) => ({ signature: t.signature, slot: t.slot, err: null }));
+      }
+      if (method === "getTransaction") { const t = chain.find((x) => x.signature === params[0]); return t ? { ...t.tx, slot: t.slot, blockTime: t.blockTime } : null; }
+      if (method === "getMultipleAccounts") return { context: { slot: 535_365_400 }, value: params[0].map(() => null) };
+      throw new Error(method); // no proof about a block either way
+    };
+    const store = new LocalLeanStore(":memory:");
+    let now = 1_800_000_000_000;
+    const idx = new Indexer({ store, rpc, programs, sources: [manifest.dex], pollMs: 30_000, now: () => now });
+    const pass = async () => { now += 60_000; return idx.pass(); };
+    await pass(); await pass();
+    chain = txs; hidden = txs[1].signature; // the clear comes, and the node leaves the open out of its listing
+    for (let i = 0; i < 3; i++) await pass();
+    expect([store.seen(CLOSE_SIG), store.skipped(), closeRows(store)]).toEqual([true, 1, []]);
+    hidden = "";
+    await pass(); // listed again: the mark goes
+    expect([store.skipped(), idx.behind]).toEqual([0, true]);
+    await pass();
+    expect([idx.behind, closeRows(store)]).toEqual([false, [[CLOSE_SIG, "20000", "fills_net+evt_sync"]]]);
   });
 });

@@ -175,6 +175,8 @@ export class LocalLeanStore {
     this.st("DELETE FROM seen WHERE signature=?").run(sig);
     this.setMeta("named", sig);
   }
+  /** the clears that have no row, read again: while a gap mark stood, no owner and no position was worked out (positionContext, `whole`). Returns their number of transactions. */
+  rereadClears(): number { return this.unsee("signature IN (SELECT e.signature FROM lean_events e WHERE e.kind='dead_leg_cleared' AND NOT EXISTS (SELECT 1 FROM trades t WHERE t.tx_signature=e.signature AND t.slab_address=e.slab_address AND t.kind='wind_down_close'))"); }
   /** the full pass after startReread() ended clean: the re-read is done */
   finishReread(): void { if (this.getMeta("winddown_close_v2") === null) this.setMeta("winddown_close_v2", new Date().toISOString()); }
   /**
@@ -261,6 +263,7 @@ export class LocalLeanStore {
       changed += Number(this.st("DELETE FROM lean_events WHERE signature=?").run(sig).changes);
       changed += Number(this.st("DELETE FROM lp_vault_events WHERE signature=?").run(sig).changes);
       changed += Number(this.st("DELETE FROM seen WHERE signature=?").run(sig).changes);
+      this.st("DELETE FROM meta WHERE k='hole:' || ?1 OR k='unlisted:' || ?1").run(sig);
       for (const m of created) {
         if (!this.st("SELECT 1 FROM lean_events WHERE kind='market_created' AND slab_address=? LIMIT 1").get(m)) {
           changed += Number(this.st("DELETE FROM markets WHERE slab_address=?").run(m).changes);
@@ -280,6 +283,9 @@ export class LocalLeanStore {
   }
   /** the sources whose listing was taken although it was cut: the history may have a gap (counted in `skipped`) until a full pass ends clean */
   cutListings(): string[] { return (this.st("SELECT k FROM meta WHERE k LIKE 'skipped:listing:%'").all() as { k: string }[]).map((r) => r.k); }
+  /** the signatures that a listing lacked, with their slot: `hole:` = doubted, `unlisted:` = marked and gone on from */
+  noted(kind: "hole:" | "unlisted:"): Map<string, number> { return new Map((this.st("SELECT substr(k, ?) s, v FROM meta WHERE k >= ? AND k < ?").all(kind.length + 1, kind, `${kind.slice(0, -1)};`) as { s: string; v: string }[]).map((r) => [r.s, Number(r.v)])); }
+  newestSeen(): number { return (this.st("SELECT IFNULL(MAX(slot), 0) s FROM seen").get() as { s: number }).s; }
   markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
   recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }
