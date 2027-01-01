@@ -470,9 +470,9 @@ describe("a broke seat's close through the service", () => {
     (s.indexer as any).peeked.clear(); await s.pass(true); expect(row()).toEqual(was); s.indexer.behind = true; await s.pass(); expect([row(), s.closes(t), s.owner()]).toEqual([was, [[WALLET, "short", "500"]], [WALLET]]); // the very row
     const g = await cleared(), u = g.clear(); g.store.setMeta("skipped:x", "gone"); await g.pass(); expect([g.closes(u), g.owner()]).toEqual([[], [null]]);
   });
-  /** purchases of `sizes`, then the clear; the chain answers for its blocks */
+  /** the purchase of 500 and then those of `sizes`, then the clear; the chain answers for its blocks */
   const held = async (...sizes: bigint[]) => {
-    const s = await cleared(); for (const q of sizes.slice(1)) s.trade(A, q); const t = s.clear(); await s.indexer.pass(); s.node.blocks = true;
+    const s = await cleared(); for (const q of sizes) s.trade(A, q); const t = s.clear(); await s.indexer.pass(); s.node.blocks = true;
     const passes = async (n: number, i = s.indexer) => { for (let k = 0; k < n; k++) await i.pass(); };
     /** the chain gives up the block of the last purchase */
     const giveUp = () => { const gone = s.list.splice(s.list.findIndex((x) => x.signature === t.signature) - 1, 1)[0].signature; return () => s.store.seen(gone) || (s.store.db.prepare("SELECT COUNT(*) n FROM trades WHERE tx_signature=?").get(gone) as { n: number }).n > 0; };
