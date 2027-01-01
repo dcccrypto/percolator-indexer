@@ -277,9 +277,9 @@ export class Indexer {
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
           // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
           const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
-          // taken although it lacks known ones, the listings of all sources being given up: /health names it. Not a `skipped:` mark: the status, the 24 h figures and the clear rows read those.
+          // taken although it lacks known ones, the listings of all sources being given up: /health names it. Not a `skipped:` mark: the status, the 24 h figures and the clear rows read those. One that only ends early is not named: nothing under what it shows is left out.
           const taken = () => {
-            if (!this.givenUp(ALL) || store.getMeta(`gap:listing:${ALL}`) !== null) return;
+            if (!this.givenUp(ALL) || !missing.some((m) => m.slot <= maxSlot) || store.getMeta(`gap:listing:${ALL}`) !== null) return;
             store.setMeta(`gap:listing:${ALL}`, new Date(this.now()).toISOString());
             this.log(`ALARM the listing of ${ALL} lacks ${missing.length} known signature(s) and is taken as it is: there may be a gap`);
           };

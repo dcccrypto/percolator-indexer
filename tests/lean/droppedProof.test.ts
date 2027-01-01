@@ -594,6 +594,15 @@ describe("/health names a listing that was taken although it lacked a known sign
     expect(await health(t)).toMatchObject({ listingGaps: 0, listingGap: null });
   });
 
+  it("none is named for a listing that only ends early: nothing under what it shows is left out", async () => {
+    const t = await readThen(QUICK);
+    t.views.listing = t.views.blocks = { tip: 105 }; // a node that stands behind
+    for (let i = 0; i < 6; i++) await t.pass();
+    expect(t.idx.lastPass).toBeGreaterThan(0);
+    expect(t.idx.lastErr).toBe(""); // given up and taken
+    expect(await health(t)).toMatchObject({ listingGaps: 0, listingGap: null });
+  });
+
   it("a restart keeps it; a history read whole from its start takes it off", async () => {
     const t = await readThen(QUICK);
     await givenUp(t);
