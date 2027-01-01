@@ -250,4 +250,31 @@ describe("rows and the finalized chain", () => {
     for (let i = 0; i < 12; i++) await again.pass();
     expect(again.idx.complete()).toBe(false);
   });
+
+  /** `c` read at 110 and `d` above it; then a second row of `c` at 117, whose block does not hold it, and `c` not listed */
+  async function twoSlots() {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 121, sigs: ["d"] }); await t.pass(); await t.pass();
+    await t.store.deps().insertLeanEvents([event("c", 117)]);
+    t.c.blocks.push({ slot: 117, sigs: [] }); t.c.view.unlisted = ["c"];
+    return t;
+  }
+  const back = async (t: Awaited<ReturnType<typeof twoSlots>>) => {
+    const again = indexer(t.c.rpc, t.store);
+    await again.pass();
+    expect(slotsOf(t.store, "c")).not.toContain(117);
+    const from = t.store.getMeta("unread");
+    t.c.view.unlisted = []; t.c.view.lost = []; await again.pass(); await again.pass();
+    expect([from, slotsOf(t.store, "c"), sigs(t.store)]).toEqual(["110", [110], ["a", "b", "c", "d"]]);
+  };
+
+  it("held 9: no read mark, the chain lacks one slot and gives no answer for the other: read back to that other one", async () => {
+    const t = await twoSlots();
+    t.store.db.prepare("DELETE FROM seen WHERE signature='c'").run(); t.c.view.lost = [110];
+    await back(t);
+  });
+
+  it("held 10: the read mark at one slot, the chain lacks the other: read back to the marked one", async () => {
+    await back(await twoSlots());
+  });
 });

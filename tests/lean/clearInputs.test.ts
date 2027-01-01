@@ -146,3 +146,56 @@ describe("a dead-leg clear and what it did not use", () => {
     expect([trades(t.store), t.idx.complete()]).toEqual([(await fresh(n.blocks)).trades, true]);
   });
 });
+
+describe("a dead-leg clear that cannot be fetched again", () => {
+  it("keeps its row, is asked for again, and changes when it can be fetched", async () => {
+    const blocks = [...base(), { slot: 15, txs: [tx("f", I.trade(P1, LP, M1, 5))] }, W, C(30), TAIL];
+    const { n, rpc } = node(blocks), t = svc(rpc); await t.pass(4);
+    const before = trades(t.store).filter((x) => x.includes("wind_down"));
+    n.blocks = blocks.map((x) => (x.slot === 15 ? { slot: 15, txs: [] } : x)); n.failTx.add("c"); await t.pass(20);
+    expect(trades(t.store).some((x) => x.startsWith("f|"))).toBe(false);
+    expect(trades(t.store).filter((x) => x.includes("wind_down"))).toEqual(before);
+    expect(t.store.owed()).toContain("c");
+    n.failTx.delete("c"); await t.pass(40);
+    expect(trades(t.store)).toEqual((await fresh(n.blocks)).trades);
+  });
+});
+
+/** The list of what a clear reads, against the questions it asks: a row that changes an answer wakes the clear when it is removed. */
+describe("what wakes a clear", () => {
+  const row = (signature: string, kind: string, slot: number, f: { slab_address?: string; subject?: string; actor?: string; detail?: Record<string, unknown> }) =>
+    ({ signature, ix_index: 0, inner_index: -1, kind, slab_address: null, actor: null, subject: null, amount: null, detail: {}, slot, block_time: null, ...f }) as never;
+  it.each<[string, string, Parameters<typeof row>[3], boolean, boolean]>([
+    // name, kind, fields, changes an answer, wakes
+    ["a wind-down of the market", "market_winddown", { slab_address: M1 }, true, true],
+    ["a wind-down of another market", "market_winddown", { slab_address: M2 }, false, false],
+    ["a second owner", "portfolio_open", { subject: P1, actor: O3 }, true, true],
+    ["an opening of another portfolio", "portfolio_open", { subject: P2, actor: O3 }, false, false],
+    ["a liquidation of another portfolio", "liquidation", { slab_address: M1, subject: P2 }, true, true],
+    ["a liquidation on another market", "liquidation", { slab_address: M2, subject: P2 }, false, false],
+    ["a liquidation by trade of another portfolio", "liquidation", { slab_address: M1, subject: P2, detail: { by_trade: true } }, false, false],
+    ["a fill", "fill", { slab_address: M1, subject: P1 }, true, true],
+    ["a fill with it on the short side", "fill", { slab_address: M1, subject: P2, detail: { short_portfolio: P1 } }, true, true],
+    ["a fill with it as the LP", "fill", { slab_address: M1, subject: P2, detail: { lp_portfolio: P1 } }, true, true],
+    ["a fill with it as the other side", "fill", { slab_address: M1, subject: P2, detail: { other_portfolio: P1 } }, true, true],
+    ["a fill between others", "fill", { slab_address: M1, subject: P2, detail: { lp_portfolio: LP } }, false, false],
+    ["unknown, names it", "unresolved_fill", { slab_address: M1, detail: { op: "Trade", portfolios: [P1, LP] } }, true, true],
+    ["unknown, names nobody", "unresolved_fill", { slab_address: M1, detail: { op: "Trade" } }, true, true],
+    ["unknown liquidation of another", "unresolved_fill", { slab_address: M1, detail: { op: "Liquidate", portfolios: [P2] } }, true, true],
+    ["unknown liquidation, no market", "unresolved_fill", { detail: { op: "Liquidate", portfolios: [P2] } }, true, true],
+    ["unknown, no market, names others", "unresolved_fill", { detail: { op: "Trade", portfolios: [P2, LP] } }, false, false],
+    ["unknown, no market, names it", "unresolved_fill", { detail: { op: "Trade", portfolios: [P1] } }, true, true],
+    ["an RC split of it", "rc_split", { slab_address: M1, subject: P1, detail: { lp_portfolio: LP } }, true, true],
+    ["an RC drain with it as the LP", "rc_drain", { slab_address: M1, subject: P2, detail: { lp_portfolio: P1 } }, true, true],
+    ["an RC split of another", "rc_split", { slab_address: M1, subject: P2, detail: { lp_portfolio: LP } }, false, false],
+  ])("%s", async (_n, kind, fields, changes, wakes) => {
+    const s = new LocalLeanStore(":memory:");
+    s.setMeta("backfilled", "x");
+    await s.deps().insertLeanEvents([row("o", "portfolio_open", 10, { subject: P1, actor: O1 }), row("c", "dead_leg_cleared", 30, { slab_address: M1, subject: P1 }), row("x", kind, 20, fields)]);
+    s.markSeen("c", 30);
+    const ask = () => { const p = s.positionContext(); return [String(p.netPosition(P1, M1, { slot: 30, signature: "c" })), p.ownerOfPortfolio(P1, 30), p.windDownSlot(M1)].join(); };
+    const answered = ask();
+    s.dropTransaction("x");
+    expect([ask() !== answered, s.seenSlot("c") === null]).toEqual([changes, wakes]);
+  });
+});

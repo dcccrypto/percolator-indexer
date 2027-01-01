@@ -171,7 +171,7 @@ export class Indexer {
   private sampleNow = true;
   private slotAsked = -Infinity;
   private readonly failures = new Map<string, { n: number; since: number; slot: number }>();
-  /** signatures with rows that no pass marked read at the slot they carry (read ahead, or to be read again): no other check looks at those rows.
+  /** signatures with rows that no pass marked read at the slot they carry (read ahead, found aside, or to be read again): no other check looks at those rows.
    *  The value: since when the chain was asked without an answer, about a row that no pass has read in its place (null otherwise). */
   private readonly unseenRows = new Map<string, number | null>();
   /** pushed signatures not yet recorded */
@@ -303,11 +303,12 @@ export class Indexer {
         onFailedOnChain: (sig, slot) => { if (!peek) { store.markSeen(sig, slot); this.failures.delete(sig); } },
         onDecoded: (d, info) => {
           if (peek) { this.peeked.add(info.signature); this.hold(info.signature); } else { store.markSeen(info.signature, info.aside ? 0 : info.slot); store.deleteMeta(`owed:${info.signature}`); this.peeked.delete(info.signature); this.failures.delete(info.signature); }
+          if (!peek) { store.deleteMeta(`was:${info.signature}`); if (info.aside) this.hold(info.signature); } // found through its market: in no listing, so it is held
           this.pending.delete(info.signature);
           this.lastSlot = Math.max(this.lastSlot, info.slot);
           if (d.markets.length) { found += d.markets.length; this.sampleNow = true; }
         } });
-      if (peek) { this.readWaiting(); return r; }
+      if (peek) return r;
       if (!r.truncated && !r.fetchErrors.length) for (const [source, slot] of r.listed) {
         const cur = this.listedTo(source);
         if (slot > (cur ?? -1) || (cur !== null && droppedHighSlot >= cur && slot < cur)) store.setMeta(`listed:${source}`, String(slot));
@@ -332,7 +333,6 @@ export class Indexer {
       this.lastPass = this.now(); this.passes++; this.lastErr = "";
       if (r.fetchErrors.length) this.fetchFailed(r.fetchErrors[0]);
       if (listing) await this.unlistedFailures(listing);
-      this.readWaiting(); // after every purge of this pass: what a purge unseen is read in the next one
       for (const u of r.ownerUnknown) store.setMeta(`ownerunknown:${u.signature}`, `${u.program} op ${u.op} account ${u.account ?? "-"}`); // audit list: distinct from the foreign-Dex skips
       if (r.signatures.length) this.log(`pass ${this.passes}: ${r.signatures.length} new signature(s), trades ${r.trades} markets ${r.markets} events ${r.events} unresolved ${r.unresolved.length} fetchErrors ${r.fetchErrors.length}${r.provenForeignTxs ? ` foreignDexTxs ${r.provenForeignTxs} (skipped: another Dex)` : ""}${r.ownerUnknown.length ? ` OWNER-UNKNOWN ${r.ownerUnknown.length} instruction(s) in ${r.ownerUnknownTxs} tx (skipped, not proven foreign: ${r.ownerUnknown.slice(0, 5).map((u) => `${u.signature.slice(0, 12)}…/${u.program}${u.op}`).join(" ")})` : ""}${r.truncated ? " TRUNCATED (more history than one pass reads: catching up)" : ""}`);
       return r;
@@ -343,6 +343,7 @@ export class Indexer {
         if (whole) await this.pass(this.o.sources, true, Number((store.db.prepare("SELECT MAX(IFNULL((SELECT MAX(slot) FROM seen), 0), IFNULL((SELECT MAX(slot) FROM lean_events), 0)) s").get() as { s: number }).s));
       }
       this.lastErr = red(String((e as Error).message ?? e)).slice(0, 200); this.log(`pass failed: ${this.lastErr}`); return null; }
+    finally { try { this.readWaiting(); } catch { /* a busy database: `named` stays, the next pass does it */ } } // also after a pass that failed: what it unseen is read in the next one
   }
 
   /** One that could not be fetched waits for a fetch, and none comes once the listing drops it. Gone from the finalized chain: forgotten. Not shown gone: one more failed fetch, so it ends in a gap mark and not in a wait for good. */
@@ -363,25 +364,27 @@ export class Indexer {
     const { store } = this.o;
     let asked = 0;
     for (const signature of [...this.unseenRows.keys()]) {
-      const slots = store.rowSlots(signature), mark = store.seenSlot(signature), at = slots.find((s) => s !== mark);
-      if (at === undefined) { this.unseenRows.delete(signature); continue; } // no row, or read in its place: the checks of the marks hold it from here
+      const mark = store.seenSlot(signature), open = store.rowSlots(signature).filter((s) => s !== mark);
+      if (!open.length) { this.unseenRows.delete(signature); continue; } // no row, or read in its place: the checks of the marks hold it from here
       const now = listed.get(signature)?.slot;
-      if (mark === null && now === at) { this.unseenRows.set(signature, null); continue; } // listed where it was read: the pass reads it in its place
+      if (mark === null && open.length === 1 && now === open[0]) { this.unseenRows.set(signature, null); continue; } // listed where it was read: the pass reads it in its place
       if (++asked > 64) return; // the rest at the next pass: those asked are now behind them
-      const has = await this.onChain(signature, at), since = this.unseenRows.get(signature);
+      let lacked: number | undefined, held: number | undefined, silent: number | undefined; // every slot that its rows carry is asked
+      for (const at of open) { const has = await this.onChain(signature, at); if (has === false) lacked ??= at; else if (has) held ??= at; else silent ??= at; }
+      const since = this.unseenRows.get(signature);
       this.unseenRows.delete(signature);
-      if (has === undefined) {
-        // mark 0: a pass had read it, and it is owed or given up, which is told in its own way. Over a day old (or undated), it is in no figure of the last 24 h and does not hold them back, as a given-up transaction does not
-        const time = store.rowTime(signature), counts = mark !== 0 && time !== null && this.now() - time < 86_400_000;
+      if (lacked !== undefined) {
+        this.forget(signature, lacked);
+        if (mark !== null || held !== undefined) { // it was marked read elsewhere, or the chain holds it at another slot of its rows: a pass reads back to there for it (readWaiting)
+          const from = now ?? held ?? lacked, had = store.getMeta("unread");
+          store.setMeta("unread", String(had === null ? from : Math.min(from, Number(had))));
+          store.setMeta("named", signature);
+        }
+      } else if (silent !== undefined) {
+        // One that a pass had read there, and that is owed or given up now (no mark, or 0), is told in its own way. Over a day old (or undated), it is in no figure of the last 24 h and does not hold them back, as a given-up transaction does not
+        const time = store.rowTime(signature), counts = ((mark !== null && mark !== 0) || store.readAt(signature) !== silent) && time !== null && this.now() - time < 86_400_000;
         this.unseenRows.set(signature, counts ? since ?? this.now() : null);
-        if (counts && since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${at}: kept, and the history does not say complete`);
-      }
-      if (has !== false) continue;
-      this.forget(signature, at);
-      if (mark !== null) { // it was marked read elsewhere: a pass reads back to there for it (readWaiting)
-        const from = now ?? at, had = store.getMeta("unread");
-        store.setMeta("unread", String(had === null ? from : Math.min(from, Number(had))));
-        store.setMeta("named", signature);
+        if (counts && since != null && this.now() - since >= this.patience.ms) this.log(`ALARM the finalized chain does not answer for ${signature} at slot ${silent}: kept, and the history does not say complete`);
       }
     }
   }
@@ -443,7 +446,8 @@ export class Indexer {
     this.lastErr = red(`cannot fetch ${f.signature.slice(0, 12)}… (${n}/${maxFails}): ${f.error.slice(0, 120)}`);
     // one that is on record and was only to be read again: newer ones do not wait for it for long. It is owed, not given up: asked for again with each second look (askOwed)
     const owed = store.getMeta(`owed:${f.signature}`) !== null; // let go before: it had its passes
-    if (owed || (n >= maxFails && !this.peeked.has(f.signature) && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature))) {
+    // only one that a pass had read in its place: what was only read ahead ends in a gap mark like any other, also after a restart
+    if (owed || (n >= maxFails && store.readAt(f.signature) !== null && store.db.prepare("SELECT 1 FROM lean_events WHERE signature=? LIMIT 1").get(f.signature))) {
       store.markSeen(f.signature, 0); store.setMeta(`owed:${f.signature}`, f.error.slice(0, 200)); this.failures.delete(f.signature); this.log(`ALARM ${f.signature} is not read again after ${n} passes, asked for again later: ${f.error.slice(0, 120)}`);
     } else if (n >= maxFails && this.now() - since >= giveUpMs) {
       store.markSeen(f.signature, 0); store.setMeta(`skipped:${f.signature}`, f.error.slice(0, 200)); store.setMeta("lastSkip", String(this.now())); this.failures.delete(f.signature);

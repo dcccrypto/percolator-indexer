@@ -19,7 +19,16 @@ import type { LpVaultEvent } from "../lpVault/decoder.js";
 /** Who writes the rows: in every file from its making on (meta `decoder`, its first row). To be changed with everything that changes what a row says or how it is stored: a file is written by one decoder only. */
 export const DECODER = "2";
 
-/** the clears (`dead_leg_cleared`) worked out from what an event of slot ?1 says: its portfolio (?3) or its market (?4); ?5 = every market. ?2 = the transaction of the event itself */
+/** an event that is being removed, as far as it says which clears were worked out with it */
+type Input = { kind: string; slot: number; subject: string | null; slab_address: string | null; row: string };
+/** does a clear of `c` read `e`? The same questions as `netPosition`, `ownerOfPortfolio` and `windDownSlot` ask: some count for every portfolio of a market, the others for the portfolios they name */
+function readBy(e: Input, c: { subject: string | null; slab_address: string | null }): boolean {
+  if (e.slab_address !== null && e.slab_address !== c.slab_address) return false;
+  const d = ((JSON.parse(e.row) as { detail?: Record<string, unknown> }).detail ?? {}) as { by_trade?: boolean; op?: string; portfolios?: string[]; short_portfolio?: string; lp_portfolio?: string; other_portfolio?: string };
+  if (e.kind === "market_winddown" || (e.kind === "liquidation" && !d.by_trade) || (e.kind === "unresolved_fill" && (!d.portfolios || String(d.op).startsWith("Liquidate")))) return true;
+  return [e.subject, d.short_portfolio, d.lp_portfolio, d.other_portfolio, ...(d.portfolios ?? [])].includes(c.subject ?? undefined);
+}
+/** the clears (`dead_leg_cleared`) from slot ?1 on that what came late may change: of its portfolio (?3) or its market (?4); ?5 = every market. ?2 = the transaction that brought it */
 const LATER_CLEARS = "signature IN (SELECT signature FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?1 AND signature<>?2 AND (subject=?3 OR slab_address=?4 OR ?5))";
 /** the kinds of event that `netPosition`, `ownerOfPortfolio` and `windDownSlot` read */
 const FEEDS_CLEARS = "'portfolio_open','fill','market_winddown','liquidation','unresolved_fill','dead_leg_cleared','rc_split','rc_drain'";
@@ -170,6 +179,7 @@ export class LocalLeanStore {
     if (!n) return 0;
     const had = this.getMeta("unread");
     this.setMeta("unread", String(had === null ? s : Math.min(s, Number(had))));
+    this.st(`INSERT OR REPLACE INTO meta (k,v) SELECT 'was:' || signature, slot FROM seen WHERE (${where}) AND slot>0`).run(...args);
     this.st(`DELETE FROM seen WHERE ${where}`).run(...args);
     return n;
   }
@@ -180,6 +190,8 @@ export class LocalLeanStore {
     const { s } = this.st("SELECT MAX(slot) s FROM lean_events WHERE signature=?").get(sig) as { s: number | null };
     const had = this.getMeta("unread");
     if (s !== null) this.setMeta("unread", String(had === null ? s : Math.min(s, Number(had))));
+    // only one that a pass had read is owed (live.ts, fetchFailed), so a file that does not say it yet says it now
+    this.st("INSERT OR IGNORE INTO meta (k,v) SELECT 'was:' || signature, slot FROM lean_events WHERE signature=? ORDER BY slot DESC LIMIT 1").run(sig);
     this.st("DELETE FROM seen WHERE signature=?").run(sig);
     this.setMeta("named", sig);
   }
@@ -245,11 +257,13 @@ export class LocalLeanStore {
   }
   /** any recorded work at all (a fresh file has none): the cluster binding of the service uses it for stores made before the binding existed */
   hasHistory(): boolean { return ["seen", "trades", "markets", "lean_events"].some((t) => !!this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get()); }
+  /** the slot at which a pass had read this signature when its mark was taken to read it again (meta `was:`); null = no pass ever did, or its mark stands */
+  readAt(sig: string): number | null { const v = this.getMeta(`was:${sig}`); return v === null ? null : Number(v); }
   seen(sig: string): boolean { return !!this.st("SELECT 1 FROM seen WHERE signature=?").get(sig); }
   /** the slots that the rows of this signature carry; none = no row */
   rowSlots(sig: string): number[] { return (this.st("SELECT slot FROM lean_events WHERE signature=?1 UNION SELECT json_extract(row,'$.slot') FROM lp_vault_events WHERE signature=?1").all(sig) as { slot: number | null }[]).flatMap((r) => (r.slot === null ? [] : [r.slot])); }
-  /** the block time (unix ms) of the newest dated event of this signature; null = none is dated */
-  rowTime(sig: string): number | null { const t = (this.st("SELECT MAX(block_time) t FROM lean_events WHERE signature=?").get(sig) as { t: string | null }).t; return t === null ? null : Date.parse(t); }
+  /** the block time (unix ms) of the newest dated row of this signature, event or vault row; null = none is dated */
+  rowTime(sig: string): number | null { const t = (this.st("SELECT MAX(t) t FROM (SELECT CAST(strftime('%s', block_time) AS INTEGER) t FROM lean_events WHERE signature=?1 UNION ALL SELECT json_extract(row,'$.blockTime') FROM lp_vault_events WHERE signature=?1)").get(sig) as { t: number | null }).t; return t === null ? null : t * 1000; }
   /** the row number up to which the stream of `t` has been: a number is given once, also when its row is removed */
   lastNumber(t: "trades" | "markets"): number { return Number((this.st(`SELECT ${lastNumber(t)} m`).get() as { m: number }).m); }
   seenSlot(sig: string): number | null { const r = this.st("SELECT slot FROM seen WHERE signature=?").get(sig) as { slot: number } | undefined; return r ? r.slot : null; }
@@ -268,7 +282,7 @@ export class LocalLeanStore {
     try {
       const created = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind='market_created' AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
       const statused = (this.st("SELECT DISTINCT slab_address s FROM lean_events WHERE signature=? AND kind IN ('market_activated','market_unverified') AND slab_address IS NOT NULL").all(sig) as { s: string }[]).map((r) => r.s);
-      const fed = this.st(`SELECT kind, slot, subject, slab_address FROM lean_events WHERE signature=? AND kind IN (${FEEDS_CLEARS})`).all(sig) as { kind: string; slot: number; subject: string | null; slab_address: string | null }[];
+      const fed = this.st(`SELECT kind, slot, subject, slab_address, row FROM lean_events WHERE signature=? AND kind IN (${FEEDS_CLEARS})`).all(sig) as Input[];
       let changed = 0;
       changed += Number(this.st("DELETE FROM trades WHERE tx_signature=?").run(sig).changes);
       changed += Number(this.st("DELETE FROM lean_events WHERE signature=?").run(sig).changes);
@@ -287,7 +301,8 @@ export class LocalLeanStore {
         changed += Number(this.st("UPDATE markets SET status=?, row=json_set(row,'$.status',?) WHERE slab_address=?").run(st, st, m).changes);
       }
       // what was worked out with the removed events is worked out again: those clears are unseen, and `named` starts a catch-up (live.ts, readWaiting)
-      for (const e of fed) if (this.unsee(LATER_CLEARS, e.slot, sig, e.subject, e.slab_address, e.kind === "unresolved_fill" && !e.slab_address ? 1 : 0)) this.setMeta("named", sig);
+      for (const e of fed) for (const c of this.st("SELECT signature, subject, slab_address FROM lean_events WHERE kind='dead_leg_cleared' AND slot>=?").all(e.slot) as { signature: string; subject: string | null; slab_address: string | null }[]) if (readBy(e, c) && this.unsee("signature=?", c.signature)) this.setMeta("named", sig);
+      this.deleteMeta(`was:${sig}`);
       if (changed > 0) this.version++;
       if (own) this.db.exec("COMMIT");
       return changed;
