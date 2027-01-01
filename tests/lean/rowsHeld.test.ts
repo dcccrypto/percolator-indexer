@@ -1,6 +1,4 @@
-/** Row numbers of the stream, rows held against the finalized chain, and the wind-down close worked out from recorded fills. The chain is a fake: blocks with parents, and a node that may lack some. */
-import fs from "node:fs";
-import path from "node:path";
+/** Row numbers of the stream and rows held against the finalized chain. The chain is a fake: blocks with parents, and a node that may lack some. */
 import { describe, expect, it, vi } from "vitest";
 import { PublicKey } from "@solana/web3.js";
 
@@ -197,71 +195,5 @@ describe("rows and the finalized chain", () => {
     const again = indexer(t.c.rpc, t.store);
     await again.pass(); await again.pass();
     expect(times(t.store).find((r) => r.startsWith("c "))).toBe(`c ${AT(117)}`);
-  });
-});
-
-// ---------------------------------------------------------------- the wind-down close
-const DIR = path.join(__dirname, "../fixtures/lean/winddown-devnet");
-const manifest = JSON.parse(fs.readFileSync(path.join(DIR, "manifest.json"), "utf8"));
-const wdPrograms = programsFromJson(manifest.programs);
-const txs: any[] = fs.readFileSync(path.join(DIR, "txs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-const realMkt = fs.readFileSync(path.join(DIR, "market-7BYQ.b64"), "utf8").trim();
-/** the captured fill under a second signature, some slots later */
-const second = (() => { const t = JSON.parse(JSON.stringify(txs[1])); t.signature = "second"; t.tx.transaction.signatures = ["second"]; t.slot = txs[1].slot + 7; return t; })();
-/** the captured close without its RiskController record: only the recorded fills say how large the position was */
-const close = (() => {
-  const t = JSON.parse(JSON.stringify(txs[2]));
-  t.tx.transaction.message.instructions = t.tx.transaction.message.instructions.filter((i: any) => i.programId !== manifest.programs.riskController);
-  t.tx.meta.innerInstructions = []; t.tx.meta.logMessages = t.tx.meta.logMessages.slice(0, 10);
-  return t;
-})();
-const closes = (store: LocalLeanStore) => (store.db.prepare("SELECT size FROM trades WHERE kind='wind_down_close'").all() as { size: string }[]).map((r) => r.size);
-async function closed(fills: any[]) {
-  const all = [txs[0], ...fills, close], gone = new Set<string>();
-  const held = () => all.filter((t) => !gone.has(t.signature)).sort((a, b) => a.slot - b.slot);
-  const rpc: RpcCall = async (method, params) => {
-    if (method === "getSignaturesForAddress") return held().map((t) => ({ signature: t.signature, slot: t.slot, err: null })).reverse();
-    if (method === "getTransaction") { const t = held().find((x) => x.signature === params[0]); return t ? { ...t.tx, slot: t.slot, blockTime: t.blockTime } : null; }
-    const slots = [...new Set([...held().map((t) => t.slot), ...all.map((t) => t.slot + 20)])].sort((a, b) => a - b); // empty blocks between the transactions
-    if (method === "getBlocks") { const [from, to] = params as [number, number]; return slots.filter((s) => s >= from && s <= to); }
-    if (method === "getBlock") { const at = slots.indexOf(params[0] as number); if (at < 0) throw new Error("skipped"); return { parentSlot: at > 0 ? slots[at - 1] : 0, signatures: held().filter((t) => t.slot === params[0]).map((t) => t.signature) }; }
-    if (method === "getMultipleAccounts") return { context: { slot: 0 }, value: (params[0] as string[]).map(() => ({ data: [realMkt, "base64"], owner: manifest.programs.core })) };
-    throw new Error(method);
-  };
-  const store = new LocalLeanStore(":memory:");
-  let now = 1_800_000_000_000;
-  const start = () => new Indexer({ store, rpc, programs: wdPrograms, sources: [manifest.dex], pollMs: 30_000, now: () => now });
-  let idx = start();
-  const passes = async (n: number) => { for (let i = 0; i < n; i++) { now += 60_000; await idx.pass(); } };
-  await passes(3);
-  return { store, passes, drop: (sig: string) => gone.add(sig), restart: () => { idx = start(); }, complete: () => idx.complete(), purged: () => !sigs(store).includes("second") };
-}
-
-describe("the wind-down close and the fills it is worked out from", () => {
-  it("close 1: one of two fills is removed: the size is worked out again", async () => {
-    const t = await closed([txs[1], second]);
-    expect(closes(t.store)).toEqual(["40000"]);
-    t.drop("second");
-    await t.passes(4);
-    expect(t.purged()).toBe(true);
-    expect(closes(t.store)).toEqual(["20000"]);
-    expect(t.complete()).toBe(true);
-  });
-
-  it("close 2: the only fill is removed: the close row goes", async () => {
-    const t = await closed([txs[1]]);
-    expect(closes(t.store)).toEqual(["20000"]);
-    t.drop(txs[1].signature);
-    await t.passes(4);
-    expect(closes(t.store)).toEqual([]);
-  });
-
-  it("close 3: a restart right after the removal", async () => {
-    const t = await closed([txs[1], second]);
-    t.drop("second");
-    await t.passes(1);
-    t.restart();
-    await t.passes(3);
-    expect(closes(t.store)).toEqual(["20000"]);
   });
 });

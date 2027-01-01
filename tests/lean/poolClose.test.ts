@@ -343,11 +343,15 @@ describe("through the ingest and the store", () => {
 
 /** the service on an empty database */
 function service(owners: Seat[], env: Record<string, string> = {}) {
-  const store = new LocalLeanStore(":memory:"), list: ReturnType<typeof response>[] = [], node = { refuse: "", older: [] as string[] };
+  const store = new LocalLeanStore(":memory:"), list: ReturnType<typeof response>[] = [], node = { refuse: "", older: [] as string[], blocks: false };
   const rpc: RpcCall = async (method, params) => {
     if (method === "getSignaturesForAddress") return [...[...list].reverse().map((t) => ({ signature: t.signature, slot: t.response.slot, err: null })), ...node.older.map((signature) => ({ signature, slot: 1, err: null }))].slice((params[1] as any)?.before ? 1e9 : 0, (params[1] as any)?.limit ?? 1000);
     if (method === "getTransaction") { if (params[0] === node.refuse) throw new Error("no answer"); return list.find((t) => t.signature === params[0])!.response; }
     if (method === "getMultipleAccounts") return { context: { slot: list.at(-1)!.response.slot }, value: (params[0] as string[]).map((x) => (x === MARKET ? { owner: F.core, data: [Buffer.from(marketBytes()).toString("base64"), "base64"] } : null)) };
+    // a finalized chain, only where a test asks for one: the openings in the slot before the first listed transaction, then one transaction to a block
+    const chain = [{ slot: F.live.response.slot - 1, sigs: owners.map((s) => `open${s.pfl}`) }, ...list.map((t) => ({ slot: t.response.slot, sigs: [t.signature] }))];
+    if (node.blocks && method === "getBlocks") return chain.map((b) => b.slot).filter((s) => s >= (params[0] as number) && s <= (params[1] as number));
+    if (node.blocks && method === "getBlock") { const at = chain.findIndex((b) => b.slot === params[0]); return { parentSlot: at > 0 ? chain[at - 1].slot : 0, signatures: chain[at].sigs }; }
     throw new Error(method);
   };
   seatsKnown(store, ...owners);
@@ -358,7 +362,7 @@ function service(owners: Seat[], env: Record<string, string> = {}) {
   const broke = (sizes: [Seat, bigint][]) => { const c = call(over(22, sizes.map(([s]) => s)), ...sizes.map(([s]) => coreBroke(s))), t = response([c]); t.response.meta.logMessages = logsOf([c], sizes.map(([, q]) => q)) as never; return land(t); };
   const closes = (t: { signature: string }) => (store.db.prepare("SELECT trader, side, size FROM trades WHERE tx_signature=? ORDER BY leg_index").all(t.signature) as any[]).map((x) => [x.trader, x.side, x.size]);
   const told = (t: { signature: string }) => (store.db.prepare("SELECT row FROM lean_events WHERE kind='unresolved_fill' AND signature=?").all(t.signature) as any[]).map((x) => JSON.parse(x.row).detail).map((d) => [d.portfolios?.[0], d.unknown]);
-  return { store, node, list, indexer, land, trade, broke, closes, told };
+  return { store, node, list, rpc, indexer, land, trade, broke, closes, told };
 }
 /** the same service with a complete file */
 const running = (...owners: Seat[]) => complete(service(owners));
@@ -465,6 +469,33 @@ describe("a broke seat's close through the service", () => {
     s.store.db.prepare("INSERT INTO lean_events VALUES ('w',0,0,'market_winddown',?,NULL,NULL,NULL,1,NULL,'{}')").run(MARKET); // written by hand, so nothing reads it again
     (s.indexer as any).peeked.clear(); await s.pass(true); expect(row()).toEqual(was); s.indexer.behind = true; await s.pass(); expect([row(), s.closes(t), s.owner()]).toEqual([was, [[WALLET, "short", "500"]], [WALLET]]); // the very row
     const g = await cleared(), u = g.clear(); g.store.setMeta("skipped:x", "gone"); await g.pass(); expect([g.closes(u), g.owner()]).toEqual([[], [null]]);
+  });
+  /** purchases of `sizes`, then the clear; the chain answers for its blocks */
+  const held = async (...sizes: bigint[]) => {
+    const s = await cleared(); for (const q of sizes.slice(1)) s.trade(A, q); const t = s.clear(); await s.indexer.pass(); s.node.blocks = true;
+    const passes = async (n: number, i = s.indexer) => { for (let k = 0; k < n; k++) await i.pass(); };
+    /** the chain gives up the block of the last purchase */
+    const giveUp = () => { const gone = s.list.splice(s.list.findIndex((x) => x.signature === t.signature) - 1, 1)[0].signature; return () => s.store.seen(gone) || (s.store.db.prepare("SELECT COUNT(*) n FROM trades WHERE tx_signature=?").get(gone) as { n: number }).n > 0; };
+    return { ...s, t, passes, giveUp };
+  };
+  it("a dead-leg clear after one of its purchases is removed with its block: the size is worked out again, in the same row", async () => {
+    const s = await held(70n), row = () => s.store.db.prepare("SELECT rowid r FROM trades WHERE tx_signature=?").all(s.t.signature), was = row();
+    expect(s.closes(s.t)).toEqual([[WALLET, "short", "570"]]);
+    const there = s.giveUp(); await s.passes(3);
+    expect([there(), s.closes(s.t), row()]).toEqual([false, [[WALLET, "short", "500"]], was]);
+  });
+  it("a dead-leg clear after its only purchase is removed with its block: the row goes", async () => {
+    const s = await held(); expect(s.closes(s.t)).toEqual([[WALLET, "short", "500"]]);
+    const there = s.giveUp(); await s.passes(3);
+    expect([there(), s.closes(s.t)]).toEqual([false, []]);
+  });
+  it("a dead-leg clear and a restart right after the removal: the next start works it out", async () => {
+    const s = await held(70n), there = s.giveUp(); await s.passes(1);
+    expect(there()).toBe(false);
+    const again = new Indexer({ store: s.store, rpc: s.rpc, programs, sources: [F.dex], pollMs: 1 });
+    expect(again.behind).toBe(true);
+    await s.passes(2, again);
+    expect(s.closes(s.t)).toEqual([[WALLET, "short", "500"]]);
   });
   it("a dead-leg clear read ahead of older transactions: its size is not taken from a record that is behind", async () => {
     const s = running(A); s.trade(A, 500n); await s.indexer.pass(); for (const kind of ["market_created", "market_winddown"]) s.store.db.prepare("INSERT INTO lean_events VALUES ('w',0,0,?,?,NULL,NULL,NULL,1,NULL,'{}')").run(kind, MARKET);
