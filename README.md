@@ -23,7 +23,7 @@ curl "https://devnet-indexer-aws.percolator.trade/lean/markets?limit=1"
 
 ## What devnet runs
 
-[`src/lean/service.ts`](src/lean/service.ts), from this branch (`idx/pool-closes`). The settings are listed at the top of that file.
+[`src/lean/service.ts`](src/lean/service.ts), from this branch (`idx/pool-closes`). The main settings are listed at the top of that file.
 
 ## Run your own
 
@@ -56,6 +56,8 @@ npx pnpm@10 build && npx pnpm@10 test
 | [percolator-oracle-keeper](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/longtail-keeper) | Keeper, and [price robots](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/feed-room-devnet) | `rw/longtail-keeper`, `rw/feed-room-devnet` |
 | **percolator-indexer** (here) | Trade history and public data | `idx/pool-closes` |
 | [percolator-infra](https://github.com/dcccrypto/percolator-infra) | Hosting | `main` |
+
+Devnet's servers run pinned commits of these branches (named in percolator-infra's [`images.yml`](https://github.com/dcccrypto/percolator-infra/blob/main/.github/workflows/images.yml)), so a branch can be ahead of what runs.
 
 ## Found a bug?
 
