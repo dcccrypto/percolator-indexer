@@ -292,6 +292,8 @@ export class Indexer {
           await this.checkUnseenRows(signatures);
           const floor = end ? Math.max(...sources.map((s) => to(s) ?? 0)) : covered;
           const marked = store.noted("unlisted:"), doubted = store.noted("hole:");
+          if (look) for (const [signature, slot] of [...marked].filter(([s]) => !signatures.has(s)).sort((a, b) => b[1] - a[1]).slice(0, 64)) // marked before the chain showed it dropped: asked again with each second look
+            if (await this.gone(signature, slot)) { store.dropTransaction(signature); market?.data.dropSlot(slot); droppedHighSlot = Math.max(droppedHighSlot, slot); this.log(`dropped block: purged ${signature} at slot ${slot}`); }
           const lacking = new Map(store.unlistedRows(signatures, floor).filter((m) => !marked.has(m.signature)).map((m) => [m.signature, m.slot]));
           for (const [sig, slot] of doubted) if (!signatures.has(sig)) lacking.set(sig, slot);
           const missing = [...lacking].map(([signature, slot]) => ({ signature, slot }));

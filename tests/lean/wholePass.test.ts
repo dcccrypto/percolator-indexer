@@ -196,6 +196,26 @@ describe("a known signature that the node does not list, with newer ones listed"
     expect([noted(t.store), await t.told()]).toEqual([["c"], OK]);
   });
 
+  it("three passes within seconds do not mark it: not before a minute", async () => {
+    const t = await readThen();
+    t.views.listing = { lost: [105] };
+    for (let i = 0; i < 5; i++) { t.clock.t += 5_000; expect(await t.idx.pass()).toBeNull(); }
+    expect(noted(t.store)).toEqual([]);
+    t.clock.t += 60_000;
+    await t.idx.pass();
+    expect(noted(t.store)).toEqual(["b"]);
+  });
+
+  it("marked while the chain still held it: removed at a later look once the chain shows it dropped", async () => {
+    const t = await readThen();
+    t.views.listing = { lost: [105] };
+    for (let i = 0; i < 3; i++) await t.pass(); // the block of b is still there, the listing only leaves it out
+    expect(noted(t.store)).toEqual(["b"]);
+    t.c.blocks.splice(1, 1);
+    for (let i = 0; i < 11; i++) await t.pass();
+    expect([t.store.seen("b"), noted(t.store), t.store.skipped(), await t.told()]).toEqual([false, [], 0, OK]);
+  });
+
   it("a block that the chain dropped is purged at once, not marked", async () => {
     const t = await readThen();
     t.c.blocks.splice(1, 1);
