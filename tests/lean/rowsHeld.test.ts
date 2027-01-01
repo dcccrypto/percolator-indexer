@@ -34,14 +34,14 @@ const AT = (slot: number) => new Date((1_800_000_000 - 1_000 + slot) * 1000).toI
 interface Block { slot: number; sigs: string[] }
 /** a node that lacks the blocks in `lost` still gets the parent of each block it has right */
 function chain(blocks: Block[], ixs: Record<string, unknown[]> = {}) {
-  const view = { lost: [] as number[] };
+  const view = { lost: [] as number[], untold: [] as string[], unlisted: [] as string[] };
   const sorted = () => [...blocks].sort((a, b) => a.slot - b.slot);
   const rpc: RpcCall = async (method, params) => {
     const held = sorted().filter((b) => !view.lost.includes(b.slot));
-    if (method === "getSignaturesForAddress") return held.flatMap((b) => b.sigs.map((signature) => ({ signature, slot: b.slot, err: null }))).reverse();
+    if (method === "getSignaturesForAddress") return held.flatMap((b) => b.sigs.filter((x) => !view.unlisted.includes(x)).map((signature) => ({ signature, slot: b.slot, err: null }))).reverse();
     if (method === "getTransaction") {
       const sig = params[0] as string, b = held.find((x) => x.sigs.includes(sig));
-      return b ? { slot: b.slot, blockTime: 1_800_000_000 - 1_000 + b.slot, transaction: { signatures: [sig], message: { accountKeys: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT, CORE].map((pubkey) => ({ pubkey })), instructions: ixs[sig] ?? [fillIx] } }, meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] } } : null;
+      return b && !view.untold.includes(sig) ? { slot: b.slot, blockTime: 1_800_000_000 - 1_000 + b.slot, transaction: { signatures: [sig], message: { accountKeys: [DEX, BUYER_PFL, SELLER_PFL, BUYER, SELLER, MKT, CORE].map((pubkey) => ({ pubkey })), instructions: ixs[sig] ?? [fillIx] } }, meta: { err: null, innerInstructions: [], logMessages: [], preTokenBalances: [], postTokenBalances: [] } } : null;
     }
     if (method === "getBlocks") { const [from, to] = params as [number, number]; return held.map((b) => b.slot).filter((s) => s >= from && s <= to); }
     if (method === "getBlock") {
@@ -207,5 +207,47 @@ describe("rows and the finalized chain", () => {
     const again = indexer(t.c.rpc, t.store);
     await again.pass(); await again.pass();
     expect(times(t.store).find((r) => r.startsWith("c "))).toBe(`c ${AT(117)}`);
+  });
+
+  it("held 5: read ahead, then a restart, then it is listed again and not handed out: complete() stays false", async () => {
+    const t = await readThen();
+    t.c.blocks.push({ slot: 115, sigs: ["d"] }); await t.idx.pass([DEX], true);
+    t.c.blocks.splice(3, 1); t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: ["d"] }); t.c.view.lost = [117]; t.c.view.untold = ["d"];
+    const again = indexer(t.c.rpc, t.store), said: boolean[] = [];
+    for (let i = 0; i < 40; i++) { await again.pass(); said.push(again.idx.complete()); }
+    expect(sigs(t.store)).toContain("d");
+    expect(said.slice(11)).not.toContain(true);
+  });
+
+  const event = (signature: string, slot: number) => ({ signature, ix_index: 0, inner_index: -1, kind: "market_winddown", slab_address: "other", actor: null, subject: null, amount: null, detail: {}, slot, block_time: null }) as never;
+  const slotsOf = (store: LocalLeanStore, sig: string) => (store.db.prepare("SELECT DISTINCT slot FROM lean_events WHERE signature=? ORDER BY slot").all(sig) as { slot: number }[]).map((r) => r.slot);
+
+  it("held 6: rows at two slots and no read mark, the chain holds one: the other slot is asked, too", async () => {
+    const t = await readThen();
+    await t.store.deps().insertLeanEvents([event("c", 117)]);
+    t.store.db.prepare("DELETE FROM seen WHERE signature='c'").run(); t.c.view.unlisted = ["c"]; t.c.blocks.push({ slot: 119, sigs: [] });
+    const again = indexer(t.c.rpc, t.store);
+    await again.pass();
+    expect(slotsOf(t.store, "c")).not.toContain(117);
+    t.c.view.unlisted = []; await again.pass(); await again.pass();
+    expect([slotsOf(t.store, "c"), sigs(t.store)]).toEqual([[110], ["a", "b", "c"]]);
+  });
+
+  it("held 7: not listed, and the chain lacks the marked slot while it holds the transaction at another slot of its rows: nothing is removed", async () => {
+    const t = await readThen();
+    t.c.blocks[2] = { slot: 110, sigs: [] }; t.c.blocks.push({ slot: 117, sigs: ["c"] }, { slot: 119, sigs: [] });
+    await t.store.deps().insertLeanEvents([event("c", 117)]);
+    t.c.view.unlisted = ["c"];
+    await t.pass(); await t.pass();
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("held 8: a vault row without an event counts as a row of its time", async () => {
+    const t = await readThen();
+    await t.store.deps().upsertLpVaultEvents("devnet" as never, [{ signature: "v", ixIndex: 0, slot: 115, blockTime: 1_800_000_000 - 1_000 + 115 } as never]);
+    t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: [] }); t.c.view.lost = [117];
+    const again = indexer(t.c.rpc, t.store);
+    for (let i = 0; i < 12; i++) await again.pass();
+    expect(again.idx.complete()).toBe(false);
   });
 });
