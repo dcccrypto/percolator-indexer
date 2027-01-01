@@ -43,7 +43,7 @@ export function readyOf(i: HealthIn): { ready: boolean; reasons: string[] } {
   if (i.lastPass && i.now - i.lastPass >= READY_PASS_MS) reasons.push(`last pass ${Math.round((i.now - i.lastPass) / 1000)}s ago (limit ${READY_PASS_MS / 1000}s)`);
   if (!i.lastPass) reasons.push("no pass finished yet");
   if (i.failing) reasons.push("a transaction cannot be fetched: newer rows wait behind it");
-  if (i.websocket === "down") reasons.push("live feed (websocket) is down");
+  if (i.websocket === "off") reasons.push("live feed (websocket) is down");
   return { ready: reasons.length === 0, reasons };
 }
 
