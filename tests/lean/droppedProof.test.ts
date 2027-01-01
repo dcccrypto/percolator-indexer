@@ -2,8 +2,10 @@
  * A recorded transaction is deleted only when the finalized chain shows that it is not in it. A `null` from getTransaction shows nothing: a node that is behind, or one
  * that lost a piece of its history, answers it, too. The fake below is a chain (blocks with parents) and nodes that see more or less of it.
  */
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import { PublicKey } from "@solana/web3.js";
+import { createApi } from "../../src/lean/api.js";
 import { programsFromJson, type RpcCall } from "../../src/lean/ingest.js";
 import { Indexer } from "../../src/lean/live.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
@@ -531,4 +533,97 @@ it("a pass fetches several transactions at a time (LEAN_FETCH_AHEAD, 8 unless se
     expect(top).toBe(most);
     expect(sigs(t.store)).toHaveLength(30);
   }
+});
+
+describe("/health names a listing that was taken although it lacked a known signature", () => {
+  const QUICK = { LEAN_MAX_FETCH_FAILS: "3", LEAN_GIVE_UP_MS: "0" };
+  type T = Awaited<ReturnType<typeof readThen>>;
+  /** /health as the API serves it over this indexer and its file, right after its last pass */
+  async function health(t: T | ReturnType<typeof indexer>): Promise<any> {
+    const srv = http.createServer(createApi({ store: t.store, data: null, indexer: t.idx, coreRules: "rewrite-v1", corsOrigins: ["*"], now: () => t.idx.lastPass }));
+    const port = await new Promise<number>((r) => srv.listen(0, "127.0.0.1", () => r((srv.address() as { port: number }).port)));
+    try { return await new Promise((resolve) => http.get({ port, host: "127.0.0.1", path: "/health" }, (res) => { let s = ""; res.on("data", (c) => (s += c)); res.on("end", () => resolve(JSON.parse(s))); })); } finally { srv.close(); }
+  }
+  /** a node without `view` answers the listings (the blocks come from one that has all) until the listing is given up and taken */
+  async function givenUp(t: T, view: View = { lost: [105] }) {
+    t.views.listing = view; t.views.tx = {};
+    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
+    expect(await health(t)).toMatchObject({ listingGaps: 0, listingGap: null });
+    expect(await t.pass()).not.toBeNull();
+  }
+  /** what the 24 h figures and the clear rows read stays as it is without the record */
+  const asBefore = async (t: T) => {
+    expect(await health(t)).toMatchObject({ status: "ok", skippedSignatures: 0 });
+    expect(t.idx.complete()).toBe(true);
+    expect([t.store.getMeta("lastSkip"), t.store.skipped(), t.store.cutListings()]).toEqual([null, 0, []]);
+  };
+
+  it("given up between two catch-ups: counted and named, with the time; status and figures as they were", async () => {
+    const t = await readThen(QUICK);
+    await givenUp(t);
+    const h = await health(t);
+    expect(h.listingGaps).toBe(1);
+    expect(h.listingGap).toMatch(/all sources at 20\d\d-\d\d-\d\dT.*rows may be missing/);
+    await asBefore(t);
+    await t.pass(); await t.pass();
+    expect((await health(t)).listingGap).toBe(h.listingGap); // the first time stays
+    t.views.listing = {}; await t.pass();
+    expect(await health(t)).toMatchObject({ listingGaps: 1 }); // listed again: that shows nothing about what else the short listing left out
+    expect(sigs(t.store)).toEqual(["a", "b", "c"]);
+  });
+
+  it("also when the listing that is taken lacks one the chain is not asked about", async () => {
+    const t = await readThen(QUICK);
+    t.c.blocks.push({ slot: 2000, sigs: ["z"] });
+    await t.pass();
+    t.views.listing = { lost: [105] }; t.views.tx = {};
+    for (let i = 0; i < 3; i++) expect(await t.pass()).toBeNull();
+    t.views.listing = { lost: [100] }; // far below the newest: not a dropped block
+    expect(await t.pass()).not.toBeNull();
+    expect(await health(t)).toMatchObject({ listingGaps: 1 });
+    await asBefore(t);
+  });
+
+  it("none is named for a node that keeps less history, or for short listings between good ones", async () => {
+    const t = await readThen(QUICK);
+    t.c.blocks.push({ slot: 2000, sigs: ["z"] });
+    await t.pass();
+    t.views.listing = { lost: [100] }; t.views.tx = {};
+    for (let i = 0; i < 6; i++) await t.pass();
+    for (let i = 0; i < 5; i++) { t.views.listing = { lost: [105] }; await t.pass(); t.views.listing = {}; await t.pass(); }
+    expect(await health(t)).toMatchObject({ listingGaps: 0, listingGap: null });
+  });
+
+  it("none is named for a listing that only ends early: nothing under what it shows is left out", async () => {
+    const t = await readThen(QUICK);
+    t.views.listing = t.views.blocks = { tip: 105 }; // a node that stands behind
+    for (let i = 0; i < 6; i++) await t.pass();
+    expect(t.idx.lastPass).toBeGreaterThan(0);
+    expect(t.idx.lastErr).toBe(""); // given up and taken
+    expect(await health(t)).toMatchObject({ listingGaps: 0, listingGap: null });
+  });
+
+  it("a restart keeps it; a history read whole from its start takes it off", async () => {
+    const t = await readThen(QUICK);
+    await givenUp(t);
+    const whole = chain(t.c.blocks).node(() => ({}));
+    const again = indexer(whole, t.store);
+    await again.pass();
+    expect(again.idx.behind).toBe(false); // the record starts no catch-up
+    expect(await health(again)).toMatchObject({ listingGaps: 1 });
+    t.store.setMeta("unread", "0"); t.store.catchUp();
+    const fromStart = indexer(whole, t.store);
+    await fromStart.pass(); await fromStart.pass();
+    expect(await health(fromStart)).toMatchObject({ listingGaps: 0, listingGap: null });
+  });
+
+  it("given up again at the end of a catch-up from the start: still one, and degraded as such a mark is", async () => {
+    const t = await readThen(QUICK);
+    await givenUp(t);
+    t.store.setMeta("unread", "0"); t.store.catchUp();
+    const lacking = indexer(chain(t.c.blocks).node(() => ({ lost: [105] })), t.store, QUICK);
+    for (let i = 0; i < 4; i++) await lacking.pass();
+    expect(t.store.cutListings()).toEqual(["skipped:listing:all sources"]);
+    expect(await health(lacking)).toMatchObject({ listingGaps: 1, status: "degraded", skippedSignatures: 1 });
+  });
 });

@@ -277,13 +277,21 @@ export class Indexer {
           const givenUp = [...sources, ALL].some((s) => this.givenUp(s));
           // Only probe as dropped-block candidates when bounded and not a pruned tail (bracketed by older listed slots, or inside the recent fork window)
           const canBeDropped = missing.length <= 64 && missing.every((m) => minSlot < m.slot || (maxSlot > 0 && maxSlot - m.slot <= 512));
+          // taken although it lacks known ones, the listings of all sources being given up: /health names it. Not a `skipped:` mark: the status, the 24 h figures and the clear rows read those. One that only ends early is not named: nothing under what it shows is left out.
+          const taken = () => {
+            if (!this.givenUp(ALL) || !missing.some((m) => m.slot <= maxSlot) || store.getMeta(`gap:listing:${ALL}`) !== null) return;
+            store.setMeta(`gap:listing:${ALL}`, new Date(this.now()).toISOString());
+            this.log(`ALARM the listing of ${ALL} lacks ${missing.length} known signature(s) and is taken as it is: there may be a gap`);
+          };
           if (!canBeDropped) {
             if (end && !givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
+            taken();
             return;
           }
           for (const m of missing) if (!(await this.gone(m.signature, m.slot))) { // nothing is deleted until the chain shows it for each
             if (!givenUp) throw new ListingCut(ALL, `lacks ${missing.length} known signature(s)`);
             this.log(`ALARM ${missing.length} known signature(s) are not listed and the chain does not show them dropped: kept`);
+            taken();
             return;
           }
           for (const m of missing) {
@@ -319,7 +327,7 @@ export class Indexer {
       for (const s of end ? [...sources, ALL] : sources) { if (this.givenUp(s)) { cut = true; store.setMeta(`skipped:listing:${s}`, new Date(this.now()).toISOString()); store.setMeta("lastSkip", String(this.now())); this.log(`ALARM the listing of ${s} did not go back to where it was read before, for ${this.cuts.get(s)!.n} passes: taken as it is, there may be a gap`); } this.cuts.delete(s); }
       if (full && r.truncated) this.log("ALARM a full pass is truncated (more than LEAN_BACKFILL_PAGES x 1000 signatures on a source): older history is not reached");
       else if (full && whole && !r.fetchErrors.length && !r.truncated) {
-        if (!cut) { if (fromStart) for (const k of store.cutListings()) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
+        if (!cut) { if (fromStart) for (const k of [...store.cutListings(), `gap:listing:${ALL}`]) store.deleteMeta(k); if (!store.skipped()) store.deleteMeta("lastSkip"); } // whole again: only a listing from the start can show that for a gap under the marks
         store.deleteMeta("catchup"); if (store.getMeta("named") === null) store.deleteMeta("unread"); // named: something is to be read again since this pass began
         const e = store.endCleanFullPass(first, this.rereadPending); // see there: the first pass of a fresh DB re-arms the re-read, only a later clean full pass finishes it
         this.rereadPending = e.reread; this.behind = e.behind;

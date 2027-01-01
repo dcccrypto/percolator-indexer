@@ -106,8 +106,9 @@ export function createApi(o: ApiOptions): http.RequestListener & { cacheSize(): 
     const gap = store.getMeta("lastSkip"), inDay = gap !== null && t - Number(gap) <= 86_400_000;
     const i: HealthIn = { now: t, startedAt: ho?.startedAt ?? t, lastPass, progressAt: ho ? ho.progress.at : lastPass, passes, behind, backfilled: store.getMeta("backfilled"), skipped: inDay ? store.skipped() : 0, websocket, failing: !!indexer.failing, staleMs: (ho?.staleMs ?? 300_000) + Math.max(0, indexer.staleMs - 300_000) };
     if (ho) ho.progress.observe(ho.snap(), t);
-    const h = healthOf(i), r = readyOf(i);
-    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
+    const h = healthOf(i), r = readyOf(i), gaps = store.listingGaps();
+    const listingGap = gaps.length ? `taken although not whole: ${gaps.map((g) => `${g.source} at ${g.at}`).join(", ")}; rows may be missing` : null;
+    health = { at: t, ok: h.ok, ready: r.ready, reasons: r.reasons, body: { ok: h.ok, coreRules, status: h.status, behind, lastPassAgeSec: h.lastPassAgeSec, lastProgressAgeSec: h.lastProgressAgeSec, passes, lastError: lastErr, newestSlot: lastSlot, counts: store.counts(), skippedSignatures: store.skipped(), listingGaps: gaps.length, listingGap, backfilled: store.getMeta("backfilled"), ...(data ? { websocket, rpcRequestsLastMinute: indexer.requestsLastMinute() } : {}) } };
     return health;
   };
 

@@ -280,6 +280,10 @@ export class LocalLeanStore {
   }
   /** the sources whose listing was taken although it was cut: the history may have a gap (counted in `skipped`) until a full pass ends clean */
   cutListings(): string[] { return (this.st("SELECT k FROM meta WHERE k LIKE 'skipped:listing:%'").all() as { k: string }[]).map((r) => r.k); }
+  /** the listings on record as taken although they were not whole, for /health: those of `cutListings`, and those only named there (`gap:listing:`) */
+  listingGaps(): { source: string; at: string }[] {
+    return this.st("SELECT substr(k, instr(k, ':listing:') + 9) source, MAX(v) at FROM meta WHERE k LIKE 'skipped:listing:%' OR k LIKE 'gap:listing:%' GROUP BY 1 ORDER BY 1").all() as { source: string; at: string }[];
+  }
   markSeen(sig: string, slot: number): void { this.st("INSERT OR IGNORE INTO seen (signature, slot) VALUES (?,?)").run(sig, slot); }
   /** the dex accounts named by recorded InitDex events (the dex of every stack this store has held) */
   recordedDexes(): string[] { return (this.db.prepare("SELECT DISTINCT subject FROM lean_events WHERE kind='dex_init' AND subject IS NOT NULL").all() as { subject: string }[]).map((r) => r.subject); }
