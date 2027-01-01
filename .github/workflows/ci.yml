@@ -4,8 +4,8 @@ name: CI
 on:
   push:
     branches: [main, feat/v22-indexer]
+  # No branch filter: with one, pull requests into the branch that runs (idx/pool-closes) got no tests.
   pull_request:
-    branches: [main, feat/v22-indexer]
   workflow_dispatch:
 
 concurrency:
