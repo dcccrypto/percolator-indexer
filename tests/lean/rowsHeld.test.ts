@@ -251,6 +251,15 @@ describe("rows and the finalized chain", () => {
     expect(again.idx.complete()).toBe(false);
   });
 
+  it("held 11: a row without a block time is in no figure of the last 24 h and does not hold them back", async () => {
+    const t = await readThen();
+    await t.store.deps().upsertLpVaultEvents("devnet" as never, [{ signature: "v", ixIndex: 0, slot: 115, blockTime: null } as never]);
+    t.c.blocks.push({ slot: 117, sigs: [] }, { slot: 119, sigs: [] }); t.c.view.lost = [117];
+    const again = indexer(t.c.rpc, t.store);
+    for (let i = 0; i < 12; i++) await again.pass();
+    expect(again.idx.complete()).toBe(true);
+  });
+
   /** `c` read at 110 and `d` above it; then a second row of `c` at 117, whose block does not hold it, and `c` not listed */
   async function twoSlots() {
     const t = await readThen();

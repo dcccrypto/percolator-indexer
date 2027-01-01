@@ -128,8 +128,9 @@ describe("a dead-leg clear and what it did not use", () => {
 
   it.each([["leaves the chain", undefined], ["lands again after the clear", 50]] as const)("a StartWindDown that no source lists, and it %s: held against the chain", async (_n, to) => {
     const blocks = [...base(), { slot: 20, txs: [aside("w", I.wind(M1))] }, C(30), TAIL];
-    const { n, rpc } = node(blocks), t = svc(rpc); await t.pass(4);
-    n.blocks = [...blocks.map((x) => (x.slot === 20 ? { slot: 20, txs: [] } : x)), ...(to ? [{ slot: to, txs: [aside("w", I.wind(M1))] }] : [])];
+    const { n, rpc } = node(blocks), t = svc(rpc);
+    n.lost.add(20); await t.pass(4); // its block is not finalized yet: no answer for it
+    n.blocks = [...blocks.map((x) => (x.slot === 20 ? { slot: 20, txs: [] } : x)), ...(to ? [{ slot: to, txs: [aside("w", I.wind(M1))] }] : [])]; n.lost.delete(20);
     const f = await fresh(n.blocks); await t.pass(8);
     expect([trades(t.store), events(t.store)]).toEqual([f.trades, f.events]);
   });

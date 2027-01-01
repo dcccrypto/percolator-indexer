@@ -375,8 +375,9 @@ export class Indexer {
       this.unseenRows.delete(signature);
       if (lacked !== undefined) {
         this.forget(signature, lacked);
-        if (mark !== null || held !== undefined) { // it was marked read elsewhere, or the chain holds it at another slot of its rows: a pass reads back to there for it (readWaiting)
-          const from = now ?? held ?? lacked, had = store.getMeta("unread");
+        if (mark !== null || held !== undefined || silent !== undefined) { // it was marked read elsewhere, or another slot of its rows holds it or is not shown to lack it: a pass reads back for it (readWaiting)
+          // to the lowest slot that may hold it (a mark of 0 names none)
+          const from = Math.min(now ?? held ?? lacked, silent ?? Infinity, mark || Infinity), had = store.getMeta("unread");
           store.setMeta("unread", String(had === null ? from : Math.min(from, Number(had))));
           store.setMeta("named", signature);
         }
