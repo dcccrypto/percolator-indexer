@@ -2,9 +2,8 @@
  * RiskController op 14 FastFill (percolator-lean Companions/PoolOrders.lean): every order through a seat. Recorded devnet transactions (fixtures/fastfill-devnet.json): a wallet opens its seat,
  * buys, closes and has closed the seat since; `live` is a fill of another seat that is still open, with its account. The other cases are those transactions with one thing changed.
  */
-import { readFileSync, mkdtempSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
@@ -16,6 +15,7 @@ import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { MarketData } from "../../src/lean/marketData.js";
 import { leanTxFromParsed } from "../../src/lean/tx.js";
 import type { LeanTx } from "../../src/lean/types.js";
+import { testDir } from "../testDir.ts";
 
 process.env.NETWORK ??= "devnet";
 const F = JSON.parse(readFileSync(new URL("./fixtures/fastfill-devnet.json", import.meta.url), "utf8"));
@@ -215,7 +215,7 @@ describe("through the ingest and the store", () => {
 
   it("the wallet is remembered in the database for later passes, and a second run over the same chain writes the same rows", async () => {
     const run = async (steps: Name[][]) => {
-      const store = new LocalLeanStore(path.join(mkdtempSync(path.join(os.tmpdir(), "ff-")), "x.sqlite"));
+      const store = new LocalLeanStore(path.join(testDir("ff-"), "x.sqlite"));
       for (const s of steps) { const c = chain(s); await pass(store, c.rpc); expect(c.reads).toEqual([]); }
       return JSON.stringify(["trades", "lean_events", "seats", "seen"].map((t) => store.db.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all()));
     };

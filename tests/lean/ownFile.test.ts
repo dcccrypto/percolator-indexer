@@ -5,14 +5,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { DECODER, LocalLeanStore, ownFile } from "../../src/lean/local-store.js";
+import { testDir } from "../testDir.ts";
 
 const OLD = fs.readFileSync(path.join(__dirname, "fixtures/older-file.sql"), "utf8"), ROOT = path.join(__dirname, "../..");
-const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "lean-own-"));
+const dir = () => testDir("lean-own-");
 const copy = (file: string, ...ends: string[]) => { const to = path.join(dir(), "x.sqlite"); for (const e of ["", ...ends]) if (fs.existsSync(file + e)) fs.copyFileSync(file + e, to + e); return to; };
 const older = (file: string) => { const db = new DatabaseSync(file); db.exec(`PRAGMA journal_mode=WAL; BEGIN; ${OLD} COMMIT;`); return db; };
 /** a file of this decoder with some transactions on record, still open */
