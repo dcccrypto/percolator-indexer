@@ -1,0 +1,36 @@
+name: measure-temp
+on:
+  push:
+    branches: ['measure/**']
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ["082d398e0331aeb920f1e95c1d10009a179ec226", "886f96823138001a0a9883a7a3c30b2c0428863d"]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4
+        with:
+          version: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: whole run with a fresh temporary folder, then count what stayed
+        run: |
+          mkdir -p "$RUNNER_TEMP/count"; ls -A /tmp | sort > "$RUNNER_TEMP/tmp-before.txt"
+          TMPDIR="$RUNNER_TEMP/count" pnpm test || echo "tests failed"
+          ls -A "$RUNNER_TEMP/count" | grep -vE '^(tsx-|node-compile-cache)' > left.txt || true
+          ls -A /tmp | sort | comm -13 "$RUNNER_TEMP/tmp-before.txt" - | grep -vE '^(tsx-|node-compile-cache)' > slash.txt || true
+          names=$(cat left.txt slash.txt | sed -E 's/[A-Za-z0-9]{6}$//; s/[0-9]+/N/g' | sort | uniq -c | sort -rn | tr '\n' ';')
+          echo "LEFT ref=${{ matrix.ref }} tmpdir=$(wc -l < left.txt) slashtmp=$(wc -l < slash.txt) :: $names"
