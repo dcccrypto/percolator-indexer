@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { bindStoreCluster, corsHeader, GENESIS, normalizeCluster, programsOf, resolveLeanConfig, unsetPaths } from "../../src/lean/config.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
+import { testDir } from "../testDir.ts";
 
 const DEV = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/stack-manifest.devnet.json"), "utf8"));
 /** a complete mainnet-beta manifest: the devnet fixture with the mainnet cluster constants (ids are the fixture's: only shape matters here) */
@@ -107,7 +107,7 @@ describe("review notes (PR 579 review)", () => {
 });
 
 describe("a database belongs to one cluster", () => {
-  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lean-idx-")), "x.sqlite");
+  const tmp = () => path.join(testDir("lean-idx-"), "x.sqlite");
   const cfg = (c: "devnet" | "mainnet-beta") => ({ cluster: c, genesis: GENESIS[c] });
   it("a fresh store is bound to the first cluster, and refused by the other", () => {
     const s = new LocalLeanStore(tmp());
@@ -148,7 +148,7 @@ function runService(stack: unknown, env: Record<string, string>, dir: string, ms
   });
 }
 describe("service process: fails closed before anything is read or written", () => {
-  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "lean-svc-"));
+  const dir = () => testDir("lean-svc-");
   it("mainnet manifest + mainnet node + LEAN_CLUSTER: starts; the database is bound to mainnet", async () => {
     const node = await fakeNode(GENESIS["mainnet-beta"]), d = dir();
     const r = await runService(mainnet(), { LEAN_CLUSTER: "mainnet-beta", LEAN_RPC_URL: node.url, LEAN_RPC_FALLBACKS: "off" }, d);

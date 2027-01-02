@@ -4,7 +4,6 @@
  * (slot 535365336: [StartWindDown, ClearDeadLeg, RiskController SyncRec]; the SyncRec log says the record went 20000 -> 0).
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -19,6 +18,7 @@ import { decodeLeanTransaction } from "../../src/lean/decode.js";
 import { leanTxFromParsed } from "../../src/lean/tx.js";
 import { programsFromJson } from "../../src/lean/ingest.js";
 import { le64, marketBytes } from "./synth.js";
+import { testDir } from "../testDir.ts";
 
 const DIR = path.join(__dirname, "../fixtures/lean/winddown-devnet");
 const manifest = JSON.parse(fs.readFileSync(path.join(DIR, "manifest.json"), "utf8"));
@@ -171,7 +171,7 @@ describe("F15 wind-down close in the history", () => {
   });
 
   it("the re-read is the service's, not the opener's: another tool opening the DB first changes nothing; the flag is set only after a clean full pass", () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "f15-")), "x.sqlite");
+    const file = path.join(testDir("f15-"), "x.sqlite");
     const tool = new LocalLeanStore(file); // any process opening the file first (a tool, a test)
     tool.db.exec(`INSERT INTO trades (tx_signature,leg_index,slab_address,trader,side,size,price,fee,is_liquidation,created_at,row) VALUES ('s1',0,'m','w','long','5',1.5,0,0,'2026-12-21T03:00:00Z','{"trader":"w","side":"long","size":"5","price":1.5}');
       INSERT INTO lean_events VALUES ('${CLOSE_SIG}',4,-1,'dead_leg_cleared','m',NULL,'p',NULL,9,NULL,'{}');
