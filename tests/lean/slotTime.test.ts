@@ -25,7 +25,7 @@ function world(slotMs: number, store = new LocalLeanStore(":memory:")) {
     v.setBigUint64(280, 100_000_000n, true);
     v.setBigUint64(288, BigInt(clock.slot - clock.lag), true);
     v.setBigUint64(304, clock.kLong, true);
-    v.setBigUint64(312, 10_000_000_000_000n, true);
+    v.setBigUint64(312, 20_000_000_000_000_000n - clock.kLong, true); // NewPrice.lean: kLong + kShort is invariant on uncut sides
     for (const off of [320, 328, 336, 344]) v.setBigUint64(off, 1_000_000n, true);
     return { data: [Buffer.from(b).toString("base64"), "base64"], owner: "core" };
   };
@@ -130,79 +130,5 @@ describe("the slot time is measured, kept fresh and survives a failing read", ()
     await x.after(70_000);
     expect(x.stat().markE6).toBe("100000000");
     expect(x.clock.asked).toBe(2); // one a minute: a read that hangs does not keep the next one from being asked
-  });
-});
-
-/** the recorded scenario up to its liquidation, then a fresh process (no marks in memory) that finds the liquidation `lateMs` after it landed */
-async function lateLiquidation(slotMs: number, lateMs: number, o: { noBlockTime?: boolean; samplesFail?: boolean; chainClockLagMs?: number } = {}) {
-  const liq = W.txs.findIndex((t: any) => t.label === "liquidate") as number, sig = W.txs[liq].signature;
-  let n = 0, late = 0;
-  const keys = (t: any): string[] => t.response.transaction.message.accountKeys.map((k: any) => k.pubkey ?? k);
-  const rpc: RpcCall = async (method, params) => {
-    const seen = W.txs.slice(0, n);
-    if (method === "getRecentPerformanceSamples") {
-      if (o.samplesFail) throw new Error("429");
-      return [{ numSlots: 1000, samplePeriodSecs: slotMs }];
-    }
-    if (method === "getSignaturesForAddress") {
-      const [address, q] = params as [string, { limit: number; before?: string }];
-      let list = seen.filter((t: any) => keys(t).includes(address)).reverse();
-      if (q.before) list = list.slice(list.findIndex((t: any) => t.signature === q.before) + 1);
-      return list.slice(0, q.limit).map((t: any) => ({ signature: t.signature, slot: t.response.slot, err: null }));
-    }
-    if (method === "getTransaction") {
-      const t = seen.find((x: any) => x.signature === params[0]);
-      if (!t) return null;
-      const blockTime = o.noBlockTime && t.signature === sig ? null : t.response.blockTime - (t.signature === sig ? (o.chainClockLagMs ?? 0) / 1000 : 0);
-      return { ...t.response, blockTime };
-    }
-    if (method === "getMultipleAccounts") {
-      const value = (params[0] as string[]).map((k) => {
-        for (let i = seen.length - 1; i >= 0; i--) {
-          const s = seen[i].states[k];
-          if (s) return s.post ? { data: [s.post, "base64"], owner: Buffer.from(s.post, "base64").length === 272 ? W.programs.propAmm : W.programs.core } : null;
-        }
-        return null;
-      });
-      return { context: { slot: (seen.at(-1)?.response.slot ?? 0) + Math.round(late / slotMs) }, value };
-    }
-    throw new Error(`unexpected ${method}`);
-  };
-  const time = () => W.txs[Math.max(0, n - 1)].response.blockTime * 1000 + (late || 500);
-  const store = new LocalLeanStore(":memory:");
-  const start = () => { const data = new MarketData(store.db, {}, [], time); return { data, indexer: new Indexer({ store, rpc, programs, sources: [W.dex, W.programs.insurance], pollMs: 60_000, market: { data, dex: W.dex }, now: time }) }; };
-  const before = start();
-  for (n = 1; n <= liq; n++) { await before.indexer.pass(); await before.indexer.sample(); }
-  store.db.exec("DELETE FROM lean_events WHERE kind='unresolved_fill'"); // the fixture's Op 11 "at the mark": not what is measured here
-  const after = start();
-  n = liq + 1; late = lateMs;
-  await after.indexer.pass();
-  const of = (kind: string) => (store.events({ kind, limit: 10 }) as any[]).filter((e) => e.signature === sig).length;
-  const volume = (after.data.stats(true).markets[W.markets.one] as any).volume24hE6 as string | null;
-  return { resolved: of("liquidation"), unresolved: of("unresolved_fill"), volume };
-}
-
-describe.each(SPEEDS)("a liquidation found late, at %i ms a slot", (slotMs) => {
-  it.each([45_000, 55_000])("%i ms late is priced: the 24 h volume stays known", async (late) => {
-    const r = await lateLiquidation(slotMs, late);
-    expect(r).toMatchObject({ resolved: 1, unresolved: 0 });
-    expect(r.volume).not.toBeNull();
-  });
-
-  it("90 s late is not priced with the mark of now: unknown, as before", async () => {
-    expect(await lateLiquidation(slotMs, 90_000)).toEqual({ resolved: 0, unresolved: 1, volume: null });
-  });
-
-  it("without a block time the slots are counted at the measured slot time", async () => {
-    expect(await lateLiquidation(slotMs, 45_000, { noBlockTime: true })).toMatchObject({ resolved: 1, unresolved: 0 });
-    expect(await lateLiquidation(slotMs, 90_000, { noBlockTime: true })).toMatchObject({ resolved: 0, unresolved: 1 });
-  });
-
-  it("with no slot time ever read, the block time still says how late it is", async () => {
-    expect(await lateLiquidation(slotMs, 55_000, { samplesFail: true })).toMatchObject({ resolved: 1, unresolved: 0 });
-  });
-
-  it("a chain clock that lags does not make a fresh liquidation old", async () => {
-    expect(await lateLiquidation(slotMs, 10_000, { chainClockLagMs: 120_000 })).toMatchObject({ resolved: 1, unresolved: 0 });
   });
 });

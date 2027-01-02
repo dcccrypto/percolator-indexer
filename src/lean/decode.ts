@@ -62,13 +62,14 @@ const COMPANION_KIND = {
 import type { IndexerTradeRow } from "../db/insertTradeRow.js";
 import type { LpVaultEvent } from "../lpVault/decoder.js";
 import { RC_FAST_FILL, isSeatOf, seatsNamedIn } from "./seats.js";
+import { PublicKey } from "@solana/web3.js";
 import type { AccountSnap, LeanDecoded, LeanEventKind, LeanEventRow, LeanIx, LeanPrograms, LeanTx, PositionContext, SeatLookup, StateReader } from "./types.js";
 
 const E6 = 1_000_000;
 /** trades.leg_index of a liquidation row: the v2.2 marker convention (services/v22LogEvents.ts `liquidationMarkers`). */
 const LIQ_LEG_BASE = 1000;
-/** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction) */
-const WIND_DOWN_LEG_BASE = 100_000;
+/** trades.leg_index of a wind-down close row (no fill ordinal exists: one row per ClearDeadLeg instruction), + the top-level instruction, + 1000 for each clear before it there */
+export const WIND_DOWN_LEG_BASE = 100_000;
 /** lean_events.inner_index of a `fill` event: one instruction (a k-leg TradeWithMatcher) holds k fills, so the fill ordinal is the key
  *  (same idea as v22FillEvents.LOG_EVENT_INNER_BASE: it cannot collide with a real inner-instruction position). */
 export const FILL_INNER_BASE = 1_000_000;
@@ -256,8 +257,17 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   const frameEvents = (l: Loc): SolLog64Event[] => logEvents.filter((e) => e.invokeSeq === l.fseq && byFrame[e.invokeSeq]?.ix.programId === e.program);
   const isRc = (ix: LeanIx | null | undefined): boolean => !!ix && !!programs.riskController?.has(ix.programId) && ix.data.length >= 1;
   /** the RC instructions that carry the dex at RC_DEX_ACCOUNT and check it */
-  const rcDexOps: ReadonlySet<number> = new Set<number>(rw ? [RC_OP.Trade, RC_FAST_FILL.op] : [RC_OP.Trade, RC_OP.Split, RC_OP.Drain]);
+  const rcDexOps: ReadonlySet<number> = new Set<number>(rw ? [RC_OP.Trade, RC_FAST_FILL.op, 16, 22, 23] : [RC_OP.Trade, RC_OP.Split, RC_OP.Drain]);
   if (rw) out.seats = seatsNamedIn(locs.map((l) => l.ix), isRc);
+  /** who a portfolio's owner stands for. A seat (a program address) has its wallet on record; if it has none, the caller is asked to read the account, and until then (or if it is no seat) the owner stands. */
+  const holderOf = (l: Loc, owner: string): string => {
+    if (!rw) return owner;
+    const known = out.seats.find((x) => x.seat === owner)?.wallet ?? walletOfSeat?.(owner);
+    if (known) { if (!out.seats.some((x) => x.seat === owner)) out.seats.push({ seat: owner, wallet: known }); return known; } // kept, and earlier rows under the seat go under the wallet
+    const rcProgram = programs.riskController?.values().next().value;
+    if (rcProgram && !PublicKey.isOnCurve(new PublicKey(owner).toBytes())) unresolved(l, "Seat", `the owner ${owner} is a program address with no wallet on record: the row names the owner`, true, { seat: { address: owner, rcProgram } });
+    return owner;
+  };
   /** the wallet of a seat: who signed the order, who another instruction of this transaction names, or who is on record; whichever it is, the seat's address must derive from it */
   const seatWallet = (seat: string, rcProgram: string, rcCfg: string, signer: string): string | null => {
     const here = out.seats.find((x) => x.seat === seat);
@@ -367,7 +377,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- helpers ----
-  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat"> = {}) =>
+  const unresolved = (l: Loc, op: string, reason: string, rowWritten = false, extra: Pick<LeanDecoded["unresolved"][number], "scope" | "matcher" | "seat" | "unknown" | "proven"> = {}) =>
     out.unresolved.push({ ixIndex: l.ixIndex, innerIndex: l.innerIndex, op, reason, rowWritten, ...extra });
   const event = (l: Loc, kind: LeanEventKind, e: Partial<Pick<LeanEventRow, "slab_address" | "actor" | "subject" | "amount" | "detail">>, innerIndex = l.innerIndex) =>
     out.events.push({
@@ -761,7 +771,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
       fee: fee !== null && fee > 0n ? usd(fee) : 0,
       tx_signature: tx.signature,
       asset_index: 0,
-      leg_index: LIQ_LEG_BASE + l.ixIndex * 100 + Math.min(liqOrdinal, 99),
+      leg_index: LIQ_LEG_BASE + l.ixIndex * 100 + liqOrdinal, // counts through the transaction: no cap
       is_liquidation: true,
       size_provenance: null,
       created_at: blockTime ?? undefined,
@@ -979,11 +989,13 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const a = rw ? [dexKey ?? "", l.ix.accounts[0], l.ix.accounts[1]] : l.ix.accounts;
     const pre = readPortfolio(snap(a[2]).pre);
     const post = readPortfolio(snap(a[2]).post);
-    const units = coreWords(l)?.[1]; // rewrite-v1 logs the units it cleared
+    const kept = ctx?.clearedUnits?.(tx.signature, a[2], a[1]);
+    const units = coreWords(l)?.[1] ?? (kept != null ? BigInt(kept) : undefined); // rewrite-v1 logs the units it cleared; a later reading of the same transaction can come without the log
     const legPre = pre?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const legPost = post?.legs.find((x) => x.market === a[1] && x.side !== SIDE.FLAT);
     const stateSide = legPre ? (legPre.side === SIDE.LONG ? "long" : "short") : null;
-    const owner = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2]) ?? null;
+    const opened = (pre ?? post)?.owner ?? ctx?.ownerOfPortfolio(a[2], tx.slot) ?? null;
+    const owner = opened && holderOf(l, opened);
     // wind-down evidence: a StartWindDown of this market earlier in this transaction, or a recorded one in an EARLIER slot (the ingest looks one up and records it when the
     // clear is not known to follow one). The instruction alone is no evidence: Core's handleClearDeadLeg (TradeAndLiqOps.lean:382) accepts STATUS_ACTIVE and STATUS_WINDDOWN.
     // The market's windDownSlot is not used: the deployed Core (a653dcf) never writes it (StartWindDown only sets the status; the live market reads status 1, windDownSlot 0).
@@ -1007,12 +1019,14 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         evidence = sync ? "fills_net+evt_sync" : "fills_net";
       }
     }
+    // several clears in one instruction: the first keeps the number that a clear alone has
+    const nth = locs.filter((x) => x.ixIndex === l.ixIndex && x.seq < l.seq && isCore(x) && x.ix.data[0] === CORE_OP.ClearDeadLeg).length, leg = WIND_DOWN_LEG_BASE + l.ixIndex + 1000 * nth;
     event(l, "dead_leg_cleared", {
       slab_address: a[1],
       subject: a[2],
       actor: owner,
       amount: size !== null ? size.toString() : units !== undefined ? units.toString() : null,
-      detail: { dex: a[0], side, wind_down: windDown, ...(evidence ? { size_evidence: evidence } : {}) },
+      detail: { dex: a[0], side, wind_down: windDown, ...(units !== undefined ? { units: units.toString() } : {}), ...(nth ? { leg_index: leg } : {}), ...(evidence ? { size_evidence: evidence } : {}) },
     });
     if (windDown && size !== null && side !== null && owner) {
       out.trades.push({
@@ -1024,7 +1038,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
         fee: 0,
         tx_signature: tx.signature,
         asset_index: 0,
-        leg_index: WIND_DOWN_LEG_BASE + l.ixIndex,
+        leg_index: leg,
         is_liquidation: false,
         size_provenance: "legacy_unverified",
         created_at: blockTime ?? undefined,
@@ -1173,8 +1187,8 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     if (crank && (crank.fields.newPrice !== price || crank.fields.fundE6 !== fundE6 || Number(crank.fields.fundSign) !== fundSign)) {
       return void unresolved(l, name, `EVT_CRANK (price ${crank.fields.newPrice}, fundSign ${crank.fields.fundSign}, fundE6 ${crank.fields.fundE6}) != the Core UpdateOracle it CPI'd (${price}, ${fundSign}, ${fundE6})`);
     }
-    // From the upgrade on (percolator-lean #406) both sides of this call count in K units, 10,000 per price unit. The bytes do not say which.
-    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? Infinity) ? fundE6 : fundE6 * K_SCALE;
+    // From the upgrade on (percolator-lean #406) — and always under rewrite-v1 (NewPrice.lean) — both sides of this call count in K units, 10,000 per price unit.
+    const K_SCALE = 10_000n, fundK = tx.slot >= (programs.relayKUnitsFromSlot ?? (rw ? 0 : Infinity)) ? fundE6 : fundE6 * K_SCALE;
     const units = (k: bigint): string => (k % K_SCALE === 0n ? `${k / K_SCALE}` : `${k / K_SCALE}.${(k % K_SCALE).toString().padStart(4, "0").replace(/0+$/, "")}`);
     event(l, "relay_crank", {
       slab_address: market,
@@ -1232,7 +1246,7 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
   }
 
   // ---- dispatch ----
-  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, blockTime, nextFill: () => fillOrdinal++, nextLiq: () => liqOrdinal++ }) : null;
+  const rewritten = rw ? rewriteCoreHandlers({ tx, programs, locs, out, snap, shape, unresolved, event, feeOf, coreWords, isRc, frameEvents, logsReliable, seatWallet, closeSize: (leg, slab) => ctx?.closeSize?.(tx.signature, leg, slab) ?? null, blockTime, nextFill: (n) => (fillOrdinal += n) - n, nextLiq: (n) => (liqOrdinal += n) - n }) : null;
   for (const l of locs) {
     if (!isCore(l)) continue;
     const op = l.ix.data[0];
@@ -1381,6 +1395,9 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
 
   // A fill / liquidation the decoder could not prove leaves a marker so the position can be reconciled from account state later
   // (the v2.2 `events_unknown` idea): unknown is never recorded as "no fill".
+  // Multi-market instructions can produce several unresolved_fill markers for one (ix_index, inner_index): disambiguate inner_index so none collide on the lean_events PK.
+  const usedUnresolved = new Set<string>();
+  let unresolvedSeq = 0;
   for (const u of out.unresolved) {
     if (u.rowWritten || !FILL_LIKE_OPS.has(u.op)) continue;
     // which portfolios / market the unproven instruction moved, by account position (Trade [dex, market, pflL, ownerL, pflS, ..], Liquidate [dex, market, victim, .., liqPfl @7],
@@ -1389,16 +1406,19 @@ export function decodeLeanTransaction(tx: LeanTx, programs: LeanPrograms, states
     const ac = x?.ix.accounts ?? [];
     const scope = u.scope ? { slab: u.scope.slab, pfl: u.scope.portfolios } : u.op === "Trade" ? { slab: ac[1], pfl: [ac[2], ac[4]] } : u.op === "Liquidate" ? { slab: ac[1], pfl: [ac[2], ac[7]] } : { slab: null, pfl: [ac[1], ac[3]] };
     const pfl = scope.pfl.filter((p): p is string => !!p);
+    let inner = u.innerIndex;
+    while (usedUnresolved.has(`${u.ixIndex}:${inner}`)) inner = 3 * FILL_INNER_BASE + unresolvedSeq++;
+    usedUnresolved.add(`${u.ixIndex}:${inner}`);
     out.events.push({
       signature: tx.signature,
       ix_index: u.ixIndex,
-      inner_index: u.innerIndex,
+      inner_index: inner,
       kind: "unresolved_fill",
       slab_address: scope.slab ?? null,
       actor: null,
       subject: null,
       amount: null,
-      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}) },
+      detail: { op: u.op, reason: u.reason, ...(pfl.length ? { portfolios: pfl } : {}), ...(u.unknown ? { unknown: u.unknown } : {}), ...(u.proven ? { proven: u.proven } : {}) },
       slot: tx.slot,
       block_time: blockTime,
     });

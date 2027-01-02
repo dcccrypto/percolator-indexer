@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { bindStoreCluster, corsHeader, GENESIS, normalizeCluster, programsOf, resolveLeanConfig, unsetPaths } from "../../src/lean/config.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
+import { testDir } from "../testDir.ts";
 
 const DEV = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/stack-manifest.devnet.json"), "utf8"));
 /** a complete mainnet-beta manifest: the devnet fixture with the mainnet cluster constants (ids are the fixture's: only shape matters here) */
@@ -106,7 +107,7 @@ describe("review notes (PR 579 review)", () => {
 });
 
 describe("a database belongs to one cluster", () => {
-  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lean-idx-")), "x.sqlite");
+  const tmp = () => path.join(testDir("lean-idx-"), "x.sqlite");
   const cfg = (c: "devnet" | "mainnet-beta") => ({ cluster: c, genesis: GENESIS[c] });
   it("a fresh store is bound to the first cluster, and refused by the other", () => {
     const s = new LocalLeanStore(tmp());
@@ -147,7 +148,7 @@ function runService(stack: unknown, env: Record<string, string>, dir: string, ms
   });
 }
 describe("service process: fails closed before anything is read or written", () => {
-  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "lean-svc-"));
+  const dir = () => testDir("lean-svc-");
   it("mainnet manifest + mainnet node + LEAN_CLUSTER: starts; the database is bound to mainnet", async () => {
     const node = await fakeNode(GENESIS["mainnet-beta"]), d = dir();
     const r = await runService(mainnet(), { LEAN_CLUSTER: "mainnet-beta", LEAN_RPC_URL: node.url, LEAN_RPC_FALLBACKS: "off" }, d);
@@ -182,6 +183,19 @@ describe("service process: fails closed before anything is read or written", () 
     node.close();
     expect(r.code).toBe(1); expect(r.out).toMatch(/belongs to another cluster/);
   }, 20_000);
+  it("a database that another decoder wrote is refused with one sentence, exit code 1, and stays as it is; the same start with a new file runs, and runs again", async () => {
+    const node = await fakeNode(GENESIS.devnet), env = { LEAN_RPC_URL: node.url, LEAN_RPC_FALLBACKS: "off" };
+    for (const d of [dir(), path.join(dir(), "d".repeat(200))]) { // the advice stands last, and a long path does not cut it off
+    fs.mkdirSync(d, { recursive: true }); const file = path.join(d, "idx.sqlite"), old = new DatabaseSync(file);
+    old.exec(`PRAGMA journal_mode=WAL; BEGIN; ${fs.readFileSync(path.join(__dirname, "fixtures/older-file.sql"), "utf8")} COMMIT;`); old.close();
+    const before = fs.readFileSync(file), r = await runService(DEV, env, d);
+    expect(r.code).toBe(1); expect(r.out).not.toMatch(/lean indexer on/);
+    expect(r.out.match(/^FATAL.*$/gm)).toEqual([expect.stringMatching(/^FATAL refusing the --db file, nothing was touched \(it does not carry this version's mark: .*\): give a new path, the history is read again from the chain$/)]);
+    expect(fs.readFileSync(file).equals(before)).toBe(true); expect(fs.readdirSync(d).sort()).toEqual(["idx.sqlite", "stack.json"]);
+    }
+    const fresh = dir(); for (let i = 0; i < 2; i++) { const s = await runService(DEV, env, fresh); expect(s.code).toBe(0); expect(s.out).toMatch(/lean indexer on/); }
+    node.close();
+  }, 30_000);
   it("the RPC url (with its key) is never printed", async () => {
     const node = await fakeNode(GENESIS.devnet);
     const r = await runService(mainnet(), { LEAN_CLUSTER: "mainnet-beta", LEAN_RPC_URL: node.url + "/secretkey123456", LEAN_RPC_FALLBACKS: "off" }, dir());

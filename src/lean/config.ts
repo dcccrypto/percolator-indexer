@@ -168,7 +168,10 @@ function rewriteProgramsOf(stack: any, env: Readonly<Record<string, string | und
   const manifestMarkets = Object.values((stack.markets ?? {}) as Record<string, any>).filter((m) => typeof m?.market === "string" && B58.test(m.market)).map((m) => ({ market: m.market as string, cfg: (m.adapterCfg ?? m.relayCfg) as string | undefined }));
   const ctx = stack.maker?.ctx;
   const matcherCtxs = typeof ctx === "string" && B58.test(ctx) ? [ctx] : [];
-  return { programs, dex, sources, coreRules: "rewrite-v1" as const, oracle, manifestMarkets, matcherCtxs };
+  // rewrite-v1 Core (NewPrice.lean) always counts Op 4 funding in K units from slot 0
+  const k = stack.relayKUnitsFromSlot;
+  if (k !== undefined && !(Number.isSafeInteger(k) && k >= 0)) throw new Error("the stack manifest relayKUnitsFromSlot must be a slot number");
+  return { programs, dex, sources, coreRules: "rewrite-v1" as const, relayKUnitsFromSlot: (k ?? 0) as number, oracle, manifestMarkets, matcherCtxs };
 }
 
 /** The store belongs to ONE Core: rows of the rewritten Core never go into a database of the old one, or the other way. */

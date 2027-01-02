@@ -113,7 +113,9 @@ const REWRITE_OVERRIDES: Partial<Record<CompanionModule, TagTable>> = {
   // RiskController v9: the receivers are gone (165-168); 161 reports a covered exit, 169 a withdrawal after the market closed
   riskController: { 161: { name: "EVT_ROUTE", fields: ["coveredExit", "qty", "worth", "unitsGivenUp"] }, 169: { name: "EVT_LP_WITHDRAW_CLOSED", fields: ["amount", z, z, z] },
     // PoolOrders.lean: a FastFill, its last line
-    170: { name: "EVT_ORDER", fields: ["orderNumber", "price", "qty", "coveredExit"] } },
+    170: { name: "EVT_ORDER", fields: ["orderNumber", "price", "qty", "coveredExit"] },
+    // one seat that op 22 or 23 closed: how = 1 against the pool, 2 by Core Op 12 (price 0), 3 against another seat; qty in contracts; the first 8 bytes of its portfolio's address
+    172: { name: "EVT_UNDER", fields: ["how", "price", "qty", "portfolio"] } },
 };
 
 export const UNKNOWN_EVENT = "UNKNOWN";
@@ -149,6 +151,8 @@ export function decodeCompanionLog64(logs: readonly string[] | null | undefined,
   for (let i = 0; i < logs.length; i++) {
     const line = logs[i];
     if (typeof line !== "string") continue;
+    // written by the validator itself (a program's text begins with "Program log: "). Up to it no line is missing; behind it a shorter line can still stand, and whose it is nobody knows
+    if (line === "Log truncated") break;
     const inv = INVOKE.exec(line);
     if (inv) {
       invokes++;

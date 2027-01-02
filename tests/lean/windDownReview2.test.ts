@@ -11,6 +11,7 @@ vi.mock("@percolatorct/shared", async (orig) => {
   return { ...actual, getNetwork: vi.fn(() => "devnet"), getSupabase: vi.fn(() => ({})), captureException: vi.fn() };
 });
 
+import { Indexer } from "../../src/lean/live.js";
 import { LocalLeanStore } from "../../src/lean/local-store.js";
 import { recordLeanTransaction } from "../../src/services/leanRecorder.js";
 import { leanTxFromParsed } from "../../src/lean/tx.js";
@@ -103,6 +104,16 @@ describe("F15 review 2", () => {
     expect(closeRows(store)).toEqual([[CLOSE_SIG, "20000", "fills_net+evt_sync"]]);
   });
 
+  it("a StartWindDown found that way is in no source's listing: a later catch-up does not wait for it", async () => {
+    const swd = variant({ onlyWindDown: true, sig: "SWDalone1111111111111111111111111111111111111111111111111111111111111111111111111111", slot: 535365000 }), clear = variant({ noWindDown: true }), store = new LocalLeanStore(":memory:");
+    const { rpc } = fakeRpc([txs[0], txs[1], swd, clear], { [dex]: [txs[0].signature, txs[1].signature, CLOSE_SIG], [market]: [swd.signature, txs[1].signature, CLOSE_SIG] });
+    const start = () => new Indexer({ store, rpc, programs, sources: [dex], pollMs: 60_000 }), i = start();
+    await i.pass(); await i.pass();
+    expect([store.seen(swd.signature), i.behind]).toEqual([true, false]);
+    store.db.exec("DELETE FROM meta WHERE k LIKE 'listed:%'");
+    const j = start(); await j.pass();
+    expect([j.lastErr, j.behind]).toEqual(["", false]);
+  });
   it("N2 no StartWindDown before the clear (real status 1 reading, windDownSlot 0): no row, no unresolved marker (only the dead_leg_cleared event, wind_down false)", async () => {
     const clear = variant({ noWindDown: true });
     const store = new LocalLeanStore(":memory:");

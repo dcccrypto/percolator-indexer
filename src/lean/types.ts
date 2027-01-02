@@ -141,8 +141,12 @@ export interface LeanUnresolved {
   innerIndex: number;
   op: string;
   reason: string;
-  /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction */
+  /** true = the row WAS written and only one field (the fee) is a documented 0; false = no row was written for this instruction, or (`unknown` = size) one without a size */
   rowWritten: boolean;
+  /** a close by Core Op 12 / 15: "size" = it has its row, without a size; "row" = it has none. It is no trade, so no volume is missing by it */
+  unknown?: string[];
+  /** the size that this reading (or an earlier one) proves for the close that has no row yet, and the row's number: kept with what is told, for the reading that knows the wallet */
+  proven?: { leg_index: number; size: string };
   /** what the unproven instruction may have moved (rewrite-v1; older rules read it from the account positions) */
   scope?: { slab: string | null; portfolios: string[] };
   /** a matcher trade that needs the matcher's account: the ingest may read it (see ingest.ts) */
@@ -181,8 +185,15 @@ export interface LeanMarketStatusChange {
 /** What the decoder cannot read from one transaction and a caller that has recorded the earlier ones can answer (the local store does, from its own rows).
  *  Every answer is a lookup of RECORDED rows: `null` = not known, and the decoder then writes no trade row (never a guess). */
 export interface PositionContext {
-  /** wallet that owns a Core portfolio (from the `portfolio_open` event that created it) */
-  ownerOfPortfolio(portfolio: string): string | null;
+  /**
+   * Who owns a Core portfolio at `slot`, from the `portfolio_open` events up to it: the address can be closed and opened again by somebody else.
+   * null = the history is not known complete, or its openings name nobody or more than one owner.
+   */
+  ownerOfPortfolio(portfolio: string, slot: number): string | null;
+  /** the size of a Core Op 12 close as an earlier reading of the same transaction proved it (the log can be missing or cut in a later one), or null */
+  closeSize?(signature: string, legIndex: number, slab: string): string | null;
+  /** the units that the Core logged for a dead-leg clear, as an earlier reading of the same transaction saw them, or null */
+  clearedUnits?(signature: string, portfolio: string, slab: string): string | null;
   /** slot of a recorded StartWindDown of this market, or null (the first one: the market stays wound down) */
   windDownSlot(slab: string): number | null;
   /**

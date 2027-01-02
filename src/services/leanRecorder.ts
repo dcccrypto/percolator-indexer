@@ -32,6 +32,10 @@ export interface LeanRecorderDeps {
   /** the wallet of a RiskController seat recorded earlier, and the writer that records one (the local store); without them only the seats of one ingest pass are known */
   walletOfSeat?: SeatLookup;
   rememberSeats?: (seats: readonly SeatOwner[]) => void;
+  /** drop what an earlier reading of this transaction wrote about its Core Op 12 / 13 / 15 (rewrite-v1): the new reading, `now`, replaces it. A row that is in `now` changes in place. `ahead`: a reading ahead of older transactions says nothing about a Core Op 13, so what is there of one stays */
+  forgetCloses?: (signature: string, now: readonly IndexerTradeRow[], ahead?: boolean) => void;
+  /** drop what an earlier reading of this transaction told as unknown: the new reading tells everything that is still unknown */
+  forgetTold?: (signature: string) => void;
 }
 
 export interface RecordLeanResult {
@@ -40,7 +44,7 @@ export interface RecordLeanResult {
   tradesWritten: number;
   /** Launcher listing changes applied to an existing markets row */
   marketStatusApplied: number;
-  /** trade rows not written because their market is not (yet) known to the caller */
+  /** trade rows not written because their market is not (yet) known to the caller, or insertMarketRow refused it in this transaction */
   tradesSkippedUnknownMarket: number;
   eventsWritten: number;
   lpVaultEvents: number;
@@ -55,12 +59,17 @@ export async function recordLeanTransaction(
 ): Promise<RecordLeanResult> {
   const decoded = decodeLeanTransaction(tx, programs, states, deps.positionContext, opts.walletOfSeat ?? deps.walletOfSeat);
   if (decoded.seats.length) deps.rememberSeats?.(decoded.seats);
+  if (programs.coreRules === "rewrite-v1" && (decoded.unresolved.some((u) => u.op === "Liquidate") || decoded.events.some((e) => e.kind === "dead_leg_cleared" || (e.kind === "liquidation" && !(e.detail as { by_trade?: boolean }).by_trade)))) deps.forgetCloses?.(tx.signature, decoded.trades);
   const known = new Set<string>();
+  // the writer refused the market: its row is retired, or the slab's row belongs to another network. Either row still satisfies
+  // the trades foreign key, so without this the fill would land; the refusal wins over the caller's answer and the default.
+  const refused = new Set<string>();
   let marketsInserted = 0;
   for (const m of decoded.markets) {
     const r = await deps.insertMarketRow(m.row);
     if (r === "inserted") marketsInserted++;
     if (r === "inserted" || r === "exists") known.add(m.row.slab_address);
+    else refused.add(m.row.slab_address);
   }
   // Launcher v10: Activate / Unverify change the listing of a market that an EARLIER transaction created (or this one did, above).
   let marketStatusApplied = 0;
@@ -68,9 +77,11 @@ export async function recordLeanTransaction(
     if (!c.slab_address || !deps.setMarketStatus) continue;
     if (await deps.setMarketStatus(c.slab_address, c.status)) marketStatusApplied++;
   }
-  // A fill in the same transaction as the market's creation is fine (markets go first); otherwise the caller says what it knows.
-  const isKnown = (slab: string) => known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true);
+  // A fill in the same transaction as the market's creation is fine (markets go first) unless the writer refused it; otherwise the caller says what it knows.
+  const isKnown = (slab: string) => !refused.has(slab) && (known.has(slab) || (opts.isKnownMarket ? opts.isKnownMarket(slab) : true));
   const trades = decoded.trades.filter((t) => isKnown(t.slab_address));
+  // only by a reading that has something to say about its fills, and whose rows are written
+  if (trades.length === decoded.trades.length && (trades.length || decoded.events.some((e) => e.kind === "unresolved_fill"))) deps.forgetTold?.(tx.signature);
   const written = trades.length ? await deps.insertTradeRows(trades) : [];
   const eventsWritten = await deps.insertLeanEvents(decoded.events);
   if (decoded.lpVaultEvents.length) await deps.upsertLpVaultEvents(CURRENT_NETWORK, decoded.lpVaultEvents);

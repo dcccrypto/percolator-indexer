@@ -22,8 +22,8 @@
     "sha": "4f53cda18c2baa0c"
    },
    "meta": {
-    "rows": 0,
-    "sha": "4f53cda18c2baa0c"
+    "rows": 1,
+    "sha": "1fbc883e135869e5"
    }
   },
   "answers": {
@@ -69,12 +69,12 @@
  "rewrite-world": {
   "tables": {
    "trades": {
-    "rows": 10,
-    "sha": "ff0fc3450c92faac"
+    "rows": 8,
+    "sha": "e8cd606891f4f922"
    },
    "events": {
     "rows": 41,
-    "sha": "291b90066bf1c6f5"
+    "sha": "c96a161fdaf30207"
    },
    "markets": {
     "rows": 3,
@@ -89,8 +89,8 @@
     "sha": "cb7a935172533f78"
    },
    "meta": {
-    "rows": 2,
-    "sha": "8a4dab6feccb304f"
+    "rows": 3,
+    "sha": "18318d60749a907f"
    },
    "candles": {
     "rows": 5,
@@ -102,35 +102,33 @@
    }
   },
   "answers": {
-   "/lean/trades": "5389c937b86e6707",
-   "/lean/trades?limit=3": "78dff8ea56143265",
+   "/lean/trades": "c9364c62ba2f666b",
+   "/lean/trades?limit=3": "3515d600c7c30e07",
    "/lean/markets": "8b8264983a78667c",
    "/lean/markets?limit=1": "928dca0d840a442f",
    "/lean/markets?since=0": "8b8264983a78667c",
-   "/lean/events": "8fa12298701b0d23",
-   "/lean/events?limit=5": "6ef06458d94fc042",
+   "/lean/events": "d69597c8685a8816",
+   "/lean/events?limit=5": "181eee2c91421d5d",
    "/nope": "cb22d739e957eadd",
    "/lean/candles?market=x&secs=7": "9de69ceb4aaa5325",
-   "/lean/trades?trader=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ": "972b20597a2dca96",
-   "/lean/trades?trader=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW": "5d4927e2a32e44c1",
-   "/lean/trades?trader=99jSRAFgRt9AVQUV1Xhc75HXo5H5SE145SpPX1KUzieE": "57f208fb8592eeb3",
-   "/lean/trades?trader=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd": "9591be8bc5dba9d8",
+   "/lean/trades?trader=EDY2wKvyKCm48qtHwt1gQD6vfvTYJxSENgrckVLfsaeJ": "5c4cdee79f6729b8",
+   "/lean/trades?trader=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW": "55a1df8afabcae1d",
+   "/lean/trades?trader=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd": "1134ed2eabb51698",
    "/lean/trades?trader=7BGky1JcjEzUQu4u1wzzj5bB4i1tmSTNeiyDNFg8pRxp": "7f1f32a5d12cea00",
-   "/lean/trades?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&limit=50": "6d06de0b963ec473",
-   "/lean/trades?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&limit=50": "c51bf1a62025b6e2",
+   "/lean/trades?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze&limit=50": "bebba9cae97321f8",
+   "/lean/trades?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg&limit=50": "9839b4e84b2cb4b8",
    "/lean/trades?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd&limit=50": "7f1f32a5d12cea00",
    "/lean/events?kind=collateral_deposit&limit=1000": "eb4fa1656b8ffd74",
    "/lean/events?kind=fill&limit=1000": "1551bebd4f7d026e",
    "/lean/events?kind=market_created&limit=1000": "93e6d3db74e6d71e",
    "/lean/events?kind=dex_init&limit=1000": "fdb9f37c3576985d",
-   "/lean/events?kind=unresolved_fill&limit=1000": "e7720637c009abd2",
+   "/lean/events?kind=unresolved_fill&limit=1000": "930f0d1fb9811097",
    "/lean/events?kind=insurance_withdraw&limit=1000": "682ccf3848d92933",
    "/lean/events?kind=reward_claim&limit=1000": "9280f83c1429c985",
    "/lean/events?kind=portfolio_open&limit=1000": "1eb1dc13586fa2ca",
    "/lean/events?kind=ins_module_event&limit=1000": "c70556176ac0b876",
    "/lean/events?kind=insurance_deposit&limit=1000": "540e158f7d82f08e",
    "/lean/events?kind=buffer_deposit&limit=1000": "ebd52041a9e08776",
-   "/lean/events?kind=liquidation&limit=1000": "e83b638b48cece97",
    "/lean/events?kind=buffer_withdraw&limit=1000": "87e61e7e2e2e6cd3",
    "/lean/events?kind=collateral_withdraw&limit=1000": "86aaef156b2d474c",
    "/lean/events?actor=EPz8FtGeDPNkm1muFqwJKNAfu2Dogv6va9GwZEAxA85w&limit=1000": "657271492978413d",
@@ -141,21 +139,21 @@
    "/lean/events?actor=BhcwkJPSi8qGoP3HFEvzVZag4Da1U2wmbK28XBPTzj5A&limit=1000": "02518b628f8b654d",
    "/lean/events?actor=HDNkpSnDzsAy4UxwzDsvhwnFnuCvSc6QnuaCGS9LaqWz&limit=1000": "b5469f4104a88976",
    "/lean/events?actor=4CaQ5M6pzMHerWKdRDR1g1w6dQZUNFJpnFKpgqRUC8HL&limit=1000": "b5469f4104a88976",
-   "/lean/events?actor=99jSRAFgRt9AVQUV1Xhc75HXo5H5SE145SpPX1KUzieE&limit=1000": "d60728ce554fc773",
-   "/lean/events?actor=14mSfC5fm2mJf1xR1EMJ1EyvbmckovjWZp2XH4RkDhG5&limit=1000": "d60728ce554fc773",
+   "/lean/events?actor=99jSRAFgRt9AVQUV1Xhc75HXo5H5SE145SpPX1KUzieE&limit=1000": "96dfe9ca552c2e3b",
+   "/lean/events?actor=14mSfC5fm2mJf1xR1EMJ1EyvbmckovjWZp2XH4RkDhG5&limit=1000": "96dfe9ca552c2e3b",
    "/lean/events?actor=4GsUchq2M2CFvSqzdm3PwrJxGRAV5JuwQC7PtW1Kw3gN&limit=1000": "d4f42dd50b87c990",
    "/lean/events?actor=ERz4oJpWAQko3X2XimszbrosyRVBez4zyEchmcq9znEc&limit=1000": "1378d8179d9225fa",
    "/lean/events?actor=8L5Px6r42XtEE9VTvmkfzH4FLsQS4GsC8CKkfTg5osZz&limit=1000": "9bdb95614b1aacf9",
    "/lean/events?actor=EzgtZbKyg5EcyaorzgnMkDqPgfXhy5yS9zvEeeSn7zw7&limit=1000": "9bdb95614b1aacf9",
    "/lean/events?actor=7BGky1JcjEzUQu4u1wzzj5bB4i1tmSTNeiyDNFg8pRxp&limit=1000": "4e33ff95ae2956a0",
    "/lean/events?actor=9HK1RjHoBpJMFL5tUYLSZjKbWN88Y7YwtzMw9W9UCxnV&limit=1000": "4e33ff95ae2956a0",
-   "/lean/events?actor=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd&limit=1000": "851e7d3ac027b058",
-   "/lean/events?actor=GSvogNJSdo995suieMqmVvJd9CymYvjwj1X8ZQckbTT1&limit=1000": "851e7d3ac027b058",
+   "/lean/events?actor=9zCFKxcizrboJwSvV4SPWUnRTUrxoM93ohV7rMUYNzEd&limit=1000": "9b4d9681c1b09c05",
+   "/lean/events?actor=GSvogNJSdo995suieMqmVvJd9CymYvjwj1X8ZQckbTT1&limit=1000": "9b4d9681c1b09c05",
    "/lean/events?actor=7QupetZHiPKWqPBTk4eAZwnGbU9GxSU1sJ6CcE23jGxW&limit=1000": "3824fa650b4db768",
    "/lean/events?actor=HpTPb38nFr2bd8nDctYrCZPbEfQQHjxnHd8erunNJrGn&limit=1000": "3824fa650b4db768",
    "/lean/events?actor=GJATLLn7GAThbph9oUiNFZjpWamfizFUcUvzyGxAkkzD&limit=1000": "03381b6d4f721d13",
    "/lean/events?actor=C61MTh9Qz81B9qN3FtmL89SYTB8SGe8VH3nQqdDYivF3&limit=1000": "03381b6d4f721d13",
-   "/lean/events?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze": "83853f0980b5ec96",
+   "/lean/events?market=HiDdMFuQrKCXDCpAoet9nxHWw8hzFTXxEjKzJuc78fze": "9d853aa852029746",
    "/lean/events?market=HAkxDt94u43BEf8uhmmrNor9BpcyWW5P2QCF2pMpj5Yg": "b8105ae70b021b90",
    "/lean/events?market=8yDUskMTxbP5C8cVoxNRTQMYARNDdAfphM9iiuYdQACd": "d1a51a951efb00fd",
    "/lean/market-stats": "b01d96e9f4622c5b",

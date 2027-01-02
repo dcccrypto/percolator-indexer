@@ -20,13 +20,15 @@ const K_SCALE = 10_000n;
 export const NOMINAL_SLOT_MS = 400;
 /** how far back the "current" funding rate looks */
 const RATE_WINDOW = 5 * MINUTE;
-const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
+const ADAPTER_SIZES = [432, 472], RELAY_SIZE = 352, RECORD_SIZE = 272, FEED_SIZE = 32, PUSH_FEED_SIZE = 576, MARKET_EXT = { kLong: 304, kShort: 312, oiLong: 320, oiShort: 328, rawLong: 336, rawShort: 344 } as const;
 const PYTH_DISC = 0xcdf47e9d6323f122n;
 export const CANDLE_SECS = [60, 300, 900, 3600, 14400, 86400] as const;
 const ZERO_KEY = "11111111111111111111111111111111";
 
 export interface Account { data: Uint8Array; owner: string }
 interface SlowStats { high24hE6: string | null; low24hE6: string | null; open24hE6: string | null; since: number | null; volume24hE6: string | null; trades24h: number | null; funding8hE6: string | null; fundingPaidLast8hE6: string | null; createdAt: number | null }
+/** a liquidation without a price was no trade: Core took the position away (Op 12 / 15) */
+const TRADED = "NOT (is_liquidation=1 AND price IS NULL)";
 const SLOW_NONE: SlowStats = { high24hE6: null, low24hE6: null, open24hE6: null, since: null, volume24hE6: null, trades24h: null, funding8hE6: null, fundingPaidLast8hE6: null, createdAt: null };
 /** summed minute candles of one market over a window (see MarketData.window) */
 interface Agg { since: number | null; h: number | null; l: number | null; f: number; n: number; g: number | null }
@@ -46,7 +48,12 @@ interface State {
   cfg?: string;
   source?: string;
   indexE6?: string;
+  /** when the newest funding that could not be read was sampled (longsPaid) */
+  paidUnknownMs?: number;
 }
+interface CandleSnap { first_ms: number; o: number; h: number; l: number; c: number; o_slot: number; c_slot: number; fund: number; fund_slots: number; fund_from: number | null }
+interface RecentSample { slot: number; oracleSlot: number; at: number; t: number; mark: number; fundAdd: number; fundSlots: number; fundFrom: number | null; stateBefore: State | undefined; stateAfter: State }
+const RECENT_MAX = 128;
 
 const tag = (b: Uint8Array) => String.fromCharCode(b[0], b[1], b[2], b[3]);
 const i64 = (b: Uint8Array, o: number) => BigInt.asIntN(64, u64(b, o));
@@ -65,16 +72,16 @@ export class MarketData {
   /** ms a slot on this network: set by the service from the chain */
   slotMs = NOMINAL_SLOT_MS;
   private readonly states = new Map<string, State>();
-  /** recent (oracle slot, mark) per market, so a liquidation is priced at the mark of its own slot */
-  private readonly recent = new Map<string, [number, bigint][]>();
+  /** recent price samples in memory per market, plus pre-buffer candle baselines, so dropped-fork samples can be rolled back cleanly */
+  private readonly recent = new Map<string, RecentSample[]>();
+  private readonly candleBase = new Map<string, CandleSnap | null>();
 
-  /** the newest writes of each watched matcher account, by request number */
-  private readonly matcher = new Map<string, Map<bigint, Uint8Array>>();
+  /** the newest writes of each watched matcher account, by request number: a change of its settings keeps the number, so one number can have several */
+  private readonly matcher = new Map<string, Map<bigint, Uint8Array[]>>();
 
   constructor(private readonly db: DatabaseSync, private readonly programs: OraclePrograms = {}, private readonly manifestMarkets: { market: string; cfg?: string }[] = [], private readonly now: () => number = Date.now, private readonly matcherCtxs: readonly string[] = []) {
     db.exec(`CREATE TABLE IF NOT EXISTS candles_1m (market TEXT NOT NULL, t INTEGER NOT NULL, first_ms INTEGER, o INTEGER, h INTEGER, l INTEGER, c INTEGER, o_slot INTEGER, c_slot INTEGER, fund REAL NOT NULL DEFAULT 0, fund_slots INTEGER NOT NULL DEFAULT 0, fund_from INTEGER, PRIMARY KEY (market, t));
-      CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS pfl_snap (portfolio TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS market_state (market TEXT PRIMARY KEY, state TEXT NOT NULL);`);
     db.exec("CREATE INDEX IF NOT EXISTS candles_t ON candles_1m (t)");
     for (const r of db.prepare("SELECT market, state FROM market_state").all() as { market: string; state: string }[]) this.states.set(r.market, JSON.parse(r.state));
   }
@@ -94,7 +101,7 @@ export class MarketData {
   flush(): void {
     if (!this.dirty.size && !this.ops.length) return;
     const own = !this.db.isTransaction;
-    if (own) this.db.exec("BEGIN");
+    if (own) this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const op of this.ops) op();
       const up = this.st("INSERT INTO market_state (market, state) VALUES (?,?) ON CONFLICT(market) DO UPDATE SET state=excluded.state");
@@ -142,19 +149,21 @@ export class MarketData {
     return [...new Set([...markets, ...rest, ...this.matcherCtxs])];
   }
 
-  matcherWrite(ctx: string, number: bigint): Uint8Array | null { return this.matcher.get(ctx)?.get(number) ?? null; }
+  matcherWrites(ctx: string, number: bigint): readonly Uint8Array[] { return this.matcher.get(ctx)?.get(number) ?? []; }
 
   /** one account's bytes at `slot` (null = the account does not exist). Unknown accounts are ignored. */
   apply(key: string, acc: Account | null, slot: number): void {
     if (!acc) {
       const s = this.states.get(key);
-      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot });
+      // Core Op 26 CloseMarket requires activeLegs == 0 (CloseMarket.lean:22-24), so OI and rawBasis are 0 once closed.
+      if (s && !s.closed && slot > s.slot) this.save(key, { ...s, closed: true, slot, oiLong: "0", oiShort: "0", rawLong: "0", rawShort: "0" });
+      for (const [market, ms] of this.states) if (ms.source === key && ms.indexE6 !== undefined) this.save(market, { ...ms, indexE6: undefined });
       return;
     }
     const b = acc.data;
     if (b.length === PROP_AMM_CTX_SIZE && tag(b) === "MRET") {
-      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array>();
-      writes.set(u64(b, 8), Uint8Array.from(b));
+      const writes = this.matcher.get(key) ?? new Map<bigint, Uint8Array[]>(), number = u64(b, 8), same = writes.get(number) ?? [];
+      if (!same.some((w) => Buffer.compare(w, b) === 0)) writes.set(number, [...same.slice(-7), Uint8Array.from(b)]);
       if (writes.size > 200) writes.delete(writes.keys().next().value!);
       this.matcher.set(key, writes);
       return;
@@ -191,11 +200,94 @@ export class MarketData {
     return PublicKey.findProgramAddressSync([Buffer.from(oracleClass === 1 ? "frly" : "orac"), new PublicKey(cfg).toBuffer()], new PublicKey(program))[0].toBase58();
   }
 
+  /** Purge any recent candle/state samples from a dropped confirmed slot. */
+  dropSlot(droppedSlot: number): void {
+    for (const key of [...this.recent.keys()]) {
+      this.rollbackSamples(key, (s) => s.slot === droppedSlot || s.oracleSlot === droppedSlot);
+    }
+    this.slowMemo = null;
+  }
+
+  private rollbackSamples(key: string, isDropped: (s: RecentSample) => boolean): boolean {
+    const buf = this.recent.get(key);
+    if (!buf || !buf.some(isDropped)) return false;
+    this.flush();
+    const affected = new Set<number>();
+    for (const s of buf) affected.add(s.t);
+    const kept = buf.filter((s) => !isDropped(s));
+    const baseline = buf[0].stateBefore;
+    let cur = baseline ? { ...baseline } : undefined;
+    const rebuilt = new Map<number, CandleSnap | null>();
+    for (const t of affected) {
+      const base = this.candleBase.get(`${key}:${t}`) ?? null;
+      rebuilt.set(t, base ? { ...base } : null);
+    }
+    const newBuf: RecentSample[] = [];
+    for (const s of kept) {
+      const before = cur ? { ...cur } : undefined;
+      const next: State = {
+        ...s.stateAfter,
+        firstMs: cur ? cur.firstMs : s.stateAfter.firstMs,
+        paidUnknownMs: cur?.paidUnknownMs,
+      };
+      let c = rebuilt.get(s.t) ?? null;
+      if (!c) {
+        c = { first_ms: s.at, o: s.mark, h: s.mark, l: s.mark, c: s.mark, o_slot: s.oracleSlot, c_slot: s.oracleSlot, fund: 0, fund_slots: 0, fund_from: null };
+      } else {
+        c.first_ms = Math.min(c.first_ms, s.at);
+        if (s.oracleSlot < c.o_slot) { c.o = s.mark; c.o_slot = s.oracleSlot; }
+        c.h = Math.max(c.h, s.mark);
+        c.l = Math.min(c.l, s.mark);
+        if (s.oracleSlot > c.c_slot) { c.c = s.mark; c.c_slot = s.oracleSlot; }
+      }
+      let fundAdd = 0, fundSlots = 0, fundFrom: number | null = null;
+      if (before && before.mark !== "0" && s.oracleSlot > before.oracleSlot) {
+        const paid = longsPaid(before, next);
+        if (paid === null) next.paidUnknownMs = s.at;
+        else {
+          fundAdd = Number((paid * 100n * 1_000_000n) / BigInt(s.mark)) / 1_000_000;
+          fundSlots = s.oracleSlot - before.oracleSlot;
+          fundFrom = before.sampleMs;
+          c.fund += fundAdd;
+          c.fund_slots += fundSlots;
+          c.fund_from = c.fund_from === null ? fundFrom : Math.min(c.fund_from, fundFrom);
+        }
+      }
+      rebuilt.set(s.t, c);
+      newBuf.push({ ...s, fundAdd, fundSlots, fundFrom, stateBefore: before, stateAfter: next });
+      cur = next;
+    }
+    const del = this.st("DELETE FROM candles_1m WHERE market=? AND t=?");
+    const rep = this.st("INSERT OR REPLACE INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot,fund,fund_slots,fund_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    for (const [t, c] of rebuilt) {
+      if (!c) this.ops.push(() => del.run(key, t));
+      else this.ops.push(() => rep.run(key, t, c.first_ms, c.o, c.h, c.l, c.c, c.o_slot, c.c_slot, c.fund, c.fund_slots, c.fund_from));
+      this.hourMemo.delete(Math.floor(t / HOUR) * HOUR);
+    }
+    if (newBuf.length) this.recent.set(key, newBuf);
+    else this.recent.delete(key);
+    for (const t of affected) if (!newBuf.some((x) => x.t === t)) this.candleBase.delete(`${key}:${t}`);
+    if (cur) this.save(key, cur);
+    else {
+      this.states.delete(key);
+      this.dirty.delete(key);
+      this.ops.push(() => this.st("DELETE FROM market_state WHERE market=?").run(key));
+    }
+    this.slowMemo = null;
+    return true;
+  }
+
   private market(key: string, b: Uint8Array, slot: number): void {
-    const prev = this.states.get(key);
+    let prev = this.states.get(key);
     if (prev && slot < prev.slot) return; // an older read than the one already applied
     const now = this.now();
     const mark = u64(b, RwMktOff.markPrice), oracleSlot = Number(u64(b, RwMktOff.lastOracleSlot));
+    if (prev && oracleSlot < prev.oracleSlot) {
+      // Core NewPrice.lean requires lastOracleSlot to strictly increase on any canonical chain:
+      // seeing a smaller oracleSlot at slot >= prev.slot proves intermediate samples came from a dropped fork.
+      this.rollbackSamples(key, (s) => s.oracleSlot > oracleSlot);
+      prev = this.states.get(key);
+    }
     const word = (o: number) => u64(b, o).toString();
     const next: State = {
       ...(prev ?? { firstMs: now, sampleMs: 0 }),
@@ -207,42 +299,53 @@ export class MarketData {
       const at = now - Math.round(Math.max(0, slot - oracleSlot) * this.slotMs);
       next.sampleMs = at;
       const t = Math.floor(at / MINUTE) * MINUTE, m = Number(mark);
+      const bk = `${key}:${t}`;
+      if (!this.candleBase.has(bk)) {
+        this.flush();
+        const cur = this.st("SELECT first_ms, o, h, l, c, o_slot, c_slot, fund, fund_slots, fund_from FROM candles_1m WHERE market=? AND t=?").get(key, t) as CandleSnap | undefined;
+        this.candleBase.set(bk, cur ? { ...cur } : null);
+      }
       const up = this.st(`INSERT INTO candles_1m (market,t,first_ms,o,h,l,c,o_slot,c_slot) VALUES (?1,?2,?3,?4,?4,?4,?4,?5,?5) ON CONFLICT(market,t) DO UPDATE SET
         first_ms=MIN(first_ms,?3), o=CASE WHEN ?5<o_slot THEN ?4 ELSE o END, o_slot=MIN(o_slot,?5), h=MAX(h,?4), l=MIN(l,?4), c=CASE WHEN ?5>c_slot THEN ?4 ELSE c END, c_slot=MAX(c_slot,?5)`);
       this.ops.push(() => up.run(key, t, at, m, oracleSlot));
       this.hourMemo.delete(Math.floor(t / HOUR) * HOUR); // a late sample may land in an hour already summed
-      const ring = this.recent.get(key) ?? [];
-      ring.push([oracleSlot, mark]);
-      if (ring.length > 600) ring.shift();
-      this.recent.set(key, ring);
+      let fundAdd = 0, fundSlots = 0, fundFrom: number | null = null;
       if (prev && prev.mark !== "0") {
         const paid = longsPaid(prev, next);
-        const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5"), add = Number(paid * 100n * 1_000_000n / mark) / 1_000_000, slots = oracleSlot - prev.oracleSlot, from = prev.sampleMs;
-        this.ops.push(() => fund.run(add, slots, from, key, t));
+        if (paid === null) next.paidUnknownMs = at;
+        else {
+          const fund = this.st("UPDATE candles_1m SET fund=fund+?, fund_slots=fund_slots+?, fund_from=MIN(COALESCE(fund_from,?3),?3) WHERE market=?4 AND t=?5");
+          fundAdd = Number(paid * 100n * 1_000_000n / mark) / 1_000_000; fundSlots = oracleSlot - prev.oracleSlot; fundFrom = prev.sampleMs;
+          this.ops.push(() => fund.run(fundAdd, fundSlots, fundFrom, key, t));
+        }
       }
+      const buf = this.recent.get(key) ?? [];
+      buf.push({ slot, oracleSlot, at, t, mark: m, fundAdd, fundSlots, fundFrom, stateBefore: prev ? { ...prev } : undefined, stateAfter: { ...next } });
+      if (buf.length > RECENT_MAX) {
+        const ev = buf.shift()!;
+        const ek = `${key}:${ev.t}`;
+        if (!buf.some((x) => x.t === ev.t)) this.candleBase.delete(ek);
+        else {
+          const b0 = this.candleBase.get(ek) ?? null;
+          const b1: CandleSnap = b0 ? {
+            first_ms: Math.min(b0.first_ms, ev.at), o: ev.oracleSlot < b0.o_slot ? ev.mark : b0.o, o_slot: Math.min(b0.o_slot, ev.oracleSlot),
+            h: Math.max(b0.h, ev.mark), l: Math.min(b0.l, ev.mark), c: ev.oracleSlot > b0.c_slot ? ev.mark : b0.c, c_slot: Math.max(b0.c_slot, ev.oracleSlot),
+            fund: b0.fund + ev.fundAdd, fund_slots: b0.fund_slots + ev.fundSlots,
+            fund_from: ev.fundFrom === null ? b0.fund_from : b0.fund_from === null ? ev.fundFrom : Math.min(b0.fund_from, ev.fundFrom),
+          } : { first_ms: ev.at, o: ev.mark, h: ev.mark, l: ev.mark, c: ev.mark, o_slot: ev.oracleSlot, c_slot: ev.oracleSlot, fund: ev.fundAdd, fund_slots: ev.fundSlots, fund_from: ev.fundFrom };
+          this.candleBase.set(ek, b1);
+        }
+      }
+      this.recent.set(key, buf);
     }
     this.save(key, next);
   }
 
-  /** the mark in force at `slot`, when this process saw it */
-  markAt(market: string, slot: number): bigint | null {
-    const ring = this.recent.get(market);
-    for (let i = (ring?.length ?? 0) - 1; i >= 0; i--) if (ring![i][0] <= slot) return ring![i][1];
-    return null;
-  }
-
-  snapshot(portfolio: string): { slot: number; data: Uint8Array } | null {
-    const r = this.st("SELECT slot, data FROM pfl_snap WHERE portfolio=?").get(portfolio) as { slot: number; data: Uint8Array } | undefined;
-    return r ?? null;
-  }
-  forgetSnapshot(portfolio: string): void { this.st("DELETE FROM pfl_snap WHERE portfolio=?").run(portfolio); }
-  saveSnapshot(portfolio: string, slot: number, data: Uint8Array): void { this.st("INSERT INTO pfl_snap (portfolio,slot,data) VALUES (?,?,?) ON CONFLICT(portfolio) DO UPDATE SET slot=excluded.slot, data=excluded.data").run(portfolio, slot, data); }
-
-  /** trade rows of a market since `since` (ms): one per fill, liquidations and closes included. `complete` = false when a fill could not be read. */
+  /** trade rows of a market since `since` (ms): one per fill, closes and liquidations by a trade included. `complete` = false when a fill could not be read. */
   private fills(market: string, since: number): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
     const iso = new Date(since).toISOString();
-    const rows = this.st("SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=?").all(market, iso) as { size: string | null; price: number; created_at: string }[];
-    const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=?").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
+    const rows = this.st(`SELECT size, price, created_at FROM trades WHERE slab_address=? AND created_at>=? AND ${TRADED}`).all(market, iso) as { size: string | null; price: number; created_at: string }[];
+    const unknown = (this.st("SELECT block_time b FROM lean_events WHERE kind='unresolved_fill' AND (slab_address=? OR slab_address IS NULL) AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(market, iso) as { b: string }[]).map((r) => Date.parse(r.b));
     return this.fillsFrom(rows, unknown);
   }
   private fillsFrom(rows: readonly { size: string | null; price: number; created_at: string }[], unresolved: number[]): { rows: { at: number; notional: bigint }[]; unknown: number[] } {
@@ -344,9 +447,9 @@ export class MarketData {
     const created = new Map<string, number | null>();
     for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='market_created' AND slab_address IS NOT NULL ORDER BY slot DESC").all() as { s: string; b: string | null }[]) created.set(r.s, r.b ? Date.parse(r.b) : null); // newest first, so the earliest wins
     const tradesBy = new Map<string, { size: string | null; price: number; created_at: string }[]>();
-    for (const r of this.st("SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=?").all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
+    for (const r of this.st(`SELECT slab_address s, size, price, created_at FROM trades WHERE created_at>=? AND ${TRADED}`).all(iso) as { s: string; size: string | null; price: number; created_at: string }[]) { const l = tradesBy.get(r.s); if (l) l.push(r); else tradesBy.set(r.s, [r]); }
     const unresolvedBy = new Map<string | null, number[]>();
-    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=?").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
+    for (const r of this.st("SELECT slab_address s, block_time b FROM lean_events WHERE kind='unresolved_fill' AND block_time>=? AND json_extract(row,'$.detail.unknown') IS NULL").all(iso) as { s: string | null; b: string }[]) { const l = unresolvedBy.get(r.s); if (l) l.push(Date.parse(r.b)); else unresolvedBy.set(r.s, [Date.parse(r.b)]); }
     const open = this.st("SELECT o FROM candles_1m WHERE market=? AND t>=? ORDER BY t LIMIT 1");
     for (const m of this.markets()) {
       const s = this.states.get(m), createdAt = created.get(m) ?? null;
@@ -357,7 +460,8 @@ export class MarketData {
       const known = complete && fills.unknown.length === 0;
       // the 8 h sum is whole only when sampling reaches back that far (or to the market's birth) and no gap straddles the start
       const watched = !!s && (s.firstMs <= now - EIGHT_H || (createdAt !== null && s.firstMs - createdAt <= 30_000));
-      const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE);
+      const whole = watched && !!w.pn && (w.pg === null || w.pg >= now - EIGHT_H - MINUTE) && !(s.paidUnknownMs !== undefined && s.paidUnknownMs > now - EIGHT_H - MINUTE);
+      const rateKnown = !!w.rn && !(s?.paidUnknownMs !== undefined && s.paidUnknownMs > now - RATE_WINDOW - MINUTE);
       out.set(m, {
         high24hE6: w.h === null ? null : String(w.h),
         low24hE6: w.l === null ? null : String(w.l),
@@ -365,7 +469,7 @@ export class MarketData {
         since: w.since,
         volume24hE6: known ? fills.rows.reduce((a, f) => a + f.notional, 0n).toString() : null,
         trades24h: known ? fills.rows.length : null,
-        funding8hE6: w.rn ? String(Math.round((w.rf! / w.rn) * (EIGHT_H / this.slotMs))) : null, // per slot, times the slots in 8 h of clock time
+        funding8hE6: rateKnown ? String(Math.round((w.rf! / w.rn!) * (EIGHT_H / this.slotMs))) : null, // per slot, times the slots in 8 h of clock time
         fundingPaidLast8hE6: whole ? String(Math.round(w.pf!)) : null,
         createdAt,
       });
@@ -394,25 +498,37 @@ export class MarketData {
   }
 }
 
-/** what longs paid (index units per unit; negative = received) between two samples of one market */
-function longsPaid(a: State, b: State): bigint {
+/**
+ * What longs paid (index units per unit; negative = received) between two samples of one market; null = the samples do not say it.
+ * A side's accumulator moves by OI / raw of the full step; by the full step when the side is empty (raw 0); not at all when its OI is cut to nothing (NewPrice.lean `up`, `down`).
+ * So only a side whose share is the same at both samples can be read, whatever the other one did.
+ */
+function longsPaid(a: State, b: State): bigint | null {
   const moved = (BigInt(b.mark) - BigInt(a.mark)) * K_SCALE;
-  const side = (s: State) => ({ long: BigInt(s.oiLong) > 0n && BigInt(s.rawLong) > 0n, short: BigInt(s.oiShort) > 0n && BigInt(s.rawShort) > 0n });
-  const x = side(a), y = side(b);
-  if (!x.long && !x.short && !y.long && !y.short) return 0n;
-  // the side whose cut (raw / OI) did not change between the samples gives the exact figure
-  const same = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort") => BigInt(a[oi]) * BigInt(b[raw]) === BigInt(b[oi]) * BigInt(a[raw]);
-  const useShort = x.long && !same("oiLong", "rawLong") && x.short && same("oiShort", "rawShort");
-  const s = (useShort ? x.short : x.long) ? a : b;
-  const [oi, raw] = useShort ? [BigInt(s.oiShort), BigInt(s.rawShort)] : [BigInt(s.oiLong), BigInt(s.rawLong)];
-  const delta = useShort ? BigInt(b.kShort) - BigInt(a.kShort) : BigInt(b.kLong) - BigInt(a.kLong);
-  const step = oi > 0n && raw > oi ? (delta * raw) / oi : delta;
-  return useShort ? moved + step : moved - step;
+  /** the full step as this side's accumulator shows it, plus its share ratio [oi, raw] */
+  const step = (oi: "oiLong" | "oiShort", raw: "rawLong" | "rawShort", k: "kLong" | "kShort"): { v: bigint; p: [bigint, bigint] } | null => {
+    const [p, q] = [a, b].map((s): [bigint, bigint] => { const o = BigInt(s[oi]), r = BigInt(s[raw]); return r === 0n || o >= r ? [1n, 1n] : [o, r]; });
+    if (p[0] === 0n || p[0] * q[1] !== q[0] * p[1]) return null;
+    return { v: ((BigInt(b[k]) - BigInt(a[k])) * p[1]) / p[0], p };
+  };
+  const long = step("oiLong", "rawLong", "kLong");
+  const short = step("oiShort", "rawShort", "kShort");
+  if (long !== null && short !== null) {
+    // NewPrice.lean: when neither side was cut between samples, long and short steps are equal and opposite (up to floor/ceil rounding on a cut ratio).
+    const sum = long.v + short.v;
+    const diff = sum < 0n ? -sum : sum;
+    const slots = BigInt(Math.max(1, b.oracleSlot - a.oracleSlot));
+    const tol = long.p[0] === long.p[1] && short.p[0] === short.p[1] ? 0n : slots * (long.p[1] / long.p[0] + short.p[1] / short.p[0] + 2n);
+    if (diff > tol) return null;
+    return moved - long.v;
+  }
+  if (long !== null) return moved - long.v;
+  return short === null ? null : moved + short.v;
 }
 
-/** the price of a feed account: a FeedRelay pushed FEED record, or a fully verified Pyth PriceUpdateV2, in E6 */
+/** the price of a feed account: a FeedRelay pushed FEED record, a PushFeed record (the last price that was sent, before the relay's smoothing), or a fully verified Pyth PriceUpdateV2, in E6 */
 export function sourcePrice(b: Uint8Array): bigint | null {
-  if (b.length === FEED_SIZE && tag(b) === "FEED") return u64(b, 8) > 0n ? u64(b, 8) : null;
+  if ((b.length === FEED_SIZE && tag(b) === "FEED") || (b.length === PUSH_FEED_SIZE && tag(b) === "PFR2")) return u64(b, 8) > 0n ? u64(b, 8) : null;
   if (b.length < 133 || u64(b, 0) !== PYTH_DISC || b[40] !== 1) return null;
   const price = i64(b, 73), e = i32(b, 89) + 6;
   if (price <= 0n || e < -18 || e > 18) return null;

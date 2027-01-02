@@ -9,8 +9,8 @@
  *   event: beat    data {"asOf":ms,"slot":n|null,"passAgeMs":ms|null,"ws":"up"|"down"|"off"}  every 5 s to everybody, no id: this server is alive and its chain view is passAgeMs old (an SSE comment is invisible to a browser's EventSource, so a page cannot tell a quiet market from a dead feed without this)
  * Filters: ?trader=A,B and ?market=X,Y take up to 8 comma-separated values each (a wallet and its seat accounts).
  * Resume: a client that reconnects sends `Last-Event-ID` (EventSource does it by itself); every row after that id is replayed, in order, each once.
- * The id is the pair of row numbers (trades, markets) the database had reached, so it survives a restart of the indexer (rows are never renumbered; a
- * database that was rebuilt has smaller numbers and gets `reset`).
+ * The id is the pair of row numbers (trades, markets) the database had reached, so it survives a restart of the indexer (rows are never renumbered). It counts in
+ * one file only: an id of another one gets `reset` if it is ahead of this file or more than 1,000 rows behind, and else the rows after that number, which can be some twice or some too few.
  * What it is NOT: the source for anything a signature depends on (positions, margin, order limits): those are read from the chain.
  */
 import type http from "node:http";
